@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 
 	"github.com/spf13/cobra"
+	"github.com/supreme-majesty/supreme-local-dev/internal/config"
+	"github.com/supreme-majesty/supreme-local-dev/internal/dns"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 )
@@ -419,6 +421,72 @@ Optionally specify a service: php, nginx, db, redis, mailpit, node.`,
 	legacyRemoveCmd.Flags().BoolVarP(&legacyRemoveYes, "yes", "y", false, "Skip interactive confirmation prompt")
 	legacyCmd.AddCommand(legacyRemoveCmd)
 	v2Cmd.AddCommand(legacyCmd)
+
+	// --- sld dns ---
+	dnsCmd := &cobra.Command{
+		Use:   "dns",
+		Short: "Manage cross-platform wildcard DNS rules for custom TLDs (e.g. *.test)",
+	}
+	dnsCmd.AddCommand(&cobra.Command{
+		Use:   "guide [tld]",
+		Short: "Print split-DNS setup commands for Windows, macOS and Linux",
+		Args:  cobra.MaximumNArgs(1),
+		Run: func(cmd *cobra.Command, args []string) {
+			tld := config.DefaultTLD()
+			if len(args) > 0 {
+				tld = args[0]
+			}
+			port := hostenv.Host("").DNSPort()
+			fmt.Printf("Wildcard DNS guides for *.%s (sld-dns on 127.0.0.1:%d):\n\n", tld, port)
+			for _, g := range dns.WildcardGuides(tld, port) {
+				fmt.Printf("=== %s ===\n", g.Label)
+				fmt.Printf("  Setup:  %s\n", g.SetupCmd)
+				fmt.Printf("  Remove: %s\n", g.RemoveCmd)
+				if g.Notes != "" {
+					fmt.Printf("  Note:   %s\n", g.Notes)
+				}
+				fmt.Println()
+			}
+		},
+	})
+	dnsCmd.AddCommand(&cobra.Command{
+		Use:   "setup [tld]",
+		Short: "Configure this OS's split-DNS rule for *.<tld> (Windows/macOS/Linux; requires admin/sudo)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			tld := config.DefaultTLD()
+			if len(args) > 0 {
+				tld = args[0]
+			}
+			if config.IsAutoResolvingDomain("x." + tld) {
+				fmt.Printf("*.%s resolves automatically without any OS DNS rule.\n", tld)
+				return nil
+			}
+			port := hostenv.Host("").DNSPort()
+			if err := dns.ApplyWildcardDNS(tld, port); err != nil {
+				return err
+			}
+			fmt.Printf("✅ Split-DNS rule installed for *.%s -> 127.0.0.1:%d.\n", tld, port)
+			return nil
+		},
+	})
+	dnsCmd.AddCommand(&cobra.Command{
+		Use:   "remove [tld]",
+		Short: "Remove this OS's split-DNS rule for *.<tld>",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			tld := config.DefaultTLD()
+			if len(args) > 0 {
+				tld = args[0]
+			}
+			if err := dns.RemoveWildcardDNS(tld); err != nil {
+				return err
+			}
+			fmt.Printf("✅ Split-DNS rule removed for *.%s.\n", tld)
+			return nil
+		},
+	})
+	v2Cmd.AddCommand(dnsCmd)
 
 	// Exec, shell, and passthrough commands
 	RegisterExecCommands(v2Cmd)

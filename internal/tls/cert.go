@@ -248,11 +248,12 @@ func (m *Manager) EnsureCert(name string, hosts []string) (bool, error) {
 	}
 
 	content := fmt.Sprintf(`# Managed by SLD. Do not edit.
+# hosts: %s
 tls:
   certificates:
-    - certFile: %[1]s/%[2]s.crt
-      keyFile: %[1]s/%[2]s.key
-`, routerCertsDir, name)
+    - certFile: %[2]s/%[3]s.crt
+      keyFile: %[2]s/%[3]s.key
+`, strings.Join(hosts, ", "), routerCertsDir, name)
 	if err := writeFileIfChanged(m.traefikCertConfigPath(name), []byte(content), 0o644); err != nil {
 		return issued, err
 	}

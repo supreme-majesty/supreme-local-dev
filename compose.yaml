@@ -36,6 +36,10 @@ services:
       # Router host ports (defaults to 80/443 when unset; can also be switched from Setup).
       SLD_HTTP_PORT: ${SLD_HTTP_PORT:-}
       SLD_HTTPS_PORT: ${SLD_HTTPS_PORT:-}
+      # Default TLD for project domains (localhost needs no DNS; set e.g. test for *.test + wildcard sld-dns).
+      SLD_TLD: ${SLD_TLD:-}
+      SLD_DNS_PORT: ${SLD_DNS_PORT:-}
+      SLD_DNS_DISABLE: ${SLD_DNS_DISABLE:-}
       SLD_WORKSPACES: /workspace
     volumes:
       - sld-state:/home/sld/.sld

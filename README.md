@@ -72,7 +72,13 @@ If another project already uses 3306 or 6379, set `MYSQL_PORT` / `REDIS_PORT` in
 
 ### Domains and ports
 
-Projects are served on `http://<name>.localhost`. Browsers resolve `*.localhost` to your machine automatically — no hosts file, no admin rights.
+By default, projects are served on `http://<name>.localhost` (browsers resolve `*.localhost` automatically — no hosts file, no admin rights).
+
+To use **`.test`** (or another custom TLD) across Windows, macOS and Linux, set `SLD_TLD=test` in `.env`. SLD automatically runs a lightweight **`sld-dns`** CoreDNS container on `127.0.0.1:53` answering `*.test → 127.0.0.1`, and shows the one-time split-DNS command for your OS on **Setup** (or via `sld dns guide` / `sld dns setup`):
+
+- **Windows** (Admin PowerShell): `Add-DnsClientNrptRule -Namespace ".test" -NameServers "127.0.0.1" -Comment "SLD wildcard DNS for *.test"`
+- **macOS**: `sudo mkdir -p /etc/resolver && printf "nameserver 127.0.0.1\nport 53\n" | sudo tee /etc/resolver/test >/dev/null`
+- **Linux** (NetworkManager): `sudo nmcli connection add type dummy ifname sld0 con-name sld-dns ipv4.method manual ipv4.addresses 169.254.53.1/32 ipv4.dns 127.0.0.1 ipv4.dns-search "~test" ipv4.never-default yes`
 
 SLD's router uses ports 80/443. If another app already uses them, choose others from **Setup → Router → Change ports** (or via `SLD_HTTP_PORT` / `SLD_HTTPS_PORT`, e.g. 8888 / 8443); URLs then include the port (`http://shop.localhost:8888`) until you switch back to 80/443.
 

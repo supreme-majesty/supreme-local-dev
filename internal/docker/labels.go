@@ -34,6 +34,7 @@ const (
 	ServiceRedis  = "redis"
 	ServiceNode   = "node"
 	ServiceRouter = "router"
+	ServiceDNS    = "dns"
 )
 
 // LabelParams contains the metadata needed to construct SLD Docker labels.

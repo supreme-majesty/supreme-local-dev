@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Download, LogOut, Router, Settings2, ShieldCheck, Sparkles, XCircle, AlertTriangle } from "lucide-react";
-import { v2 } from "@/api/v2";
+import { CheckCircle2, Copy, Download, Globe, LogOut, Router, Settings2, ShieldCheck, Sparkles, XCircle, AlertTriangle } from "lucide-react";
+import { v2, type DNSGuide } from "@/api/v2";
 import { Button } from "@/components/ui/Button";
 import { JobConsole } from "@/components/projects/JobConsole";
 import { AutomationSettings } from "@/components/projects/AutomationSettings";
@@ -21,6 +21,95 @@ function Row({ ok, warn, label, children }: { ok: boolean; warn?: boolean; label
 }
 
 const code = "px-1 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)] text-xs";
+
+function detectClientOS(): string {
+  if (typeof navigator === "undefined") return "windows";
+  const ua = (navigator.userAgent || "").toLowerCase();
+  if (ua.includes("mac")) return "macos";
+  if (ua.includes("linux")) return "linux";
+  return "windows";
+}
+
+function WildcardDnsGuides({ guides }: { guides: DNSGuide[] }) {
+  const [selectedOS, setSelectedOS] = useState<string>(() => {
+    const detected = detectClientOS();
+    return guides.some((g) => g.os === detected) ? detected : guides[0]?.os || "windows";
+  });
+  const [copied, setCopied] = useState<string | null>(null);
+  const [showRemove, setShowRemove] = useState(false);
+
+  const active = guides.find((g) => g.os === selectedOS) ?? guides[0];
+  if (!active) return null;
+
+  const copyText = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      setTimeout(() => setCopied(null), 2000);
+    } catch {
+      /* ignore clipboard error */
+    }
+  };
+
+  return (
+    <div className="mt-2 rounded-md border border-[var(--border)] bg-[var(--background)] p-3 space-y-2.5">
+      <div className="flex flex-wrap gap-1.5">
+        {guides.map((g) => (
+          <button
+            key={g.os}
+            type="button"
+            onClick={() => { setSelectedOS(g.os); setShowRemove(false); }}
+            className={
+              g.os === active.os
+                ? "px-2.5 py-1 rounded text-xs font-medium bg-indigo-500/15 text-indigo-400 border border-indigo-500/40"
+                : "px-2.5 py-1 rounded text-xs text-[var(--muted-foreground)] border border-[var(--border)] hover:text-[var(--foreground)]"
+            }
+          >
+            {g.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-start justify-between gap-2 rounded border border-[var(--border)] bg-[var(--card)] px-2.5 py-2">
+          <code className="text-xs font-mono text-[var(--foreground)] break-all">{active.setup_cmd}</code>
+          <button
+            type="button"
+            onClick={() => copyText(active.setup_cmd, `setup:${active.os}`)}
+            className="flex items-center gap-1 text-xs text-blue-400 hover:underline flex-shrink-0 pt-0.5"
+          >
+            {copied === `setup:${active.os}` ? <CheckCircle2 size={13} className="text-green-400" /> : <Copy size={13} />}
+            {copied === `setup:${active.os}` ? "Copied" : "Copy"}
+          </button>
+        </div>
+        {active.notes && <p className="text-xs text-[var(--muted-foreground)]">{active.notes}</p>}
+      </div>
+
+      <div>
+        <button
+          type="button"
+          onClick={() => setShowRemove((v) => !v)}
+          className="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline"
+        >
+          {showRemove ? "Hide undo command" : "Show undo / remove command"}
+        </button>
+        {showRemove && (
+          <div className="mt-1.5 flex items-start justify-between gap-2 rounded border border-[var(--border)] bg-[var(--card)] px-2.5 py-2">
+            <code className="text-xs font-mono text-[var(--muted-foreground)] break-all">{active.remove_cmd}</code>
+            <button
+              type="button"
+              onClick={() => copyText(active.remove_cmd, `remove:${active.os}`)}
+              className="flex items-center gap-1 text-xs text-blue-400 hover:underline flex-shrink-0 pt-0.5"
+            >
+              {copied === `remove:${active.os}` ? <CheckCircle2 size={13} className="text-green-400" /> : <Copy size={13} />}
+              {copied === `remove:${active.os}` ? "Copied" : "Copy"}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function Setup() {
   const queryClient = useQueryClient();
@@ -197,6 +286,45 @@ export default function Setup() {
             </span>
           )}
         </Row>
+        {sys.tld !== "localhost" && (
+          <Row
+            ok={sys.dns === "running"}
+            warn={sys.dns === "disabled"}
+            label={`Wildcard DNS (*.${sys.tld})`}
+          >
+            {sys.dns === "disabled" ? (
+              <span>
+                Built-in wildcard DNS is disabled (<code className={code}>SLD_DNS_DISABLE=1</code>). Map{" "}
+                <code className={code}>*.{sys.tld}</code> via your hosts file or local DNS resolver.
+              </span>
+            ) : (
+              <div className="space-y-2">
+                {sys.dns === "running" ? (
+                  <div>
+                    <code className={code}>sld-dns</code> is running on {sys.bind_host}:{sys.dns_port ?? 53} (UDP/TCP), answering{" "}
+                    <code className={code}>*.{sys.tld} → 127.0.0.1</code>. Run this one-time split-DNS rule on your machine so every current and future{" "}
+                    <code className={code}>.{sys.tld}</code> project resolves automatically:
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <span>
+                      The wildcard DNS container (<code className={code}>sld-dns</code>) is {sys.dns || "not started"}. Start it so{" "}
+                      <code className={code}>*.{sys.tld}</code> resolves automatically.
+                    </span>
+                    <span>
+                      <Button size="sm" onClick={initRouter}>
+                        <Globe size={14} /> Start wildcard DNS
+                      </Button>
+                    </span>
+                  </div>
+                )}
+                {sys.dns_guides && sys.dns_guides.length > 0 && (
+                  <WildcardDnsGuides guides={sys.dns_guides} />
+                )}
+              </div>
+            )}
+          </Row>
+        )}
         <Row ok={workspaces.length > 0} label="Workspace">
           {workspaces.length > 0 ? (
             <>

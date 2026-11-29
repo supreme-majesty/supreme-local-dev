@@ -77,6 +77,14 @@ export interface JobView {
   offset: number;
 }
 
+export interface DNSGuide {
+  os: string;
+  label: string;
+  setup_cmd: string;
+  remove_cmd: string;
+  notes?: string;
+}
+
 export interface SystemInfo {
   version: string;
   in_container: boolean;
@@ -85,6 +93,9 @@ export interface SystemInfo {
   http_port: number;
   https_port: number;
   tld: string;
+  dns?: string; // running | exited | missing | disabled | not-needed
+  dns_port?: number;
+  dns_guides?: DNSGuide[];
   workspaces: string[] | null;
   docker: boolean;
   router: string; // running | exited | missing | ...

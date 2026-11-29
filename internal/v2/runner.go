@@ -127,10 +127,25 @@ func (r *Runner) Init(ctx context.Context) error {
 		fmt.Fprintf(r.w(), "[SLD] Router ports %d (http) / %d (https) are saved and used by later commands.\n", p, r.env().HTTPSPort())
 	}
 
-	// 4. Domains: *.localhost needs nothing; other TLDs need hosts entries,
-	// which SLD suggests per project on start (it never edits the hosts file).
-	if tld := config.DefaultTLD(); r.checkHostsFile("sld." + tld) {
-		fmt.Fprintf(r.w(), "[SLD] Domains end in .%s, which does not resolve by itself: 'sld start' prints the hosts lines to add.\n", tld)
+	// 4. Domains: *.localhost needs nothing; other TLDs get the sld-dns
+	// wildcard container plus a one-time OS split-DNS rule (Windows/macOS/Linux).
+	if tld := config.DefaultTLD(); !config.IsAutoResolvingDomain("sld." + tld) {
+		if r.env().DNSDisabled() {
+			fmt.Fprintf(r.w(), "[SLD] Domains end in .%s (SLD_DNS_DISABLE is set; add hosts entries manually).\n", tld)
+		} else {
+			fmt.Fprintf(r.w(), "[SLD] ✅ Wildcard DNS (%s) is running on %s:%d for *.%s.\n", orchestrate.DNSContainer, r.env().BindHost(), r.env().DNSPort(), tld)
+			if r.env().InContainer() {
+				fmt.Fprintf(r.w(), "[SLD] Add the one-time split-DNS rule on your machine (Windows/macOS/Linux — see Setup in the dashboard):\n")
+				for _, g := range dns.WildcardGuides(tld, r.env().DNSPort()) {
+					if g.OS == "windows" || g.OS == "macos" || g.OS == "linux" {
+						fmt.Fprintf(r.w(), "  • %-22s %s\n", g.Label+":", g.SetupCmd)
+					}
+				}
+			} else {
+				g := dns.GuideForCurrentOS(tld, r.env().DNSPort())
+				fmt.Fprintf(r.w(), "[SLD] One-time OS DNS rule (%s) — run 'sld dns setup' or:\n  %s\n", g.Label, g.SetupCmd)
+			}
+		}
 	}
 
 	r.printTrustHint()
@@ -706,16 +721,31 @@ func (r *Runner) Doctor(ctx context.Context) error {
 	fmt.Fprintf(r.w(), "DNS (*.%s):%s", tld, strings.Repeat(" ", max(1, 13-len(tld))))
 	switch {
 	case config.IsAutoResolvingDomain("sld." + tld):
-		fmt.Fprintln(r.w(), "✅ Resolved by browsers automatically (no hosts file needed)")
+		fmt.Fprintln(r.w(), "✅ Resolved by browsers automatically (no DNS setup needed)")
+	case env.DNSDisabled():
+		fmt.Fprintf(r.w(), "ℹ️  Built-in wildcard DNS disabled (SLD_DNS_DISABLE=1); manage hosts/DNS for *.%s manually\n", tld)
 	case env.InContainer():
-		fmt.Fprintf(r.w(), "ℹ️  Add host entries for *.%s on your machine (SLD cannot edit the host's hosts file from a container)\n", tld)
+		dnsUp := false
+		if all, err := r.orch.Engine().ListAllContainers(ctx); err == nil {
+			for _, c := range all {
+				if c.Name == orchestrate.DNSContainer && c.State == "running" {
+					dnsUp = true
+					break
+				}
+			}
+		}
+		if dnsUp {
+			fmt.Fprintf(r.w(), "✅ %s running on %s:%d (configure one-time OS split-DNS rule on host — see Setup)\n", orchestrate.DNSContainer, env.BindHost(), env.DNSPort())
+		} else {
+			fmt.Fprintf(r.w(), "⚠️  %s is not running (run 'sld init' to start wildcard DNS for *.%s)\n", orchestrate.DNSContainer, tld)
+		}
 	default:
 		resolved, _ := dns.CheckResolution("sld." + tld)
 		hasHosts, _ := dns.HasHostsEntry("sld." + tld)
 		if resolved || hasHosts {
 			fmt.Fprintln(r.w(), "✅ Resolving to loopback")
 		} else {
-			fmt.Fprintf(r.w(), "⚠️  *.%s not resolving to loopback (hosts file: %s)\n", tld, dns.HostsFilePath())
+			fmt.Fprintf(r.w(), "⚠️  *.%s not resolving to loopback — run 'sld dns setup' (or add entries to %s)\n", tld, dns.HostsFilePath())
 		}
 	}
 

@@ -37,6 +37,8 @@ const (
 	envBindHost    = "SLD_BIND_HOST"
 	envHTTPPort    = "SLD_HTTP_PORT"
 	envHTTPSPort   = "SLD_HTTPS_PORT"
+	envDNSPort     = "SLD_DNS_PORT"
+	envDNSDisable  = "SLD_DNS_DISABLE"
 )
 
 // ErrNotMounted is returned when a path is not backed by any mount of the SLD
@@ -170,6 +172,22 @@ func (e *Env) HTTPSPort() int {
 		return saved.HTTPS
 	}
 	return portFromEnv(envHTTPSPort, saved.HTTPS, 443)
+}
+
+// DNSPort is the host port SLD's wildcard DNS server (sld-dns) binds to:
+// SLD_DNS_PORT when set, otherwise 53.
+func (e *Env) DNSPort() int {
+	return portFromEnv(envDNSPort, 0, 53)
+}
+
+// DNSDisabled reports whether the built-in sld-dns container was explicitly
+// disabled via SLD_DNS_DISABLE=1 (for users who manage hosts/dnsmasq manually).
+func (e *Env) DNSDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(envDNSDisable))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
 }
 
 // RouterPorts are the router's host ports, remembered between commands so a

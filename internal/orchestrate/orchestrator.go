@@ -233,8 +233,10 @@ func (o *Orchestrator) EnsureGlobalInfra(ctx context.Context) error {
 
 	plan := reconcile.DiffContainer(desired, routerActual)
 
-	_, err = o.applyPlan(ctx, plan)
-	return err
+	if _, err := o.applyPlan(ctx, plan); err != nil {
+		return err
+	}
+	return o.EnsureDNS(ctx)
 }
 
 // RecreateRouter forces recreation of the global sld-router container (e.g. after image update or cert refresh).

@@ -336,6 +336,8 @@ func (s *Server) infraServices(ctx context.Context) ([]infraService, error) {
 		switch {
 		case c.Name == orchestrate.RouterContainer:
 			svc.Name, svc.Kind = "router", "router"
+		case c.Name == orchestrate.DNSContainer:
+			svc.Name, svc.Kind = "dns", "dns"
 		case c.Labels[pluginLabel] != "":
 			svc.Name, svc.Kind = c.Labels[pluginLabel], "plugin"
 		case stack != "" && c.Labels[composeProjectLabel] == stack:
@@ -501,8 +503,24 @@ func (s *Server) doctor(ctx context.Context) []healthCheck {
 	tld := config.DefaultTLD()
 	if config.IsAutoResolvingDomain("x." + tld) {
 		add("Domains", "pass", fmt.Sprintf("*.%s resolves to this computer without any DNS setup", tld))
+	} else if env.DNSDisabled() {
+		add("Domains", "warn", fmt.Sprintf("*.%s needs hosts-file or external DNS entries (SLD_DNS_DISABLE is set)", tld))
 	} else {
-		add("Domains", "warn", fmt.Sprintf("*.%s needs a DNS entry: add your domains to the hosts file, or use .localhost", tld))
+		dnsState := "missing"
+		if dockerOK {
+			if containers, err := s.opts.Engine.ListAllContainers(ctx); err == nil {
+				for _, c := range containers {
+					if c.Name == orchestrate.DNSContainer {
+						dnsState = c.State
+					}
+				}
+			}
+		}
+		if dnsState == "running" {
+			add("Domains", "pass", fmt.Sprintf("%s is running on %s:%d for *.%s (make sure your OS split-DNS rule is added — see Setup)", orchestrate.DNSContainer, env.BindHost(), env.DNSPort(), tld))
+		} else {
+			add("Domains", "warn", fmt.Sprintf("%s is %s: run Setup to start wildcard DNS for *.%s", orchestrate.DNSContainer, dnsState, tld))
+		}
 	}
 	return checks
 }

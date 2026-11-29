@@ -19,6 +19,7 @@ import (
 	"github.com/docker/docker/pkg/stdcopy"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
+	"github.com/supreme-majesty/supreme-local-dev/internal/dns"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
@@ -487,6 +488,8 @@ func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 	env := s.opts.Env
+	tld := config.DefaultTLD()
+	needsDNS := !config.IsAutoResolvingDomain("x." + tld)
 	info := map[string]any{
 		"version":      s.opts.Version,
 		"in_container": env.InContainer(),
@@ -494,22 +497,36 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 		"bind_host":    env.BindHost(),
 		"http_port":    env.HTTPPort(),
 		"https_port":   env.HTTPSPort(),
-		"tld":          config.DefaultTLD(),
+		"tld":          tld,
+		"dns_port":     env.DNSPort(),
 		"workspaces":   s.opts.Workspaces,
 	}
 	dockerOK := s.opts.Engine.Ping(r.Context()) == nil
 	info["docker"] = dockerOK
 	routerState := "missing"
+	dnsState := "not-needed"
+	if needsDNS {
+		if env.DNSDisabled() {
+			dnsState = "disabled"
+		} else {
+			dnsState = "missing"
+		}
+		info["dns_guides"] = dns.WildcardGuides(tld, env.DNSPort())
+	}
 	if dockerOK {
 		if containers, err := s.opts.Engine.ListAllContainers(r.Context()); err == nil {
 			for _, c := range containers {
 				if c.Name == orchestrate.RouterContainer {
 					routerState = c.State
 				}
+				if needsDNS && !env.DNSDisabled() && c.Name == orchestrate.DNSContainer {
+					dnsState = c.State
+				}
 			}
 		}
 	}
 	info["router"] = routerState
+	info["dns"] = dnsState
 	if certMgr, err := tls.NewManager(env.DataDir()); err == nil {
 		info["ca_available"] = certMgr.HasCA()
 	}

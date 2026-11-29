@@ -245,7 +245,8 @@ func (a *Auth) hostAllowed(hostport string) bool {
 	}
 	host = strings.Trim(host, "[]")
 	switch {
-	case host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasSuffix(host, ".localhost"):
+	case host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+		strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".test"):
 		return true
 	}
 	for _, allowed := range a.allowedHosts {
