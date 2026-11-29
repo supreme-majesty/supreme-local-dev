@@ -151,19 +151,36 @@ func (e *Env) BindHost() string { return e.bindHost }
 // Mounts returns the SLD container's mounts (nil on the host).
 func (e *Env) Mounts() []Mount { return append([]Mount(nil), e.mounts...) }
 
-// HTTPPort is the host port the router serves HTTP on: SLD_HTTP_PORT, then the
-// port saved by `sld init` (see SaveRouterPorts), then 80.
-func (e *Env) HTTPPort() int { return portFromEnv(envHTTPPort, e.savedPorts().HTTP, 80) }
+// HTTPPort is the host port the router serves HTTP on: an explicit dashboard
+// override (SetRouterPorts), then SLD_HTTP_PORT, then the port saved by
+// `sld init` (SaveRouterPorts), then 80.
+func (e *Env) HTTPPort() int {
+	saved := e.savedPorts()
+	if saved.Override && validPort(saved.HTTP) {
+		return saved.HTTP
+	}
+	return portFromEnv(envHTTPPort, saved.HTTP, 80)
+}
 
-// HTTPSPort is the host port the router serves HTTPS on: SLD_HTTPS_PORT, then
-// the saved port, then 443.
-func (e *Env) HTTPSPort() int { return portFromEnv(envHTTPSPort, e.savedPorts().HTTPS, 443) }
+// HTTPSPort is the host port the router serves HTTPS on: an explicit dashboard
+// override (SetRouterPorts), then SLD_HTTPS_PORT, then the saved port, then 443.
+func (e *Env) HTTPSPort() int {
+	saved := e.savedPorts()
+	if saved.Override && validPort(saved.HTTPS) {
+		return saved.HTTPS
+	}
+	return portFromEnv(envHTTPSPort, saved.HTTPS, 443)
+}
 
 // RouterPorts are the router's host ports, remembered between commands so a
 // later command without SLD_HTTP_PORT does not move the router back to 80.
+// Override is set when the user changes ports from the dashboard, so the new
+// choice takes effect even while the container's startup env still carries the
+// old SLD_HTTP_PORT / SLD_HTTPS_PORT values.
 type RouterPorts struct {
-	HTTP  int `json:"http_port"`
-	HTTPS int `json:"https_port"`
+	HTTP     int  `json:"http_port"`
+	HTTPS    int  `json:"https_port"`
+	Override bool `json:"override,omitempty"`
 }
 
 func (e *Env) routerPortsFile() string { return filepath.Join(e.dataDir, "router.json") }
@@ -176,10 +193,59 @@ func (e *Env) savedPorts() RouterPorts {
 	return p
 }
 
+func (e *Env) writeRouterPorts(p RouterPorts) error {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(e.dataDir, 0o755); err != nil {
+		return err
+	}
+	tmp := e.routerPortsFile() + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, e.routerPortsFile())
+}
+
 // SaveRouterPorts remembers the router's current host ports.
 func (e *Env) SaveRouterPorts() error {
-	data, err := json.Marshal(RouterPorts{HTTP: e.HTTPPort(), HTTPS: e.HTTPSPort()})
+	return e.writeRouterPorts(RouterPorts{
+		HTTP:     e.HTTPPort(),
+		HTTPS:    e.HTTPSPort(),
+		Override: e.savedPorts().Override,
+	})
+}
+
+// SetRouterPorts saves explicit host ports chosen by the user, overriding any
+// SLD_HTTP_PORT / SLD_HTTPS_PORT environment variables set at container start.
+func (e *Env) SetRouterPorts(httpPort, httpsPort int) error {
+	if !validPort(httpPort) || !validPort(httpsPort) {
+		return fmt.Errorf("ports must be between 1 and 65535 (got HTTP %d, HTTPS %d)", httpPort, httpsPort)
+	}
+	if httpPort == httpsPort {
+		return fmt.Errorf("HTTP and HTTPS ports must be different (both are %d)", httpPort)
+	}
+	return e.writeRouterPorts(RouterPorts{HTTP: httpPort, HTTPS: httpsPort, Override: true})
+}
+
+// SnapshotRouterPorts returns the current raw router.json content so a failed
+// port change can restore it cleanly.
+func (e *Env) SnapshotRouterPorts() ([]byte, bool) {
+	data, err := os.ReadFile(e.routerPortsFile())
 	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// RestoreRouterPorts reverts router.json to a snapshot taken by SnapshotRouterPorts.
+func (e *Env) RestoreRouterPorts(data []byte, existed bool) error {
+	if !existed {
+		err := os.Remove(e.routerPortsFile())
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		return err
 	}
 	if err := os.MkdirAll(e.dataDir, 0o755); err != nil {
@@ -338,13 +404,15 @@ func DefaultDataDir() string {
 	return filepath.Join(home, ".sld")
 }
 
+func validPort(p int) bool { return p > 0 && p < 65536 }
+
 func portFromEnv(name string, saved, fallback int) int {
 	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
-		if p, err := strconv.Atoi(v); err == nil && p > 0 && p < 65536 {
+		if p, err := strconv.Atoi(v); err == nil && validPort(p) {
 			return p
 		}
 	}
-	if saved > 0 && saved < 65536 {
+	if validPort(saved) {
 		return saved
 	}
 	return fallback

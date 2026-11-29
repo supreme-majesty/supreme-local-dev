@@ -66,7 +66,7 @@ If another project already uses 3306 or 6379, set `MYSQL_PORT` / `REDIS_PORT` in
 - **Dashboard**, **Sites**, **Domains** — overview, metrics and every site with its URL; tag and categorise sites. *Remove* hides a project (it writes `.sldignore` in its folder).
 - **Services** — SLD's own containers (router, the bundled databases and mail, plugins) with start / stop / restart. **Doctor** checks Docker, the router, workspaces, HTTPS and domains.
 - **Plugins** — shared Redis, Mailpit and PostgreSQL containers, reachable from every project.
-- **Share** — a public `trycloudflare.com` URL for a project, through a Cloudflare quick tunnel.
+- **Share** — a public HTTPS URL for a project: either a temporary `trycloudflare.com` quick tunnel or a permanent custom domain via a Cloudflare Tunnel token (great for payment callbacks and webhooks like Paystack/Stripe).
 - **New project** — Laravel, WordPress, React, Vue, Next.js, Node, static or a Git clone, created in your workspace (the tools run in containers). **Ghost Mode** clones a project, and optionally its database, to experiment.
 - **Database**, **Logs**, **X-Ray**, **Settings** — database manager, log viewer, request inspector and preferences.
 
@@ -74,7 +74,7 @@ If another project already uses 3306 or 6379, set `MYSQL_PORT` / `REDIS_PORT` in
 
 Projects are served on `http://<name>.localhost`. Browsers resolve `*.localhost` to your machine automatically — no hosts file, no admin rights.
 
-SLD's router uses ports 80/443. If another app already uses them, choose others with `SLD_HTTP_PORT` / `SLD_HTTPS_PORT` (e.g. 8888 / 8443); URLs then include the port: `http://shop.localhost:8888`.
+SLD's router uses ports 80/443. If another app already uses them, choose others from **Setup → Router → Change ports** (or via `SLD_HTTP_PORT` / `SLD_HTTPS_PORT`, e.g. 8888 / 8443); URLs then include the port (`http://shop.localhost:8888`) until you switch back to 80/443.
 
 ### HTTPS
 

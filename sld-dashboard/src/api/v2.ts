@@ -239,6 +239,11 @@ export const v2 = {
 
   system: () => request<SystemInfo>("/system"),
   initRouter: () => request<JobView>("/system/init", { method: "POST" }),
+  setRouterPorts: (http_port: number, https_port: number, restart_running = true) =>
+    request<JobView>("/system/router/ports", {
+      method: "POST",
+      body: JSON.stringify({ http_port, https_port, restart_running }),
+    }),
   caCertUrl: "/api/v2/system/ca.crt",
 
   projects: (refresh = false) => request<ProjectView[]>(`/projects${refresh ? "?refresh=1" : ""}`),

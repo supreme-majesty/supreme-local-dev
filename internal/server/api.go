@@ -37,10 +37,11 @@ type Options struct {
 
 // Server is the V2 control-plane API.
 type Server struct {
-	opts     Options
-	jobs     *Jobs
-	settings *settingsStore
-	usage    *usageCache // recent container stats samples
+	opts         Options
+	jobs         *Jobs
+	settings     *settingsStore
+	shareTunnels *shareTunnelStore
+	usage        *usageCache // recent container stats samples
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
@@ -54,7 +55,12 @@ func New(opts Options) *Server {
 		fmt.Printf("[SLD] ⚠️  %v — using default automation settings\n", err)
 		settings = &settingsStore{path: filepath.Join(opts.Env.DataDir(), "settings.json"), s: defaultSettings()}
 	}
-	return &Server{opts: opts, jobs: NewJobs(), settings: settings, usage: &usageCache{}, projects: map[string]v2.ScanResult{}}
+	shareTunnels, err := loadShareTunnels(opts.Env.DataDir())
+	if err != nil {
+		fmt.Printf("[SLD] ⚠️  %v — starting with empty share tunnel config\n", err)
+		shareTunnels = &shareTunnelStore{path: filepath.Join(opts.Env.DataDir(), "share-tunnels.json"), items: map[string]shareTunnelConfig{}}
+	}
+	return &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, projects: map[string]v2.ScanResult{}}
 }
 
 // Register adds the /api/v2 routes to mux.
@@ -66,6 +72,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/system", s.handleSystem)
 	mux.HandleFunc("POST /api/v2/system/init", s.handleSystemInit)
 	mux.HandleFunc("GET /api/v2/system/ca.crt", s.handleCACert)
+	s.registerRouterPorts(mux)
 
 	mux.HandleFunc("GET /api/v2/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/v2/projects/{id}", s.handleProject)

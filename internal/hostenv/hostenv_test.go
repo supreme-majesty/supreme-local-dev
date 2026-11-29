@@ -277,3 +277,52 @@ func TestRouterPortsArePersisted(t *testing.T) {
 		t.Errorf("env should override saved port, got %d", env.HTTPPort())
 	}
 }
+
+func TestSetRouterPortsOverridesEnvAndRollsBack(t *testing.T) {
+	t.Setenv(envHTTPPort, "8888")
+	t.Setenv(envHTTPSPort, "8443")
+	env := Host(t.TempDir())
+
+	raw, existed := env.SnapshotRouterPorts()
+	if existed || len(raw) != 0 {
+		t.Fatalf("fresh dir should have no snapshot: existed=%v len=%d", existed, len(raw))
+	}
+
+	// Reject invalid and duplicate ports.
+	if err := env.SetRouterPorts(0, 443); err == nil {
+		t.Error("expected error for port 0")
+	}
+	if err := env.SetRouterPorts(80, 70000); err == nil {
+		t.Error("expected error for port > 65535")
+	}
+	if err := env.SetRouterPorts(8080, 8080); err == nil {
+		t.Error("expected error for identical HTTP and HTTPS ports")
+	}
+
+	// Valid dashboard override wins over SLD_HTTP_PORT / SLD_HTTPS_PORT.
+	if err := env.SetRouterPorts(80, 443); err != nil {
+		t.Fatal(err)
+	}
+	if env.HTTPPort() != 80 || env.HTTPSPort() != 443 {
+		t.Fatalf("SetRouterPorts override not applied: %d/%d", env.HTTPPort(), env.HTTPSPort())
+	}
+	if got := env.SiteURL("shop.localhost", true); got != "https://shop.localhost" {
+		t.Errorf("SiteURL after switching to 443 = %q", got)
+	}
+
+	// SaveRouterPorts keeps the override intact.
+	if err := env.SaveRouterPorts(); err != nil {
+		t.Fatal(err)
+	}
+	if env.HTTPPort() != 80 || env.HTTPSPort() != 443 {
+		t.Fatalf("SaveRouterPorts lost override: %d/%d", env.HTTPPort(), env.HTTPSPort())
+	}
+
+	// Restoring the pre-change snapshot brings back env ports.
+	if err := env.RestoreRouterPorts(raw, existed); err != nil {
+		t.Fatal(err)
+	}
+	if env.HTTPPort() != 8888 || env.HTTPSPort() != 8443 {
+		t.Fatalf("RestoreRouterPorts did not revert: %d/%d", env.HTTPPort(), env.HTTPSPort())
+	}
+}

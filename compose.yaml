@@ -33,9 +33,9 @@ services:
       REDIS_PORT: "6379"
       MAIL_HOST: mailpit
       MAIL_PORT: "1025"
-      # Router host ports (keep 80/443 unless another project already uses them).
-      SLD_HTTP_PORT: ${SLD_HTTP_PORT:-80}
-      SLD_HTTPS_PORT: ${SLD_HTTPS_PORT:-443}
+      # Router host ports (defaults to 80/443 when unset; can also be switched from Setup).
+      SLD_HTTP_PORT: ${SLD_HTTP_PORT:-}
+      SLD_HTTPS_PORT: ${SLD_HTTPS_PORT:-}
       SLD_WORKSPACES: /workspace
     volumes:
       - sld-state:/home/sld/.sld

@@ -1,22 +1,32 @@
 package server
 
-// Sharing a project publicly: a cloudflared quick tunnel runs as a container
-// on the router network and forwards a random trycloudflare.com URL to a small
-// nginx proxy, which calls the router with the project's Host header and
-// rewrites the app's local URLs (http://<project>.localhost/...) to the public
-// one, so assets, links and redirects work for visitors.
+// Sharing a project publicly: a cloudflared tunnel runs as a container on the
+// router network and forwards either a temporary trycloudflare.com URL (quick
+// tunnel) or a user's permanent Cloudflare Tunnel hostname (named tunnel) to a
+// small nginx proxy. The proxy sends the router the project's local Host header,
+// preserves X-Forwarded-Host/Proto/Port for backend URL generation (e.g.
+// Paystack callbacks), and rewrites the app's local URLs (including non-default
+// ports like :8888/:8443) to the public HTTPS host.
 
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
@@ -28,28 +38,207 @@ import (
 )
 
 const (
-	shareLabel       = "com.supreme.sld.share"
-	shareDomainLabel = "com.supreme.sld.share-domain"
+	shareLabel           = "com.supreme.sld.share"
+	shareDomainLabel     = "com.supreme.sld.share-domain"
+	shareModeLabel       = "com.supreme.sld.share-mode"
+	shareURLLabel        = "com.supreme.sld.share-url"
+	shareConfigHashLabel = "com.supreme.sld.share-config-hash"
+	shareProxyLabel      = "com.supreme.sld.share-proxy"
+	shareProxyHashLabel  = "com.supreme.sld.share-proxy-hash"
+
 	cloudflaredImage = "cloudflare/cloudflared:2024.12.2"
-	shareProxyLabel  = "com.supreme.sld.share-proxy"
 	shareProxyImage  = "nginx:1.27-alpine"
+
+	shareModeQuick = "quick"
+	shareModeNamed = "named"
 )
 
-var tunnelURL = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
+var (
+	tunnelURL            = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
+	shareNameRe          = regexp.MustCompile(`[^a-z0-9-]+`)
+	namedReadyWait       = 25 * time.Second
+	quickReadyWait       = 45 * time.Second
+	sharePollInterval    = time.Second
+	shareTunnelErrTokens = []string{
+		"provided tunnel token is not valid",
+		"failed to parse tunnel token",
+		"invalid tunnel token",
+		"unauthorized",
+		"tunnel credentials",
+	}
+)
 
 func (s *Server) registerShare(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/share/start", s.handleShareStart)
 	mux.HandleFunc("POST /api/share/stop", s.handleShareStop)
 	mux.HandleFunc("GET /api/share/status", s.handleShareStatus)
+	mux.HandleFunc("GET /api/share/configs", s.handleShareConfigs)
+	mux.HandleFunc("PUT /api/share/config", s.handleShareSaveConfig)
 }
 
 type tunnelView struct {
 	SiteName  string    `json:"site_name"`
 	PublicURL string    `json:"public_url"`
+	Mode      string    `json:"mode"`
 	StartedAt time.Time `json:"started_at"`
 }
 
-var shareNameRe = regexp.MustCompile(`[^a-z0-9-]+`)
+// shareTunnelConfig holds a project's saved Share configuration in
+// <data>/share-tunnels.json (0600). Token is never returned in API responses.
+type shareTunnelConfig struct {
+	Mode      string `json:"mode"`
+	PublicURL string `json:"public_url,omitempty"`
+	Token     string `json:"token,omitempty"`
+}
+
+// shareConfigView is the safe API view of a project's Share configuration.
+type shareConfigView struct {
+	SiteName   string `json:"site_name"`
+	Mode       string `json:"mode"`
+	PublicURL  string `json:"public_url,omitempty"`
+	HasToken   bool   `json:"has_token"`
+	ServiceURL string `json:"service_url"`
+}
+
+type shareTunnelStore struct {
+	path  string
+	mu    sync.Mutex
+	items map[string]shareTunnelConfig
+}
+
+func loadShareTunnels(dataDir string) (*shareTunnelStore, error) {
+	st := &shareTunnelStore{
+		path:  filepath.Join(dataDir, "share-tunnels.json"),
+		items: map[string]shareTunnelConfig{},
+	}
+	data, err := os.ReadFile(st.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &st.items); err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %w", st.path, err)
+	}
+	if st.items == nil {
+		st.items = map[string]shareTunnelConfig{}
+	}
+	return st, nil
+}
+
+func (st *shareTunnelStore) Get(site string) shareTunnelConfig {
+	if st == nil {
+		return shareTunnelConfig{Mode: shareModeQuick}
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cfg, ok := st.items[site]
+	if !ok || cfg.Mode == "" {
+		cfg.Mode = shareModeQuick
+	}
+	return cfg
+}
+
+func (st *shareTunnelStore) All() map[string]shareTunnelConfig {
+	out := map[string]shareTunnelConfig{}
+	if st == nil {
+		return out
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for k, v := range st.items {
+		if v.Mode == "" {
+			v.Mode = shareModeQuick
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func (st *shareTunnelStore) Save(site string, cfg shareTunnelConfig) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if cfg.Mode == "" {
+		cfg.Mode = shareModeQuick
+	}
+	if cfg.Mode == shareModeQuick && cfg.PublicURL == "" && cfg.Token == "" {
+		delete(st.items, site)
+	} else {
+		st.items[site] = cfg
+	}
+	data, err := json.MarshalIndent(st.items, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
+		return err
+	}
+	tmp := st.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, st.path)
+}
+
+func shareContainerNames(site string) (tunnelName, proxyName, serviceURL string) {
+	slug := strings.Trim(shareNameRe.ReplaceAllString(strings.ToLower(site), "-"), "-")
+	if slug == "" {
+		slug = "site"
+	}
+	tunnelName = "sld-share-" + slug
+	proxyName = tunnelName + "-proxy"
+	serviceURL = "http://" + proxyName + ":8080"
+	return tunnelName, proxyName, serviceURL
+}
+
+func normalizeNamedPublicURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("public URL is required for a named Cloudflare tunnel (e.g. https://dev.yourdomain.com)")
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	raw = strings.TrimRight(raw, "/")
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid public URL: %w", err)
+	}
+	if u.Scheme != "https" {
+		return "", errors.New("public URL must use https://")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", errors.New("public URL should be a hostname only, e.g. https://dev.yourdomain.com (no path or query string)")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || !strings.Contains(host, ".") || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return "", errors.New("public URL must be a real public domain (not localhost)")
+	}
+	return "https://" + strings.ToLower(u.Host), nil
+}
+
+func validateTunnelToken(tok string) (string, error) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return "", nil
+	}
+	for _, r := range tok {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", errors.New("tunnel token must not contain spaces or line breaks")
+		}
+	}
+	return tok, nil
+}
+
+func shortHash(parts ...string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
 
 // shareTarget resolves a site name, domain or project id to the project and
 // the domain to share (the project's primary app unless a domain is given).
@@ -107,6 +296,123 @@ func decodeSite(r *http.Request) string {
 	return req.Site
 }
 
+func (s *Server) handleShareConfigs(w http.ResponseWriter, r *http.Request) {
+	saved := s.shareTunnels.All()
+	names := map[string]bool{}
+	for name := range saved {
+		names[name] = true
+	}
+	if results, err := s.scan(false); err == nil {
+		for _, res := range results {
+			if res.Name != "" && res.Status != "undetected" {
+				names[res.Name] = true
+			}
+		}
+	}
+	out := make([]shareConfigView, 0, len(names))
+	for name := range names {
+		cfg := saved[name]
+		mode := cfg.Mode
+		if mode == "" {
+			mode = shareModeQuick
+		}
+		_, _, svcURL := shareContainerNames(name)
+		out = append(out, shareConfigView{
+			SiteName:   name,
+			Mode:       mode,
+			PublicURL:  cfg.PublicURL,
+			HasToken:   cfg.Token != "",
+			ServiceURL: svcURL,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SiteName < out[j].SiteName })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Site       string `json:"site"`
+		Mode       string `json:"mode"`
+		PublicURL  string `json:"public_url"`
+		Token      string `json:"token"`
+		ClearToken bool   `json:"clear_token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	site := strings.TrimSpace(req.Site)
+	if site == "" {
+		writeError(w, http.StatusBadRequest, "site is required")
+		return
+	}
+	if project, _, ok := s.shareTarget(site); ok {
+		site = project.Name
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = shareModeQuick
+	}
+	if mode != shareModeQuick && mode != shareModeNamed {
+		writeError(w, http.StatusBadRequest, "mode must be 'quick' or 'named'")
+		return
+	}
+
+	existing := s.shareTunnels.Get(site)
+	next := shareTunnelConfig{
+		Mode:      mode,
+		PublicURL: existing.PublicURL,
+		Token:     existing.Token,
+	}
+
+	if req.ClearToken {
+		next.Token = ""
+		if mode == shareModeQuick && strings.TrimSpace(req.PublicURL) == "" {
+			next.PublicURL = ""
+		}
+	}
+	if tok, err := validateTunnelToken(req.Token); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	} else if tok != "" {
+		next.Token = tok
+	}
+
+	if mode == shareModeNamed {
+		normURL, err := normalizeNamedPublicURL(req.PublicURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		next.PublicURL = normURL
+		if next.Token == "" {
+			writeError(w, http.StatusBadRequest, "Cloudflare tunnel token is required for a named tunnel")
+			return
+		}
+	} else if strings.TrimSpace(req.PublicURL) != "" {
+		normURL, err := normalizeNamedPublicURL(req.PublicURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		next.PublicURL = normURL
+	}
+
+	if err := s.shareTunnels.Save(site, next); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_, _, svcURL := shareContainerNames(site)
+	writeJSON(w, http.StatusOK, shareConfigView{
+		SiteName:   site,
+		Mode:       next.Mode,
+		PublicURL:  next.PublicURL,
+		HasToken:   next.Token != "",
+		ServiceURL: svcURL,
+	})
+}
+
 func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 	site := decodeSite(r)
 	project, domain, ok := s.shareTarget(site)
@@ -121,23 +427,42 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	site = project.Name // tunnels are labelled with the project name, whatever was passed
+	cfg := s.shareTunnels.Get(site)
+	if cfg.Mode == shareModeNamed && (cfg.Token == "" || cfg.PublicURL == "") {
+		writeError(w, http.StatusBadRequest, "named tunnel is missing a public URL or Cloudflare tunnel token; configure it first")
+		return
+	}
+
+	proxyConf := shareProxyConfig(domain, s.opts.Env.HTTPPort(), s.opts.Env.HTTPSPort())
+	proxyHash := shortHash(proxyConf)
+	tunnelCfgHash := shortHash(cfg.Mode, cfg.PublicURL, cfg.Token)
+
 	existing, err := s.shareContainers(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	// A running tunnel is reused only together with its running proxy; older
-	// tunnels without one served pages with unreachable local links.
+	// A running tunnel is reused only together with an up-to-date running proxy
+	// and matching mode/config (so port changes or token updates recreate it).
 	proxyUp := false
 	if all, err := s.opts.Engine.ListAllContainers(ctx); err == nil {
 		for _, c := range all {
-			proxyUp = proxyUp || (c.Labels[shareProxyLabel] == site && c.State == "running")
+			proxyUp = proxyUp || (c.Labels[shareProxyLabel] == site && c.State == "running" && c.Labels[shareProxyHashLabel] == proxyHash)
 		}
 	}
 	for _, c := range existing {
-		if c.Labels[shareLabel] == site && c.State == "running" && proxyUp {
-			if url := s.tunnelURLOf(ctx, c.ID, 15*time.Second); url != "" {
-				writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": url})
+		cMode := c.Labels[shareModeLabel]
+		if cMode == "" {
+			cMode = shareModeQuick
+		}
+		sameConfig := cMode == cfg.Mode && c.Labels[shareConfigHashLabel] == tunnelCfgHash
+		if c.Labels[shareLabel] == site && c.State == "running" && proxyUp && sameConfig {
+			if cfg.Mode == shareModeNamed {
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": cfg.PublicURL, "mode": shareModeNamed})
+				return
+			}
+			if u := s.tunnelURLOf(ctx, c.ID, 15*time.Second); u != "" {
+				writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": u, "mode": shareModeQuick})
 				return
 			}
 		}
@@ -147,8 +472,7 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.removeShareProxies(ctx, site)
 
-	name := "sld-share-" + strings.Trim(shareNameRe.ReplaceAllString(strings.ToLower(site), "-"), "-")
-	proxyName := name + "-proxy"
+	name, proxyName, _ := shareContainerNames(site)
 	// Tunnels created before they carried the SLD label are not listed above;
 	// a stopped one still holds the name, so remove it (and its proxy) by name.
 	for _, n := range []string{name, proxyName} {
@@ -158,41 +482,72 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The proxy gives the router the project's Host and rewrites the local
-	// URLs the app puts in its pages to the public one; see shareProxyConfig.
+	// The proxy gives the router the project's Host, preserves forwarded headers
+	// for backend callback URLs, and rewrites local URLs to the public host.
 	proxyID, err := s.startShareContainer(ctx, &reconcile.DesiredContainer{
 		Name:     proxyName,
 		Image:    shareProxyImage,
-		Cmd:      []string{"sh", "-c", "cat > /etc/nginx/conf.d/default.conf <<'SLD_EOF'\n" + shareProxyConfig(domain) + "SLD_EOF\nexec nginx -g 'daemon off;'"},
+		Cmd:      []string{"sh", "-c", "cat > /etc/nginx/conf.d/default.conf <<'SLD_EOF'\n" + proxyConf + "SLD_EOF\nexec nginx -g 'daemon off;'"},
 		Networks: []string{orchestrate.GlobalNetwork},
-		Labels:   map[string]string{docker.LabelSLD: "true", shareProxyLabel: site},
+		Labels: map[string]string{
+			docker.LabelSLD:     "true",
+			shareProxyLabel:     site,
+			shareProxyHashLabel: proxyHash,
+		},
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	id, err := s.startShareContainer(ctx, &reconcile.DesiredContainer{
+
+	desired := &reconcile.DesiredContainer{
 		Name:     name,
 		Image:    cloudflaredImage,
-		Cmd:      []string{"tunnel", "--no-autoupdate", "--url", "http://" + proxyName + ":8080"},
 		Networks: []string{orchestrate.GlobalNetwork},
 		// The SLD label makes the tunnel visible to ListAllContainers, so status,
 		// stop and the cleanup above find it.
-		Labels: map[string]string{docker.LabelSLD: "true", shareLabel: site, shareDomainLabel: domain},
-	})
+		Labels: map[string]string{
+			docker.LabelSLD:      "true",
+			shareLabel:           site,
+			shareDomainLabel:     domain,
+			shareModeLabel:       cfg.Mode,
+			shareConfigHashLabel: tunnelCfgHash,
+		},
+	}
+	if cfg.Mode == shareModeNamed {
+		desired.Cmd = []string{"tunnel", "--no-autoupdate", "run"}
+		desired.Environment = map[string]string{"TUNNEL_TOKEN": cfg.Token}
+		desired.Labels[shareURLLabel] = cfg.PublicURL
+	} else {
+		desired.Cmd = []string{"tunnel", "--no-autoupdate", "--url", "http://" + proxyName + ":8080"}
+	}
+
+	id, err := s.startShareContainer(ctx, desired)
 	if err != nil {
 		_ = s.opts.Engine.RemoveContainer(context.Background(), proxyID, true)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	url := s.tunnelURLOf(ctx, id, 45*time.Second)
-	if url == "" {
+
+	if cfg.Mode == shareModeNamed {
+		if err := s.waitNamedTunnelReady(ctx, id, namedReadyWait); err != nil {
+			_ = s.opts.Engine.RemoveContainer(context.Background(), id, true)
+			_ = s.opts.Engine.RemoveContainer(context.Background(), proxyID, true)
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": cfg.PublicURL, "mode": shareModeNamed})
+		return
+	}
+
+	u := s.tunnelURLOf(ctx, id, quickReadyWait)
+	if u == "" {
 		_ = s.opts.Engine.RemoveContainer(context.Background(), id, true)
 		_ = s.opts.Engine.RemoveContainer(context.Background(), proxyID, true)
 		writeError(w, http.StatusGatewayTimeout, "the tunnel did not report a public URL (is the internet reachable from Docker?)")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": url})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": u, "mode": shareModeQuick})
 }
 
 func (s *Server) startShareContainer(ctx context.Context, desired *reconcile.DesiredContainer) (string, error) {
@@ -211,13 +566,38 @@ func (s *Server) startShareContainer(ctx context.Context, desired *reconcile.Des
 // Apps build absolute URLs from the Host they are served on (Laravel's asset()
 // and url(), redirects, canonical links...). The router needs the project's
 // local Host to route, so the app would print http://<project>.localhost/...
-// links that a visitor's browser cannot load. nginx sends the local Host
-// upstream and rewrites those URLs, redirects and cookie domains to the
-// public https host the visitor used. Upstream compression is turned off so
-// bodies can be rewritten.
-func shareProxyConfig(domain string) string {
+// (or :8888 / :8443 when non-default router ports are active) links that a
+// visitor's browser cannot load. nginx sends the local Host upstream, passes
+// X-Forwarded-Host / Proto / Port so backends generate public callback URLs,
+// and rewrites local URLs, redirects and cookie domains to the public https
+// host. Upstream compression is turned off so bodies can be rewritten.
+func shareProxyConfig(domain string, httpPort, httpsPort int) string {
 	d := strings.ReplaceAll(domain, ".", `\.`)
 	var subs strings.Builder
+	type portRule struct {
+		scheme string
+		port   int
+	}
+	var portRules []portRule
+	if httpPort > 0 && httpPort != 80 {
+		portRules = append(portRules, portRule{"http", httpPort})
+	}
+	if httpsPort > 0 && httpsPort != 443 {
+		portRules = append(portRules, portRule{"https", httpsPort})
+	}
+	// Strip explicit non-default ports BEFORE portless rules so
+	// https://app.localhost:8443/cb becomes https://$host/cb (not :8443).
+	for _, pr := range portRules {
+		fmt.Fprintf(&subs, "        sub_filter '%s://%s:%d' 'https://$host';\n", pr.scheme, domain, pr.port)
+		fmt.Fprintf(&subs, "        sub_filter '%s:\\\\/\\\\/%s:%d' 'https:\\\\/\\\\/$host';\n", pr.scheme, domain, pr.port)
+	}
+	seenPort := map[int]bool{}
+	for _, pr := range portRules {
+		if !seenPort[pr.port] {
+			seenPort[pr.port] = true
+			fmt.Fprintf(&subs, "        sub_filter '//%s:%d' '//$host';\n", domain, pr.port)
+		}
+	}
 	for _, scheme := range []string{"http", "https"} {
 		fmt.Fprintf(&subs, "        sub_filter '%s://%s' 'https://$host';\n", scheme, domain)
 		// JSON-escaped URLs (Inertia page props, @json, Livewire snapshots).
@@ -233,11 +613,13 @@ func shareProxyConfig(domain string) string {
         proxy_set_header Host %s;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Port 443;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header Accept-Encoding "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $http_connection;
         proxy_read_timeout 300s;
-        proxy_redirect ~^https?://%s(.*)$ https://$host$1;
+        proxy_redirect ~^https?://%s(?::\d+)?(.*)$ https://$host$1;
         proxy_cookie_domain %s $host;
         sub_filter_types *;
         sub_filter_once off;
@@ -250,8 +632,8 @@ func shareProxyConfig(domain string) string {
 func (s *Server) tunnelURLOf(ctx context.Context, id string, wait time.Duration) string {
 	deadline := time.Now().Add(wait)
 	for {
-		if url := s.scanLogsFor(ctx, id); url != "" {
-			return url
+		if u := s.scanLogsFor(ctx, id); u != "" {
+			return u
 		}
 		if time.Now().After(deadline) {
 			return ""
@@ -259,15 +641,60 @@ func (s *Server) tunnelURLOf(ctx context.Context, id string, wait time.Duration)
 		select {
 		case <-ctx.Done():
 			return ""
-		case <-time.After(time.Second):
+		case <-time.After(sharePollInterval):
 		}
 	}
 }
 
-func (s *Server) scanLogsFor(ctx context.Context, id string) string {
+// waitNamedTunnelReady waits for cloudflared (with TUNNEL_TOKEN) to register a
+// connection to Cloudflare, or fails fast if the token is rejected or the
+// container exits.
+func (s *Server) waitNamedTunnelReady(ctx context.Context, id string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		lines := s.readLogLines(ctx, id)
+		for _, line := range lines {
+			lower := strings.ToLower(line)
+			if strings.Contains(lower, "registered tunnel connection") {
+				return nil
+			}
+			for _, bad := range shareTunnelErrTokens {
+				if strings.Contains(lower, bad) {
+					return fmt.Errorf("Cloudflare rejected the tunnel token: %s", strings.TrimSpace(line))
+				}
+			}
+		}
+		if info, err := s.opts.Engine.InspectContainer(ctx, id); err == nil && info.State != nil && info.State.Status != "" && info.State.Status != "running" && info.State.Status != "created" {
+			detail := lastNonEmptyLine(lines)
+			if detail != "" {
+				return fmt.Errorf("cloudflared exited: %s", detail)
+			}
+			return fmt.Errorf("cloudflared exited with status %s (check the tunnel token)", info.State.Status)
+		}
+		if time.Now().After(deadline) {
+			return errors.New("named Cloudflare tunnel did not register a connection in time (check your token and internet connection)")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(sharePollInterval):
+		}
+	}
+}
+
+func lastNonEmptyLine(lines []string) string {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if s := strings.TrimSpace(lines[i]); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func (s *Server) readLogLines(ctx context.Context, id string) []string {
 	rc, err := s.opts.Engine.ContainerLogs(ctx, id, container.LogsOptions{ShowStdout: true, ShowStderr: true, Tail: "200"})
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer rc.Close()
 	pr, pw := io.Pipe()
@@ -276,10 +703,18 @@ func (s *Server) scanLogsFor(ctx context.Context, id string) string {
 		pw.CloseWithError(err)
 	}()
 	defer pr.Close()
+	var lines []string
 	sc := bufio.NewScanner(pr)
 	for sc.Scan() {
-		if url := tunnelURL.FindString(sc.Text()); url != "" {
-			return url
+		lines = append(lines, sc.Text())
+	}
+	return lines
+}
+
+func (s *Server) scanLogsFor(ctx context.Context, id string) string {
+	for _, line := range s.readLogLines(ctx, id) {
+		if u := tunnelURL.FindString(line); u != "" {
+			return u
 		}
 	}
 	return ""
@@ -318,7 +753,15 @@ func (s *Server) handleShareStatus(w http.ResponseWriter, r *http.Request) {
 		if c.State != "running" {
 			continue
 		}
-		v := tunnelView{SiteName: c.Labels[shareLabel], PublicURL: s.scanLogsFor(r.Context(), c.ID)}
+		mode := c.Labels[shareModeLabel]
+		if mode == "" {
+			mode = shareModeQuick
+		}
+		pubURL := c.Labels[shareURLLabel]
+		if mode != shareModeNamed || pubURL == "" {
+			pubURL = s.scanLogsFor(r.Context(), c.ID)
+		}
+		v := tunnelView{SiteName: c.Labels[shareLabel], PublicURL: pubURL, Mode: mode}
 		if info, err := s.opts.Engine.InspectContainer(r.Context(), c.ID); err == nil && info.State != nil {
 			v.StartedAt, _ = time.Parse(time.RFC3339Nano, info.State.StartedAt)
 		}
