@@ -74,8 +74,8 @@ func TestEnsureDNSLifecycle(t *testing.T) {
 	}
 
 	// 3. Switching back to .localhost removes sld-dns cleanly.
-	eng.containers["dns-1"] = &reconcile.ActualContainer{
-		ID: "dns-1", Name: DNSContainer, Image: DNSImage, State: "running", Labels: dnsSpec.Labels,
+	eng.containers = map[string]*reconcile.ActualContainer{
+		"dns-1": {ID: "dns-1", Name: DNSContainer, Image: DNSImage, State: "running", Labels: dnsSpec.Labels},
 	}
 	t.Setenv("SLD_TLD", "localhost")
 	if err := orch.EnsureDNS(context.Background()); err != nil {

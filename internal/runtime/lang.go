@@ -207,6 +207,11 @@ func (d langDriver) Plan(ctx *Context, app *config.App) (*AppPlan, error) {
 	env["SLD_INSTALL"] = install
 	env["SLD_COMMAND"] = app.Command
 	env["SLD_RUN"] = runScript
+	if d.runtime == config.RuntimeNode && env[ViteAllowedHostsEnv] == "" {
+		if allowed := ViteAllowedHost(app.Domain); allowed != "" {
+			env[ViteAllowedHostsEnv] = allowed
+		}
+	}
 
 	c := &reconcile.DesiredContainer{
 		Name:        id.AppContainerName(app.Name, ""),

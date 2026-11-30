@@ -29,6 +29,28 @@ var envFiles = []string{".env", ".env.development", ".env.local", ".env.developm
 
 var localHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "0.0.0.0": true, "::1": true}
 
+const (
+	// ViteAllowedHostsEnv is Vite 6+'s built-in env var for allowing extra
+	// hostnames (including leading-dot wildcards like ".test") without editing
+	// each project's vite.config.js.
+	ViteAllowedHostsEnv = "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"
+)
+
+// ViteAllowedHost returns a leading-dot wildcard host pattern (e.g. ".test")
+// for a non-localhost domain so Vite 6+ (and Vite-based frameworks like Nuxt,
+// SvelteKit, Astro, Laravel+Vite) accepts SLD's custom TLD. Returns "" for
+// *.localhost domains, which Vite allows by default.
+func ViteAllowedHost(domain string) string {
+	d := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	if d == "" || d == "localhost" || strings.HasSuffix(d, ".localhost") {
+		return ""
+	}
+	if i := strings.LastIndex(d, "."); i >= 0 && i+1 < len(d) {
+		return "." + d[i+1:]
+	}
+	return d
+}
+
 // PublicURLOverrides returns corrected values for env settings that hold the
 // app's own public address but still point where the app was served before
 // SLD (localhost:8080, 127.0.0.1:3000, ...) or at its SLD domain with the

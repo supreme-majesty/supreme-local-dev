@@ -164,6 +164,30 @@ func TestPublicURLOverrides(t *testing.T) {
 	if len(got) != 1 || got["web"]["NEXTAUTH_URL"] != "http://lgs.localhost:8888" || len(got["web"]) != 1 {
 		t.Errorf("lgs: want only web NEXTAUTH_URL corrected, got %v", got)
 	}
+
+	// Custom TLD (.test): injects Vite's __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=.test
+	// on app/frontend services without touching infra images (nginx, mysql, redis)
+	// or overwriting an explicit user setting.
+	gifec := &appruntime.ComposeStack{Routes: []appruntime.ComposeRoute{
+		{App: "web", Service: "nginx", Hosts: []string{"gifec.test"}},
+		{App: "frontend", Service: "frontend", Hosts: []string{"frontend.gifec.test"}},
+	}}
+	resolved = &composeConfig{Services: map[string]composeService{
+		"nginx":    {Image: "nginx:alpine"},
+		"frontend": {Image: "node:24-alpine"},
+		"custom":   {Image: "node:24-alpine", Environment: map[string]*string{appruntime.ViteAllowedHostsEnv: str(".custom")}},
+		"db":       {Image: "mysql:8.0"},
+		"redis":    {Image: "redis:7-alpine"},
+	}}
+	got = publicURLOverrides(gifec, resolved, func(host string, tls bool) string { return "http://" + host })
+	if got["frontend"][appruntime.ViteAllowedHostsEnv] != ".test" {
+		t.Errorf("frontend missing Vite allowed host override: %v", got)
+	}
+	for _, skip := range []string{"nginx", "db", "redis", "custom"} {
+		if _, ok := got[skip]; ok {
+			t.Errorf("%s should not get Vite override: %v", skip, got[skip])
+		}
+	}
 }
 
 func TestMergeComposeStacks(t *testing.T) {

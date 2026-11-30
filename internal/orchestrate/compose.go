@@ -90,8 +90,10 @@ func (o *Orchestrator) upComposeStack(ctx context.Context, spec *ProjectSpec, st
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			fmt.Fprintf(out, "[SLD] %s: %s=%s (the project's env files have %s; they are left as they are)\n",
-				service, k, fixes[k], *resolved.Services[service].Environment[k])
+			if orig := resolved.Services[service].Environment[k]; orig != nil && *orig != "" {
+				fmt.Fprintf(out, "[SLD] %s: %s=%s (the project's env files have %s; they are left as they are)\n",
+					service, k, fixes[k], *orig)
+			}
 		}
 	}
 
@@ -249,10 +251,35 @@ type composeConfig struct {
 }
 
 type composeService struct {
+	Image    string         `json:"image"`
 	Networks map[string]any `json:"networks"`
 	// Environment is what the container gets: env_file and environment
 	// merged by compose. A nil value is a variable passed through unset.
 	Environment map[string]*string `json:"environment"`
+}
+
+// isInfraImage reports whether an image is a pure infrastructure service
+// (database, cache, mail, reverse proxy) that never runs a Vite dev server, so
+// SLD avoids injecting dev-server env vars that would recreate it needlessly.
+func isInfraImage(image string) bool {
+	img := strings.ToLower(strings.TrimSpace(image))
+	if img == "" {
+		return false
+	}
+	if i := strings.LastIndex(img, "/"); i >= 0 {
+		img = img[i+1:]
+	}
+	if i := strings.IndexAny(img, ":@"); i >= 0 {
+		img = img[:i]
+	}
+	switch img {
+	case "mysql", "mariadb", "postgres", "postgresql", "redis", "valkey",
+		"memcached", "mongo", "mongodb", "mailpit", "mailhog", "rabbitmq",
+		"nginx", "caddy", "traefik", "httpd", "haproxy", "phpmyadmin",
+		"adminer", "clamav", "minio", "elasticsearch", "meilisearch":
+		return true
+	}
+	return false
 }
 
 // publicURLOverrides finds, per service, settings that hold an app's own
@@ -280,25 +307,45 @@ func publicURLOverrides(stack *appruntime.ComposeStack, resolved *composeConfig,
 			byService[r.Service] = r
 		}
 	}
+	viteAllowed := ""
+	for _, h := range hosts {
+		if v := appruntime.ViteAllowedHost(h); v != "" {
+			viteAllowed = v
+			break
+		}
+	}
+
 	out := map[string]map[string]string{}
 	for _, name := range resolved.serviceNames() {
-		route, ok := byService[name]
-		if !ok {
-			if len(apps) != 1 {
-				continue
-			}
-			route = stack.Routes[0]
-		}
-		if len(route.Hosts) == 0 {
-			continue
-		}
+		svc := resolved.Services[name]
 		env := map[string]string{}
-		for k, v := range resolved.Services[name].Environment {
+		for k, v := range svc.Environment {
 			if v != nil {
 				env[k] = *v
 			}
 		}
-		if fixes := appruntime.PublicURLOverrides(env, siteURL(route.Hosts[0], route.TLS), hosts); len(fixes) > 0 {
+
+		var fixes map[string]string
+		route, ok := byService[name]
+		if !ok && len(apps) == 1 {
+			route, ok = stack.Routes[0], true
+		}
+		if ok && len(route.Hosts) > 0 {
+			fixes = appruntime.PublicURLOverrides(env, siteURL(route.Hosts[0], route.TLS), hosts)
+		}
+
+		// Vite 6+ blocks non-localhost Host headers (e.g. *.test) unless allowed.
+		// Inject __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=.<tld> on non-infra
+		// services so Vite / Nuxt / SvelteKit / Astro work on custom TLDs with
+		// zero edits to project vite.config files.
+		if viteAllowed != "" && !isInfraImage(svc.Image) && env[appruntime.ViteAllowedHostsEnv] == "" {
+			if fixes == nil {
+				fixes = map[string]string{}
+			}
+			fixes[appruntime.ViteAllowedHostsEnv] = viteAllowed
+		}
+
+		if len(fixes) > 0 {
 			out[name] = fixes
 		}
 	}

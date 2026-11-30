@@ -82,3 +82,20 @@ func TestPublicURLEnv_InContainer(t *testing.T) {
 		t.Errorf("api APP_URL = %q, want %q (its own env file and domain)", api["APP_URL"], want)
 	}
 }
+
+func TestViteAllowedHost(t *testing.T) {
+	cases := map[string]string{
+		"":                                            "",
+		"localhost":                                   "",
+		"shop.localhost":                              "",
+		"frontend.shop.localhost":                     "",
+		"gifec-it-asset-tracking-system.test":         ".test",
+		"frontend.gifec-it-asset-tracking-system.test": ".test",
+		"SHOP.DEV.":                                   ".dev",
+	}
+	for in, want := range cases {
+		if got := ViteAllowedHost(in); got != want {
+			t.Errorf("ViteAllowedHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
