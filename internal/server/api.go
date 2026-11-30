@@ -44,6 +44,7 @@ type Server struct {
 	shareTunnels  *shareTunnelStore
 	usage         *usageCache // recent container stats samples
 	xrayReplayURL string      // optional test override for X-Ray replay target
+	mailpitURL    string      // optional test override for Mailpit API base URL
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
@@ -114,6 +115,10 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerHTTPS(mux)
 	s.registerDBBranches(mux)
 	s.registerXRay(mux)
+	s.registerShell(mux)
+	s.registerMail(mux)
+	s.registerRuntimeSettings(mux)
+	s.registerWorkers(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own

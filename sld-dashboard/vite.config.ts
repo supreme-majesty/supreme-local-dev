@@ -19,26 +19,14 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          if (!id.includes("node_modules")) return;
-          if (id.includes("react-router") || id.includes("react-dom") || id.includes("/react/")) {
-            return "vendor-react";
-          }
-          if (id.includes("@tanstack")) {
-            return "vendor-query";
-          }
-          if (id.includes("lucide-react")) {
-            return "vendor-icons";
-          }
-          if (id.includes("@xyflow")) {
-            return "vendor-flow";
-          }
-          if (id.includes("recharts") || id.includes("d3-") || id.includes("victory-vendor")) {
-            return "vendor-charts";
-          }
-          if (id.includes("@monaco-editor")) {
-            return "vendor-monaco";
-          }
+        // Use exact package entries (never substring matches like "/react/"
+        // which also match "@xyflow/react" / "@monaco-editor/react" and create
+        // circular chunk imports). Heavy page-only libraries (@xterm, recharts,
+        // @xyflow, @monaco-editor) stay inside their lazy route graphs.
+        manualChunks: {
+          "vendor-react": ["react", "react-dom", "react-router-dom"],
+          "vendor-query": ["@tanstack/react-query"],
+          "vendor-icons": ["lucide-react"],
         },
       },
     },

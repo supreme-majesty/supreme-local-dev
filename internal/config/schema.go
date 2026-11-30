@@ -41,7 +41,8 @@ type Config struct {
 	Services    ServicesConfig    `yaml:"services,omitempty"`
 	Tools       ToolsConfig       `yaml:"tools,omitempty"`
 	Environment map[string]string `yaml:"environment,omitempty"`
-	Tasks       Tasks             `yaml:"tasks,omitempty"` // one-off commands run from the dashboard
+	Tasks       Tasks             `yaml:"tasks,omitempty"`   // one-off commands run from the dashboard
+	Workers     Workers           `yaml:"workers,omitempty"` // long-running background processes (queues, schedulers...)
 
 	// SourceVersion is the schema version of the file this config was loaded
 	// from (1 when it was upgraded in memory). Not serialized.

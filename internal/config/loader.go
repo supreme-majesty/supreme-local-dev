@@ -280,6 +280,7 @@ func Validate(cfg *Config) error {
 		fail("services.database.expose_port: %d is not a valid port", db.ExposePort)
 	}
 	validateTasks(cfg, fail)
+	validateWorkers(cfg, fail)
 
 	return errors.Join(errs...)
 }

@@ -35,7 +35,22 @@ type Executor interface {
 	RunEphemeral(ctx context.Context, desired *reconcile.DesiredContainer, opts ExecOptions) (int, error)
 }
 
-var _ Executor = (*DockerEngine)(nil)
+// PTYSession is a live interactive terminal attached to a running container.
+type PTYSession interface {
+	io.ReadWriteCloser
+	Resize(ctx context.Context, rows, cols uint) error
+	Wait(ctx context.Context) (int, error)
+}
+
+// PTYExecutor starts an interactive PTY exec session with dynamic resize support.
+type PTYExecutor interface {
+	StartPTY(ctx context.Context, containerID string, opts ExecOptions) (PTYSession, error)
+}
+
+var (
+	_ Executor    = (*DockerEngine)(nil)
+	_ PTYExecutor = (*DockerEngine)(nil)
+)
 
 // Exec implements Executor.
 func (e *DockerEngine) Exec(ctx context.Context, containerID string, opts ExecOptions) (int, error) {
@@ -75,6 +90,66 @@ func (e *DockerEngine) Exec(ctx context.Context, containerID string, opts ExecOp
 		return -1, fmt.Errorf("failed to inspect exec result: %w", err)
 	}
 	return inspect.ExitCode, nil
+}
+
+type dockerPTYSession struct {
+	engine *DockerEngine
+	execID string
+	resp   types.HijackedResponse
+}
+
+func (s *dockerPTYSession) Read(p []byte) (int, error)  { return s.resp.Reader.Read(p) }
+func (s *dockerPTYSession) Write(p []byte) (int, error) { return s.resp.Conn.Write(p) }
+func (s *dockerPTYSession) Close() error {
+	_ = s.resp.CloseWrite()
+	s.resp.Close()
+	return nil
+}
+
+func (s *dockerPTYSession) Resize(ctx context.Context, rows, cols uint) error {
+	return s.engine.cli.ContainerExecResize(ctx, s.execID, container.ResizeOptions{
+		Height: rows,
+		Width:  cols,
+	})
+}
+
+func (s *dockerPTYSession) Wait(ctx context.Context) (int, error) {
+	inspect, err := s.engine.cli.ContainerExecInspect(ctx, s.execID)
+	if err != nil {
+		return -1, err
+	}
+	return inspect.ExitCode, nil
+}
+
+// StartPTY implements PTYExecutor, launching an interactive TTY exec session
+// that callers can stream bidirectionally and resize live.
+func (e *DockerEngine) StartPTY(ctx context.Context, containerID string, opts ExecOptions) (PTYSession, error) {
+	if len(opts.Cmd) == 0 {
+		return nil, fmt.Errorf("exec: empty command")
+	}
+	env := append([]string{"TERM=xterm-256color", "COLORTERM=truecolor"}, opts.Env...)
+	created, err := e.cli.ContainerExecCreate(ctx, containerID, container.ExecOptions{
+		Cmd:          opts.Cmd,
+		Env:          env,
+		WorkingDir:   opts.WorkingDir,
+		User:         opts.User,
+		Tty:          true,
+		ConsoleSize:  opts.ConsoleSize,
+		AttachStdin:  true,
+		AttachStdout: true,
+		AttachStderr: true,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create shell in %s: %w", containerID, err)
+	}
+	resp, err := e.cli.ContainerExecAttach(ctx, created.ID, container.ExecAttachOptions{
+		Tty:         true,
+		ConsoleSize: opts.ConsoleSize,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to attach shell in %s: %w", containerID, err)
+	}
+	return &dockerPTYSession{engine: e, execID: created.ID, resp: resp}, nil
 }
 
 // RunEphemeral implements Executor.

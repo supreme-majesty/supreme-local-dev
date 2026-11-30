@@ -17,6 +17,7 @@ const Settings = lazy(() => import("@/pages/Settings"));
 const Doctor = lazy(() => import("@/pages/Doctor"));
 const XRay = lazy(() => import("@/pages/XRay"));
 const Share = lazy(() => import("@/pages/Share"));
+const Mail = lazy(() => import("@/pages/Mail"));
 const Logs = lazy(() => import("@/pages/Logs"));
 const SystemStatus = lazy(() => import("@/pages/SystemStatus"));
 const Setup = lazy(() => import("@/pages/Setup"));
@@ -48,6 +49,7 @@ function App() {
                   <Route path="/plugins" element={<Plugins />} />
                   <Route path="/xray" element={<XRay />} />
                   <Route path="/share" element={<Share />} />
+                  <Route path="/mail" element={<Mail />} />
                   <Route path="/logs" element={<Logs />} />
                   <Route path="/system" element={<SystemStatus />} />
                   <Route path="/settings" element={<Settings />} />

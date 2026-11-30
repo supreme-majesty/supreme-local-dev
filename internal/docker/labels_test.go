@@ -115,3 +115,24 @@ func TestValidateLabels_RejectsMismatches(t *testing.T) {
 		t.Errorf("expected validation to fail when container lacks service label, but passed")
 	}
 }
+
+func TestParseRestartPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		raw       string
+		wantName  string
+		wantCount int
+	}{
+		{"", "no", 0},
+		{"unless-stopped", "unless-stopped", 0},
+		{"always", "always", 0},
+		{"on-failure", "on-failure", 0},
+		{"on-failure:5", "on-failure", 5},
+		{"on-failure:bad", "on-failure", 0},
+	} {
+		got := parseRestartPolicy(tc.raw)
+		if string(got.Name) != tc.wantName || got.MaximumRetryCount != tc.wantCount {
+			t.Errorf("parseRestartPolicy(%q) = {Name:%q, Max:%d}, want {%q, %d}",
+				tc.raw, got.Name, got.MaximumRetryCount, tc.wantName, tc.wantCount)
+		}
+	}
+}

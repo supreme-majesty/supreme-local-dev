@@ -217,6 +217,106 @@ export interface EnvBackup {
   size: number;
 }
 
+export interface MailAddress {
+  Name: string;
+  Address: string;
+}
+
+export interface MailMessageSummary {
+  ID: string;
+  MessageID?: string;
+  Read: boolean;
+  From?: MailAddress;
+  To?: MailAddress[];
+  Cc?: MailAddress[];
+  Bcc?: MailAddress[];
+  Subject: string;
+  Snippet?: string;
+  Created: string;
+  Size: number;
+  Attachments?: number;
+}
+
+export interface MailAttachment {
+  PartID: string;
+  FileName: string;
+  ContentType: string;
+  Size: number;
+  ContentID?: string;
+}
+
+export interface MailMessageDetail {
+  ID: string;
+  MessageID?: string;
+  From?: MailAddress;
+  To?: MailAddress[];
+  Cc?: MailAddress[];
+  Bcc?: MailAddress[];
+  ReplyTo?: MailAddress[];
+  Subject: string;
+  Date: string;
+  Text?: string;
+  HTML?: string;
+  Size: number;
+  Attachments?: MailAttachment[];
+  Headers?: Record<string, string[]>;
+}
+
+export interface MailSummary {
+  available: boolean;
+  total: number;
+  unread: number;
+  web_url: string;
+}
+
+export interface MailListResponse {
+  available: boolean;
+  total: number;
+  unread: number;
+  messages: MailMessageSummary[];
+  web_url: string;
+}
+
+export interface AppRuntimeView {
+  name: string;
+  runtime: string;
+  version?: string;
+  xdebug: boolean;
+  supports_version: boolean;
+  supports_xdebug: boolean;
+  versions?: string[];
+  host_path?: string;
+}
+
+export interface ProjectRuntimeInfo {
+  configured: boolean;
+  apps: AppRuntimeView[];
+}
+
+export interface WorkerView {
+  name: string;
+  app: string;
+  command: string;
+  description?: string;
+  autostart: boolean;
+  container?: string;
+  state: string;
+}
+
+export interface WorkerSuggestion {
+  name: string;
+  app: string;
+  command: string;
+  description: string;
+}
+
+export interface ProjectWorkersInfo {
+  configured: boolean;
+  apps: string[];
+  workers: WorkerView[];
+  suggested: WorkerSuggestion[];
+}
+
 export class ApiError extends Error {
   status: number;
   jobId?: string;
@@ -433,6 +533,58 @@ export const v2 = {
       body_preview: string;
       truncated?: boolean;
     }>("/xray/replay", { method: "POST", body: JSON.stringify(req) }),
+
+  mailSummary: () => request<MailSummary>("/mail/summary"),
+  mailMessages: (opts?: { limit?: number; start?: number; query?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    if (opts?.start) params.set("start", String(opts.start));
+    if (opts?.query) params.set("query", opts.query);
+    const qs = params.toString();
+    return request<MailListResponse>(`/mail/messages${qs ? `?${qs}` : ""}`);
+  },
+  mailMessage: (id: string) => request<MailMessageDetail>(`/mail/messages/${encodeURIComponent(id)}`),
+  mailRaw: async (id: string) => {
+    const res = await fetch(`/api/v2/mail/messages/${encodeURIComponent(id)}/raw`);
+    if (!res.ok) throw new ApiError(res.statusText, res.status);
+    return res.text();
+  },
+  mailAttachmentUrl: (id: string, partId: string) =>
+    `/api/v2/mail/messages/${encodeURIComponent(id)}/attachment/${encodeURIComponent(partId)}`,
+  mailSetRead: (read: boolean, ids?: string[]) =>
+    request<{ success: boolean }>("/mail/read", {
+      method: "PUT",
+      body: JSON.stringify({ ids: ids ?? [], read }),
+    }),
+  mailDelete: (ids?: string[]) =>
+    request<{ success: boolean }>("/mail/messages", {
+      method: "DELETE",
+      body: JSON.stringify({ ids: ids ?? [] }),
+    }),
+
+  projectRuntime: (id: string) =>
+    request<ProjectRuntimeInfo>(`/projects/${encodeURIComponent(id)}/runtime`),
+  setProjectRuntime: (id: string, body: { app: string; version?: string; xdebug?: boolean }) =>
+    request<{ apps: AppRuntimeView[]; job?: JobView }>(`/projects/${encodeURIComponent(id)}/runtime`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+
+  projectWorkers: (id: string) =>
+    request<ProjectWorkersInfo>(`/projects/${encodeURIComponent(id)}/workers`),
+  saveWorker: (
+    id: string,
+    body: { name: string; app?: string; command: string; description?: string; autostart?: boolean },
+  ) =>
+    request<{ success: boolean; worker?: string; job?: JobView }>(
+      `/projects/${encodeURIComponent(id)}/workers`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  deleteWorker: (id: string, name: string) =>
+    request<{ success: boolean; deleted?: string; job?: JobView }>(
+      `/projects/${encodeURIComponent(id)}/workers/${encodeURIComponent(name)}`,
+      { method: "DELETE" },
+    ),
 
   /** Streams a job's output; returns a function that stops listening. */
   followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {

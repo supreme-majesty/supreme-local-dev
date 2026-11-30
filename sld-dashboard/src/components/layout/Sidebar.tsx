@@ -1,4 +1,5 @@
 import { NavLink } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   LayoutDashboard,
   FolderOpen,
@@ -14,7 +15,9 @@ import {
   Terminal,
   Activity,
   Wrench,
+  Mail,
 } from "lucide-react";
+import { v2 } from "@/api/v2";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -23,6 +26,7 @@ const navItems = [
   { to: "/projects", icon: FolderOpen, label: "Projects" },
   { to: "/domains", icon: Globe, label: "Domains" },
   { to: "/database", icon: Database, label: "Database" },
+  { to: "/mail", icon: Mail, label: "Mail" },
   { to: "/logs", icon: Terminal, label: "Logs" },
   { to: "/plugins", icon: Puzzle, label: "Plugins" },
   { to: "/xray", icon: Zap, label: "X-Ray" },
@@ -35,6 +39,13 @@ const navItems = [
 
 export function Sidebar() {
   const { sidebarCollapsed, toggleSidebar } = useAppStore();
+  const mailSummary = useQuery({
+    queryKey: ["v2", "mail", "summary"],
+    queryFn: v2.mailSummary,
+    refetchInterval: 15000,
+    retry: false,
+  });
+  const unreadMail = mailSummary.data?.unread ?? 0;
 
   return (
     <aside
@@ -89,7 +100,7 @@ export function Sidebar() {
                 to={to}
                 className={({ isActive }) =>
                   cn(
-                    "flex items-center gap-3 px-3 py-2.5 rounded-lg",
+                    "relative flex items-center gap-3 px-3 py-2.5 rounded-lg",
                     "transition-all duration-200 group",
                     "hover:bg-[var(--card-hover)]",
                     isActive
@@ -103,8 +114,20 @@ export function Sidebar() {
                   className="flex-shrink-0 transition-transform duration-200 group-hover:scale-110"
                 />
                 {!sidebarCollapsed && (
-                  <span className="text-sm font-medium truncate animate-fade-in">
+                  <span className="text-sm font-medium truncate animate-fade-in flex-1">
                     {label}
+                  </span>
+                )}
+                {to === "/mail" && unreadMail > 0 && (
+                  <span
+                    className={cn(
+                      "rounded-full bg-blue-500 text-white font-bold text-[10px] leading-none",
+                      sidebarCollapsed
+                        ? "absolute top-1.5 right-2 px-1 py-0.5"
+                        : "px-1.5 py-0.5",
+                    )}
+                  >
+                    {unreadMail > 99 ? "99+" : unreadMail}
                   </span>
                 )}
               </NavLink>

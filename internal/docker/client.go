@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/docker/docker/api/types"
@@ -260,16 +261,12 @@ func (e *DockerEngine) CreateContainer(ctx context.Context, desired *reconcile.D
 
 	containerConfig.User = desired.User
 
-	restart := container.RestartPolicyMode(desired.RestartPolicy)
-	if restart == "" {
-		restart = container.RestartPolicyDisabled // start only when asked to
-	}
 	hostConfig := &container.HostConfig{
 		Binds:         desired.Volumes,
 		Mounts:        toDockerMounts(desired.Mounts),
 		PortBindings:  portBindings,
 		ExtraHosts:    desired.ExtraHosts,
-		RestartPolicy: container.RestartPolicy{Name: restart},
+		RestartPolicy: parseRestartPolicy(desired.RestartPolicy),
 	}
 	if len(desired.LogOptions) > 0 {
 		hostConfig.LogConfig = container.LogConfig{Type: "json-file", Config: desired.LogOptions}
@@ -394,4 +391,21 @@ func toDockerMounts(mounts []reconcile.Mount) []mount.Mount {
 		out = append(out, dm)
 	}
 	return out
+}
+
+// parseRestartPolicy converts strings like "", "unless-stopped", "always",
+// "on-failure", or "on-failure:5" into Docker's RestartPolicy struct.
+func parseRestartPolicy(raw string) container.RestartPolicy {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return container.RestartPolicy{Name: container.RestartPolicyDisabled}
+	}
+	if name, countStr, hasCount := strings.Cut(raw, ":"); hasCount && name == string(container.RestartPolicyOnFailure) {
+		n, err := strconv.Atoi(countStr)
+		if err == nil && n > 0 {
+			return container.RestartPolicy{Name: container.RestartPolicyOnFailure, MaximumRetryCount: n}
+		}
+		return container.RestartPolicy{Name: container.RestartPolicyOnFailure}
+	}
+	return container.RestartPolicy{Name: container.RestartPolicyMode(raw)}
 }

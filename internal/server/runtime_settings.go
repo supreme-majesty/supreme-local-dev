@@ -1,0 +1,320 @@
+package server
+
+// Per-project runtime controls: switch an app's runtime version (PHP 8.1-8.5,
+// Node 18-24, Python 3.10-3.13, etc.) or toggle PHP Xdebug directly from the
+// dashboard, updating .sld/config.yaml while preserving comments and
+// reconciling running containers automatically.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/supreme-majesty/supreme-local-dev/internal/config"
+)
+
+func (s *Server) registerRuntimeSettings(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v2/projects/{id}/runtime", s.handleGetRuntime)
+	mux.HandleFunc("PUT /api/v2/projects/{id}/runtime", s.handlePutRuntime)
+}
+
+type appRuntimeView struct {
+	Name            string   `json:"name"`
+	Runtime         string   `json:"runtime"`
+	Version         string   `json:"version,omitempty"`
+	Xdebug          bool     `json:"xdebug"`
+	SupportsVersion bool     `json:"supports_version"`
+	SupportsXdebug  bool     `json:"supports_xdebug"`
+	Versions        []string `json:"versions,omitempty"`
+	HostPath        string   `json:"host_path,omitempty"`
+}
+
+func versionsForRuntime(rt string) []string {
+	switch rt {
+	case config.RuntimePHP:
+		return append([]string(nil), config.SupportedPHPVersions...)
+	case config.RuntimeNode:
+		return []string{"18", "20", "22", "24"}
+	case config.RuntimePython:
+		return []string{"3.10", "3.11", "3.12", "3.13"}
+	case config.RuntimeRuby:
+		return []string{"3.1", "3.2", "3.3", "3.4"}
+	case config.RuntimeGo:
+		return []string{"1.22", "1.23", "1.24", "1.25"}
+	default:
+		return nil
+	}
+}
+
+func (s *Server) buildRuntimeViews(root string, cfg *config.Config) []appRuntimeView {
+	out := make([]appRuntimeView, 0, len(cfg.Apps))
+	for _, app := range cfg.Apps {
+		versions := versionsForRuntime(app.Runtime)
+		// If the project already specifies a custom tag (e.g. "22-alpine"), include it in the dropdown.
+		if app.Version != "" && len(versions) > 0 {
+			found := false
+			for _, v := range versions {
+				if v == app.Version {
+					found = true
+					break
+				}
+			}
+			if !found {
+				versions = append([]string{app.Version}, versions...)
+			}
+		}
+		appDir := root
+		if app.Path != "" && app.Path != "." {
+			appDir = filepath.Join(root, filepath.FromSlash(app.Path))
+		}
+		hostPath := appDir
+		if s.opts.Env.InContainer() {
+			if hp, err := s.opts.Env.HostPath(appDir); err == nil {
+				hostPath = hp
+			}
+		}
+		effectiveVersion := app.Version
+		if effectiveVersion == "" {
+			if app.Runtime == config.RuntimePHP {
+				effectiveVersion = "8.3"
+			} else if def := config.DefaultVersions[app.Runtime]; def != "" {
+				effectiveVersion = def
+			}
+		}
+		out = append(out, appRuntimeView{
+			Name:            app.Name,
+			Runtime:         app.Runtime,
+			Version:         effectiveVersion,
+			Xdebug:          app.Xdebug,
+			SupportsVersion: len(versions) > 0,
+			SupportsXdebug:  app.Runtime == config.RuntimePHP,
+			Versions:        versions,
+			HostPath:        hostPath,
+		})
+	}
+	return out
+}
+
+func (s *Server) handleGetRuntime(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookup(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	cfg, err := config.LoadFromFile(p.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "apps": []appRuntimeView{}})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": true,
+		"apps":       s.buildRuntimeViews(p.Root, cfg),
+	})
+}
+
+func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *bool) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("invalid YAML configuration: %w", err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("the config is not a YAML mapping")
+	}
+	root := doc.Content[0]
+
+	var appsNode *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "apps" {
+			appsNode = root.Content[i+1]
+			break
+		}
+	}
+	if appsNode == nil || appsNode.Kind != yaml.MappingNode {
+		return nil, errors.New("config has no apps mapping (v1 configs must be saved as v2 first)")
+	}
+
+	var appNode *yaml.Node
+	for i := 0; i+1 < len(appsNode.Content); i += 2 {
+		if appsNode.Content[i].Value == appName {
+			appNode = appsNode.Content[i+1]
+			break
+		}
+	}
+	if appNode == nil || appNode.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("app %q not found in config", appName)
+	}
+
+	setScalar := func(key, tag, val string) {
+		for i := 0; i+1 < len(appNode.Content); i += 2 {
+			if appNode.Content[i].Value == key {
+				appNode.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: val}
+				return
+			}
+		}
+		appNode.Content = append(appNode.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: val},
+		)
+	}
+	delKey := func(key string) {
+		for i := 0; i+1 < len(appNode.Content); i += 2 {
+			if appNode.Content[i].Value == key {
+				appNode.Content = append(appNode.Content[:i], appNode.Content[i+2:]...)
+				return
+			}
+		}
+	}
+
+	if version != nil {
+		v := strings.TrimSpace(*version)
+		if v == "" {
+			delKey("version")
+		} else {
+			setScalar("version", "!!str", v)
+		}
+	}
+	if xdebug != nil {
+		if *xdebug {
+			setScalar("xdebug", "!!bool", "true")
+		} else {
+			delKey("xdebug")
+		}
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return nil, err
+	}
+	_ = enc.Close()
+	return buf.Bytes(), nil
+}
+
+func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	p, ok := s.lookup(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	var req struct {
+		App     string  `json:"app"`
+		Version *string `json:"version"`
+		Xdebug  *bool   `json:"xdebug"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	req.App = strings.TrimSpace(req.App)
+	if req.App == "" {
+		writeError(w, http.StatusBadRequest, "app is required")
+		return
+	}
+	if req.Version == nil && req.Xdebug == nil {
+		writeError(w, http.StatusBadRequest, "version or xdebug must be provided")
+		return
+	}
+
+	path := filepath.Join(p.Root, ".sld", "config.yaml")
+	old, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		writeError(w, http.StatusConflict, p.Name+" is not set up yet; set it up first")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Verify app exists and check runtime compatibility.
+	curCfg, err := config.LoadFromBytes(old, filepath.Base(p.Root))
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	var foundApp *config.App
+	for i := range curCfg.Apps {
+		if curCfg.Apps[i].Name == req.App {
+			foundApp = &curCfg.Apps[i]
+			break
+		}
+	}
+	if foundApp == nil {
+		writeError(w, http.StatusNotFound, fmt.Sprintf("app %q not found", req.App))
+		return
+	}
+	if req.Xdebug != nil && foundApp.Runtime != config.RuntimePHP {
+		writeError(w, http.StatusBadRequest, "Xdebug is only supported for PHP apps")
+		return
+	}
+
+	updated, err := setAppRuntimeYAML(old, req.App, req.Version, req.Xdebug)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	nextCfg, err := config.LoadFromBytes(updated, filepath.Base(p.Root))
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+
+	running := false
+	if v := s.view(r.Context(), p); v.Status == "running" || v.Status == "partial" {
+		running = true
+	}
+
+	if !bytes.Equal(old, updated) {
+		if err := s.writeProjectFile(r.Context(), p.Root, path, updated); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	s.invalidateScan()
+	views := s.buildRuntimeViews(p.Root, nextCfg)
+
+	if !running {
+		writeJSON(w, http.StatusOK, map[string]any{"apps": views})
+		return
+	}
+
+	job, err := s.jobs.Start("runtime", id, func(ctx context.Context, job *Job) error {
+		fmt.Fprintf(job, "[SLD] Applying runtime changes for %s (%s)…\n", p.Name, req.App)
+		err := s.newRunner(job).Start(ctx, p.Root)
+		s.mu.Lock()
+		s.scannedAt = time.Time{}
+		s.mu.Unlock()
+		return err
+	})
+	var busy ErrBusy
+	if errors.As(err, &busy) {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "the config is saved, but another operation is running; restart the project when it is done",
+			"job_id": busy.JobID,
+		})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	jv, _ := job.Snapshot(0)
+	writeJSON(w, http.StatusAccepted, map[string]any{"apps": views, "job": jv})
+}
+

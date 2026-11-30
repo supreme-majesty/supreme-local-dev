@@ -528,12 +528,134 @@ func (o *Orchestrator) planProject(spec *ProjectSpec) (*projectPlan, error) {
 		}
 	}
 
+	// --- Background workers ---
+	workerContainers, err := o.buildWorkers(spec, plan.containers)
+	if err != nil {
+		return nil, err
+	}
+	plan.containers = append(plan.containers, workerContainers...)
+
 	plan.composeStacks = mergeComposeStacks(plan.composeStacks)
 
 	for _, c := range plan.containers {
 		finalizeContainer(c)
 	}
 	return plan, nil
+}
+
+// buildWorkers creates DesiredContainers for each enabled worker in config.yaml
+// by cloning the runtime image, mounts, environment, user, and project network
+// of the worker's target app (without Traefik HTTP routing labels).
+func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcile.DesiredContainer) ([]*reconcile.DesiredContainer, error) {
+	cfg := spec.Config
+	if len(cfg.Workers) == 0 {
+		return nil, nil
+	}
+	var out []*reconcile.DesiredContainer
+	for _, wk := range cfg.Workers {
+		if !wk.Enabled() {
+			continue
+		}
+		targetApp := cfg.PrimaryApp()
+		if wk.App != "" {
+			if a, ok := cfg.App(wk.App); ok {
+				targetApp = a
+			}
+		}
+		if targetApp == nil {
+			continue
+		}
+		base := findWorkerBaseContainer(appContainers, targetApp.Name)
+		if base == nil {
+			continue
+		}
+
+		serviceName := "worker-" + wk.Name
+		labels, err := docker.BuildContainerLabels(docker.LabelParams{
+			ProjectID:     spec.Identity.ID,
+			CanonicalPath: spec.Identity.CanonicalPath,
+			ConfigHash:    spec.ConfigHash,
+			Service:       serviceName,
+		})
+		if err != nil {
+			return nil, err
+		}
+		labels[docker.LabelApp] = targetApp.Name
+		labels[docker.LabelRuntime] = targetApp.Runtime
+		labels[docker.LabelWorker] = wk.Name
+
+		env := make(map[string]string, len(base.Environment))
+		for k, v := range base.Environment {
+			env[k] = v
+		}
+		// Strip dev-server bootstrap variables so the worker only executes its own command.
+		for _, k := range []string{"SLD_COMMAND", "SLD_RUN", "SLD_INSTALL", "SLD_PRELUDE", "SLD_DEPS_HASH", "SLD_WORKSPACE_DEPS"} {
+			delete(env, k)
+		}
+		// Workers don't need Xdebug slowing down queue processing unless explicitly set.
+		if targetApp.Runtime == config.RuntimePHP && !targetApp.Xdebug {
+			env["XDEBUG_MODE"] = "off"
+		}
+
+		// Match app container privilege model: langDriver images start as 0:0 and
+		// drop to SLD_UID:SLD_GID via setpriv (preserving $HOME creation), while
+		// sld-php's entrypoint syncs www-data to WWWUSER:WWWGROUP and uses gosu.
+		workerUser := base.User
+		cmd := []string{"sh", "-c", wk.Command}
+		if base.User == "0:0" {
+			env["SLD_WORKER_CMD"] = wk.Command
+			cmd = []string{"sh", "-c", `set -e; if [ -n "$HOME" ]; then mkdir -p "$HOME"; if [ "$SLD_UID" != "" ] && [ "$SLD_UID" != "0" ]; then chown "$SLD_UID:$SLD_GID" "$HOME" 2>/dev/null || true; fi; fi; if [ -n "$SLD_UID" ] && [ "$SLD_UID" != "0" ] && command -v setpriv >/dev/null 2>&1; then exec setpriv --reuid="$SLD_UID" --regid="$SLD_GID" --clear-groups -- sh -c "$SLD_WORKER_CMD"; fi; exec sh -c "$SLD_WORKER_CMD"`}
+		}
+
+		var nets []string
+		for _, n := range base.Networks {
+			if n != GlobalNetwork {
+				nets = append(nets, n)
+			}
+		}
+		if len(nets) == 0 {
+			nets = []string{spec.Identity.NetworkName()}
+		}
+
+		out = append(out, &reconcile.DesiredContainer{
+			Name:           spec.Identity.AppContainerName("worker", wk.Name),
+			Service:        serviceName,
+			Image:          base.Image,
+			Cmd:            cmd,
+			WorkingDir:     base.WorkingDir,
+			User:           workerUser,
+			Labels:         labels,
+			Environment:    env,
+			Networks:       nets,
+			Mounts:         append([]reconcile.Mount(nil), base.Mounts...),
+			Volumes:        append([]string(nil), base.Volumes...),
+			ExtraHosts:     append([]string(nil), base.ExtraHosts...),
+			RestartPolicy:  "on-failure:5",
+			SkipHealthWait: true,
+		})
+	}
+	return out, nil
+}
+
+// findWorkerBaseContainer returns the execution container for appName
+// (preferring the PHP-FPM/CLI container over an nginx sidecar).
+func findWorkerBaseContainer(containers []*reconcile.DesiredContainer, appName string) *reconcile.DesiredContainer {
+	var fallback *reconcile.DesiredContainer
+	for _, c := range containers {
+		if c.Labels[docker.LabelApp] != appName {
+			continue
+		}
+		if c.Service == docker.ServiceNginx {
+			continue
+		}
+		if c.Service == docker.ServicePHP {
+			return c
+		}
+		if fallback == nil {
+			fallback = c
+		}
+	}
+	return fallback
 }
 
 // finalizeContainer stamps a container with the hash of its own spec. A

@@ -17,6 +17,7 @@ const (
 	LabelApp          = "com.supreme.sld.app"      // app name from .sld/config.yaml (app containers only)
 	LabelRuntime      = "com.supreme.sld.runtime"  // app runtime, e.g. php, node (app containers only)
 	LabelImageID      = "com.supreme.sld.image-id" // built image ID (dockerfile runtime), so rebuilds recreate the container
+	LabelWorker       = "com.supreme.sld.worker"   // background worker name from .sld/config.yaml
 
 	// Value Constants
 	CurrentVersion = "2"

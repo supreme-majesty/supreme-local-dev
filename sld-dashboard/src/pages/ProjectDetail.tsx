@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Editor from "@monaco-editor/react";
@@ -13,6 +13,7 @@ import {
   FilePlus,
   Folder,
   History,
+  Mail,
   Play,
   Plus,
   RefreshCw,
@@ -36,15 +37,19 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/Tabs";
 import { JobConsole } from "@/components/projects/JobConsole";
 import { LogViewer } from "@/components/projects/LogViewer";
 import { TasksPanel } from "@/components/projects/TasksPanel";
+import { WorkersPanel } from "@/components/projects/WorkersPanel";
 import { DatabaseBranches } from "@/components/projects/DatabaseBranches";
 import { ContainersHealth } from "@/components/projects/ContainersHealth";
+import { RuntimeCard } from "@/components/projects/RuntimeCard";
 import { CaTrustNotice, HttpsSwitch } from "@/components/projects/HttpsCard";
 import { useSetHttps } from "@/hooks/use-https";
 import { useToast } from "@/hooks/useToast";
 import { useTheme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
 
-type Tab = "overview" | "tasks" | "database" | "config" | "files" | "env" | "logs";
+const WebShell = lazy(() => import("@/components/projects/WebShell"));
+
+type Tab = "overview" | "tasks" | "workers" | "shell" | "database" | "config" | "files" | "env" | "logs";
 
 const actionLabels: Record<ProjectAction, string> = {
   setup: "Setting up",
@@ -118,6 +123,13 @@ export default function ProjectDetail() {
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
+          <Link
+            to={`/mail?q=${encodeURIComponent(project.name)}`}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)] border border-[var(--border)] transition-colors"
+            title="View emails captured for this project"
+          >
+            <Mail size={14} /> Mail
+          </Link>
           {!project.configured && project.status !== "undetected" && (
             <Button size="sm" onClick={() => run("setup")} disabled={busy}>
               <Settings2 size={14} /> Set up
@@ -149,6 +161,10 @@ export default function ProjectDetail() {
         <TabsList>
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
+          <TabsTrigger value="workers">Workers</TabsTrigger>
+          <TabsTrigger value="shell" disabled={project.running === 0}>
+            Shell
+          </TabsTrigger>
           <TabsTrigger value="database">Database</TabsTrigger>
           <TabsTrigger value="config">Config</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
@@ -163,6 +179,26 @@ export default function ProjectDetail() {
         </TabsContent>
         <TabsContent value="tasks" className="mt-4">
           <TasksPanel project={project} />
+        </TabsContent>
+        <TabsContent value="workers" className="mt-4">
+          <WorkersPanel
+            project={project}
+            onChanged={refresh}
+            onOpenLogs={() => setTab("logs")}
+          />
+        </TabsContent>
+        <TabsContent value="shell" className="mt-4">
+          {tab === "shell" && (
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center h-64 text-sm text-[var(--muted-foreground)]">
+                  Loading terminal…
+                </div>
+              }
+            >
+              <WebShell project={project} />
+            </Suspense>
+          )}
         </TabsContent>
         <TabsContent value="database" className="mt-4">
           <DatabaseBranches project={project} onRestart={isUp ? () => run("restart") : undefined} />
@@ -232,6 +268,7 @@ function Overview({ project, onChanged }: { project: ProjectView; onChanged: () 
         </Section>
       )}
       <HttpsSection project={project} />
+      <RuntimeCard project={project} onChanged={onChanged} />
       <Section title="Apps">
         {apps.length === 0 ? (
           <p className="text-sm text-[var(--muted-foreground)]">No apps configured yet.</p>
