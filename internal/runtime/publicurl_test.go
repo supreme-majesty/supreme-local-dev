@@ -99,3 +99,27 @@ func TestViteAllowedHost(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicURLOverrides_HTTPSAssetsAndProxies(t *testing.T) {
+	hosts := []string{"lms.test"}
+	// Laravel app already has APP_URL=https://lms.test, no ASSET_URL -> SLD injects ASSET_URL.
+	got := PublicURLOverrides(map[string]string{"APP_URL": "https://lms.test"}, "https://lms.test", hosts)
+	if got["ASSET_URL"] != "https://lms.test" || len(got) != 1 {
+		t.Errorf("https laravel ASSET_URL: got %v", got)
+	}
+	// Explicit non-local ASSET_URL (e.g. CDN) is left untouched.
+	got = PublicURLOverrides(map[string]string{"APP_URL": "https://lms.test", "ASSET_URL": "https://cdn.example.com"}, "https://lms.test", hosts)
+	if len(got) != 0 {
+		t.Errorf("custom CDN ASSET_URL should not be overwritten: %v", got)
+	}
+	// Tunnel/production APP_URL does not trigger ASSET_URL injection.
+	got = PublicURLOverrides(map[string]string{"APP_URL": "https://abc.trycloudflare.com"}, "https://lms.test", hosts)
+	if len(got) != 0 {
+		t.Errorf("tunnel APP_URL should not inject ASSET_URL: %v", got)
+	}
+	// Symfony app gets TRUSTED_PROXIES when unset.
+	got = PublicURLOverrides(map[string]string{"DEFAULT_URI": "http://localhost:8000"}, "https://lms.test", hosts)
+	if got["DEFAULT_URI"] != "https://lms.test" || got["TRUSTED_PROXIES"] != "127.0.0.1,REMOTE_ADDR" {
+		t.Errorf("https symfony overrides: got %v", got)
+	}
+}

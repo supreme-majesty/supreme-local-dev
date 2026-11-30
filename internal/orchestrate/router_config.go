@@ -28,6 +28,9 @@ const RouterStaticConfig = `entryPoints:
         - "192.168.0.0/16"
         - "::1/128"
         - "fc00::/7"
+    http:
+      middlewares:
+        - sld-https@file
 
 providers:
   docker:
@@ -51,4 +54,19 @@ accessLog:
       defaultMode: drop
       names:
         User-Agent: keep
+`
+
+// RouterDynamicMiddlewares is written to /etc/traefik/dynamic/sld-middlewares.yml
+// so every HTTPS (websecure) route automatically passes reverse-proxy TLS
+// signals (X-Forwarded-Ssl, Front-End-Https) and upgrades any mixed-content
+// http:// asset URLs emitted by backends that have not configured TrustProxies.
+const RouterDynamicMiddlewares = `# Managed by SLD. Do not edit.
+http:
+  middlewares:
+    sld-https:
+      headers:
+        customRequestHeaders:
+          X-Forwarded-Ssl: "on"
+          Front-End-Https: "on"
+        contentSecurityPolicy: "upgrade-insecure-requests"
 `

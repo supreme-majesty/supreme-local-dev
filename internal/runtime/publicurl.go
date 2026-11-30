@@ -69,18 +69,22 @@ func PublicURLOverrides(env map[string]string, appURL string, ownHosts []string)
 		own[strings.ToLower(h)] = true
 	}
 	var out map[string]string
-	for key, value := range env {
-		if !publicURLKeys[key] || value == "" || strings.Contains(value, "${") {
-			continue
+	localOrOwn := func(value string) bool {
+		if value == "" || strings.Contains(value, "${") {
+			return false
 		}
 		got, err := url.Parse(value)
 		if err != nil || got.Host == "" || (got.Scheme != "http" && got.Scheme != "https") {
-			continue
+			return false
 		}
 		host := strings.ToLower(got.Hostname())
-		if !localHosts[host] && !own[host] {
+		return localHosts[host] || own[host]
+	}
+	for key, value := range env {
+		if !publicURLKeys[key] || !localOrOwn(value) {
 			continue
 		}
+		got, _ := url.Parse(value)
 		if origin(got) == origin(want) {
 			continue
 		}
@@ -88,6 +92,23 @@ func PublicURLOverrides(env map[string]string, appURL string, ownHosts []string)
 			out = map[string]string{}
 		}
 		out[key] = want.Scheme + "://" + want.Host + strings.TrimRight(got.EscapedPath(), "/")
+	}
+	// When HTTPS is terminated at SLD's router, apps that haven't configured
+	// TrustProxies can emit http:// asset URLs (blocked as mixed content).
+	// Set ASSET_URL (Laravel) / TRUSTED_PROXIES (Symfony) when unset.
+	if want.Scheme == "https" {
+		if localOrOwn(env["APP_URL"]) && env["ASSET_URL"] == "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out["ASSET_URL"] = want.Scheme + "://" + want.Host
+		}
+		if localOrOwn(env["DEFAULT_URI"]) && env["TRUSTED_PROXIES"] == "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out["TRUSTED_PROXIES"] = "127.0.0.1,REMOTE_ADDR"
+		}
 	}
 	return out
 }

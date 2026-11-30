@@ -58,6 +58,14 @@ func (phpDriver) Plan(ctx *Context, app *config.App) (*AppPlan, error) {
 		return nil, err
 	}
 	addRouteLabels(ctx, app, nginxLabels, 80)
+	nginxMounts := []reconcile.Mount{roMount}
+	if ctx.PHPNginxConfig != nil {
+		conf, err := ctx.PHPNginxConfig()
+		if err != nil {
+			return nil, err
+		}
+		nginxMounts = append(nginxMounts, conf)
+	}
 	nginx := &reconcile.DesiredContainer{
 		Name:    id.AppContainerName(app.Name, docker.ServiceNginx),
 		Service: docker.ServiceNginx,
@@ -68,7 +76,7 @@ func (phpDriver) Plan(ctx *Context, app *config.App) (*AppPlan, error) {
 			"PHP_HOST": phpName,
 		},
 		Networks: []string{ctx.ProjectNetwork, ctx.GlobalNetwork},
-		Mounts:   []reconcile.Mount{roMount},
+		Mounts:   nginxMounts,
 	}
 
 	return &AppPlan{Containers: []*reconcile.DesiredContainer{php, nginx}}, nil

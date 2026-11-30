@@ -157,6 +157,9 @@ func (o *Orchestrator) EnsureGlobalInfra(ctx context.Context) error {
 	if err := certMgr.EnsureDefault(); err != nil {
 		return fmt.Errorf("failed to prepare TLS certificates: %w", err)
 	}
+	if err := os.WriteFile(filepath.Join(certMgr.TraefikDir(), "sld-middlewares.yml"), []byte(RouterDynamicMiddlewares), 0o644); err != nil {
+		return fmt.Errorf("failed to write router middlewares config: %w", err)
+	}
 
 	certMount, err := o.env.MountFor(certMgr.CertDir(), "/etc/traefik/certs", true)
 	if err != nil {
@@ -505,6 +508,7 @@ func (o *Orchestrator) planProject(spec *ProjectSpec) (*projectPlan, error) {
 		NginxImage:     fmt.Sprintf("%s/sld-nginx:%s", ImageRegistry, NginxImageTag),
 		StaticImage:    StaticImage,
 		StaticConfig:   o.staticNginxConfig,
+		PHPNginxConfig: o.phpNginxConfig,
 	}
 	for i := range cfg.Apps {
 		appPlan, err := appruntime.PlanApp(rctx, &cfg.Apps[i])

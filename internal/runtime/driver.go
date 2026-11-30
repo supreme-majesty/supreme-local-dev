@@ -41,6 +41,10 @@ type Context struct {
 	// StaticConfig returns a mount of the nginx config used by static apps (it
 	// refuses hidden files such as .git and .env).
 	StaticConfig func() (reconcile.Mount, error)
+	// PHPNginxConfig returns a mount of the nginx template used by PHP apps so
+	// X-Forwarded-Proto from SLD's router sets FastCGI HTTPS=on and SERVER_PORT=443
+	// even on already-published sld-nginx images.
+	PHPNginxConfig func() (reconcile.Mount, error)
 }
 
 // Build describes an image to build from the project before containers start.

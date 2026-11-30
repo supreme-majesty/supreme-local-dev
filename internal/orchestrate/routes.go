@@ -122,3 +122,65 @@ func (o *Orchestrator) staticNginxConfig() (reconcile.Mount, error) {
 	}
 	return o.env.MountFor(dir, "/etc/nginx/conf.d", true)
 }
+
+// phpNginxTemplate is kept in sync with docker/nginx/default.conf.template and
+// mounted into PHP nginx sidecars at /etc/nginx/templates so X-Forwarded-Proto
+// sets FastCGI HTTPS=on and SERVER_PORT=443 without waiting for an image rebuild.
+const phpNginxTemplate = `map $http_x_forwarded_proto $sld_fastcgi_https {
+    default "";
+    https on;
+}
+
+map $http_x_forwarded_proto $sld_fastcgi_port {
+    default $server_port;
+    https 443;
+}
+
+server {
+    listen 80;
+    server_name _;
+    root /app/${WEB_ROOT};
+    index index.php index.html;
+
+    client_max_body_size 128M;
+
+    # SLD internal health check endpoint
+    location = /sld-health {
+        access_log off;
+        return 200 'ok';
+    }
+
+    location / {
+        try_files $uri $uri/ /index.php?$query_string;
+    }
+
+    location ~ \.php$ {
+        fastcgi_pass ${PHP_HOST}:9000;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+        fastcgi_param DOCUMENT_ROOT $realpath_root;
+        include fastcgi_params;
+        fastcgi_param HTTPS $sld_fastcgi_https if_not_empty;
+        fastcgi_param SERVER_PORT $sld_fastcgi_port;
+        fastcgi_read_timeout 600;
+    }
+
+    location ~ /\.(?!well-known).* {
+        deny all;
+    }
+}
+`
+
+func (o *Orchestrator) phpNginxConfig() (reconcile.Mount, error) {
+	dir := filepath.Join(o.env.DataDir(), "nginx-php")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return reconcile.Mount{}, err
+	}
+	path := filepath.Join(dir, "default.conf.template")
+	if existing, err := os.ReadFile(path); err != nil || string(existing) != phpNginxTemplate {
+		if err := os.WriteFile(path, []byte(phpNginxTemplate), 0o644); err != nil {
+			return reconcile.Mount{}, fmt.Errorf("failed to write PHP nginx template: %w", err)
+		}
+	}
+	return o.env.MountFor(dir, "/etc/nginx/templates", true)
+}

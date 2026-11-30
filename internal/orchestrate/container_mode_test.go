@@ -274,14 +274,15 @@ environment:
 		t.Fatalf("MigrateV1: %v", err)
 	}
 
-	root := t.TempDir() // shared, so both builds read the same generated DB password
+	root := t.TempDir()    // shared, so both builds read the same generated DB password
+	dataDir := t.TempDir() // shared SLD data directory, so managed nginx mounts match
 	build := func(data []byte) []*reconcile.DesiredContainer {
 		cfg, err := config.LoadFromBytes(data, "shop")
 		if err != nil {
 			t.Fatalf("LoadFromBytes: %v\n%s", err, data)
 		}
 		orch := NewOrchestrator(newMockEngine())
-		orch.SetEnv(hostenv.Host(t.TempDir()))
+		orch.SetEnv(hostenv.Host(dataDir))
 		containers, err := orch.buildDesiredContainers(&ProjectSpec{
 			Identity:    &project.Identity{ID: "shop-1234abcd", Slug: "shop", Hash: "1234abcd", CanonicalPath: "/p/shop"},
 			Config:      cfg,
