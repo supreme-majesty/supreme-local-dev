@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Settings as SettingsIcon,
   Terminal,
   Server,
   Palette,
   Save,
+  Globe,
 } from "lucide-react";
 import {
   Card,
@@ -19,6 +21,8 @@ import {
   useSldState,
   usePHPVersions,
 } from "@/hooks/use-daemon";
+import { v2 } from "@/api/v2";
+import { JobConsole } from "@/components/projects/JobConsole";
 import { cn } from "@/lib/utils";
 import { Switch } from "@/components/ui/Switch";
 import { ThemeSwitcher } from "@/components/ui/ThemeSwitcher";
@@ -78,14 +82,49 @@ function SettingsRow({
 }
 
 export default function Settings() {
+  const queryClient = useQueryClient();
   const { themePreference, setTheme } = useAppStore();
   const { data: state, isLoading: isStateLoading } = useSldState();
+  const { data: sys } = useQuery({ queryKey: ["v2", "system"], queryFn: v2.system });
   const { data: phpVersions, isLoading: isVersionsLoading } = usePHPVersions();
   const { toast } = useToast();
 
   const [autostart, setAutostart] = useState(true);
   const [notifications, setNotifications] = useState(true);
 
+  const activeTld = sys?.tld || state?.tld || "localhost";
+  const [tldInput, setTldInput] = useState(activeTld);
+  const [updateProjects, setUpdateProjects] = useState(true);
+  const [restartRunning, setRestartRunning] = useState(true);
+  const [savingTld, setSavingTld] = useState(false);
+  const [tldError, setTldError] = useState<string | null>(null);
+  const [tldJob, setTldJob] = useState<{ id: string; title: string } | null>(null);
+
+  useEffect(() => {
+    setTldInput(activeTld);
+  }, [activeTld]);
+
+  const normalizedTld = tldInput.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+  const tldChanged = normalizedTld.length > 0 && normalizedTld !== activeTld;
+
+  const handleApplyTld = async (target?: string) => {
+    const next = (target ?? normalizedTld).trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(next)) {
+      setTldError("Enter a valid TLD label (letters, digits, hyphens — e.g. test, localhost, local).");
+      return;
+    }
+    setTldError(null);
+    setSavingTld(true);
+    try {
+      const job = await v2.setTLD(next, updateProjects, restartRunning);
+      setTldInput(next);
+      setTldJob({ id: job.id, title: `Switching TLD to .${next}` });
+    } catch (e) {
+      setTldError((e as Error).message);
+    } finally {
+      setSavingTld(false);
+    }
+  };
 
   const handleSave = () => {
     // Just a mock save for now since general settings aren't persisted in daemon yet
@@ -169,41 +208,109 @@ export default function Settings() {
       {/* Server Settings */}
       <SettingsSection
         title="Server"
-        description="Router ports and domains (set when SLD starts)"
+        description="Router ports and local domain TLD"
         icon={<Server size={20} />}
       >
-        <SettingsRow label="HTTP Port" description="Main port for HTTP traffic">
-          <input
-            type="text"
-            value={state?.port || "80"}
-            className={cn(
-              "w-20 px-3 py-2 rounded-lg text-center",
-              "bg-[var(--input)] border border-[var(--border)]",
-              "text-[var(--foreground)] font-mono",
-              "focus:outline-none focus:border-[var(--ring)]"
-            )}
-            readOnly
-          />
+        <SettingsRow label="HTTP / HTTPS Ports" description="Router ports (change on the Setup page)">
+          <span className="px-3 py-1.5 rounded-lg bg-[var(--input)] border border-[var(--border)] text-[var(--foreground)] font-mono text-sm">
+            {sys?.http_port ?? state?.port ?? "80"} / {sys?.https_port ?? "443"}
+          </span>
         </SettingsRow>
-        <SettingsRow
-          label="TLD Domain"
-          description="Top-level domain for local sites"
-        >
-          <div className="flex items-center gap-2">
-            <span className="text-[var(--muted-foreground)]">.</span>
-            <input
-              type="text"
-              value={state?.tld || "test"}
-              className={cn(
-                "w-24 px-3 py-2 rounded-lg",
-                "bg-[var(--input)] border border-[var(--border)]",
-                "text-[var(--foreground)] font-mono",
-                "focus:outline-none focus:border-[var(--ring)]"
-              )}
-              readOnly
-            />
+        <div className="p-4 rounded-lg bg-[var(--muted)]/30 border border-[var(--border)] space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="font-medium text-[var(--foreground)] flex items-center gap-1.5">
+                <Globe size={15} className="text-[var(--primary)]" />
+                TLD Domain
+              </p>
+              <p className="text-sm text-[var(--muted-foreground)]">
+                Top-level domain for local sites (currently <code className="font-mono">*.{activeTld}</code>).
+                Switching updates router certificates and wildcard DNS.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1">
+                <span className="text-[var(--muted-foreground)] font-mono">.</span>
+                <input
+                  type="text"
+                  value={tldInput}
+                  onChange={(e) => {
+                    setTldInput(e.target.value);
+                    setTldError(null);
+                  }}
+                  placeholder="test"
+                  className={cn(
+                    "w-28 px-3 py-1.5 rounded-lg text-sm",
+                    "bg-[var(--input)] border border-[var(--border)]",
+                    "text-[var(--foreground)] font-mono",
+                    "focus:outline-none focus:border-[var(--ring)]"
+                  )}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={savingTld || !tldChanged}
+                onClick={() => handleApplyTld()}
+              >
+                {savingTld ? "Applying…" : "Apply TLD"}
+              </Button>
+            </div>
           </div>
-        </SettingsRow>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-[var(--muted-foreground)]">Presets:</span>
+            {(["test", "localhost"] as const).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  setTldInput(preset);
+                  setTldError(null);
+                }}
+                className={cn(
+                  "px-2.5 py-1 rounded-md font-mono border transition-colors",
+                  normalizedTld === preset
+                    ? "bg-[var(--primary)]/15 border-[var(--primary)]/40 text-[var(--primary)]"
+                    : "bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                )}
+              >
+                .{preset}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 text-xs text-[var(--muted-foreground)]">
+            <label className="flex items-center gap-2 cursor-pointer text-[var(--foreground)]">
+              <input
+                type="checkbox"
+                checked={updateProjects}
+                onChange={(e) => setUpdateProjects(e.target.checked)}
+              />
+              Rewrite existing project <code className="font-mono">.sld/config.yaml</code> domains to <code className="font-mono">.{normalizedTld || activeTld}</code>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer text-[var(--foreground)]">
+              <input
+                type="checkbox"
+                checked={restartRunning}
+                onChange={(e) => setRestartRunning(e.target.checked)}
+              />
+              Restart running projects
+            </label>
+          </div>
+
+          {normalizedTld === "dev" && (
+            <p className="text-xs text-amber-400">
+              Note: <code className="font-mono">.dev</code> is HSTS-preloaded by browsers — HTTPS works once SLD&apos;s CA certificate is trusted (see Setup), while plain <code className="font-mono">http://</code> is blocked by Chrome/Firefox.
+            </p>
+          )}
+          {normalizedTld !== "localhost" && normalizedTld !== activeTld && normalizedTld.length > 0 && (
+            <p className="text-xs text-[var(--muted-foreground)]">
+              After switching to <code className="font-mono">.{normalizedTld}</code>, run the one-time split-DNS command shown on the <strong>Setup</strong> page so your OS resolves <code className="font-mono">*.{normalizedTld}</code>.
+            </p>
+          )}
+          {tldError && <p className="text-xs text-red-400">{tldError}</p>}
+        </div>
       </SettingsSection>
 
       {/* UI Settings */}
@@ -241,6 +348,19 @@ export default function Settings() {
           </p>
         </div>
       </Card>
+      {tldJob && (
+        <JobConsole
+          jobId={tldJob.id}
+          title={tldJob.title}
+          onClose={() => setTldJob(null)}
+          onFinished={() => {
+            queryClient.invalidateQueries({ queryKey: ["v2", "system"] });
+            queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+            queryClient.invalidateQueries({ queryKey: ["sites"] });
+            queryClient.invalidateQueries({ queryKey: ["state"] });
+          }}
+        />
+      )}
     </div>
   );
 }

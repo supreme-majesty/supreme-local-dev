@@ -25,6 +25,9 @@ func lazyRunner() (*Runner, error) {
 		_ = engine.Close()
 		return nil, fmt.Errorf("SLD is running in a container but cannot inspect itself: %w\n  Mount the Docker socket: -v /var/run/docker.sock:/var/run/docker.sock", err)
 	}
+	if tld, ok := env.SavedTLD(); ok {
+		config.SetActiveTLD(tld)
+	}
 	runner := NewRunner(engine)
 	runner.SetEnv(env)
 	return runner, nil

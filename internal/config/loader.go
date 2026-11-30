@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/project"
 	"gopkg.in/yaml.v3"
@@ -34,9 +35,29 @@ var ErrAlreadyCurrent = errors.New("configuration is already version 2")
 // resolve *.localhost to loopback without any DNS or hosts-file setup.
 const FallbackTLD = "localhost"
 
+var (
+	tldMu     sync.RWMutex
+	activeTLD string
+)
+
+// SetActiveTLD sets a process-wide TLD override (loaded from <data>/tld.json
+// or changed from the dashboard). Pass "" to fall back to SLD_TLD / "localhost".
+func SetActiveTLD(tld string) {
+	tldMu.Lock()
+	activeTLD = strings.Trim(strings.ToLower(strings.TrimSpace(tld)), ".")
+	tldMu.Unlock()
+}
+
 // DefaultTLD returns the TLD used for project domains that do not set one
-// explicitly: SLD_TLD when set, otherwise "localhost".
+// explicitly: an active dashboard override (SetActiveTLD), then SLD_TLD when
+// set, otherwise "localhost".
 func DefaultTLD() string {
+	tldMu.RLock()
+	override := activeTLD
+	tldMu.RUnlock()
+	if override != "" {
+		return override
+	}
 	if tld := strings.Trim(strings.ToLower(strings.TrimSpace(os.Getenv("SLD_TLD"))), "."); tld != "" {
 		return tld
 	}

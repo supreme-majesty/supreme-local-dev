@@ -121,6 +121,12 @@ export default function Setup() {
   const [restartRunning, setRestartRunning] = useState(true);
   const [portError, setPortError] = useState<string | null>(null);
   const [savingPorts, setSavingPorts] = useState(false);
+  const [editingTld, setEditingTld] = useState(false);
+  const [tldInput, setTldInput] = useState("");
+  const [tldUpdateProjects, setTldUpdateProjects] = useState(true);
+  const [tldRestartRunning, setTldRestartRunning] = useState(true);
+  const [tldError, setTldError] = useState<string | null>(null);
+  const [savingTld, setSavingTld] = useState(false);
   const { data: sys, error, isLoading } = useQuery({ queryKey: ["v2", "system"], queryFn: v2.system, refetchInterval: 10000 });
 
   const initRouter = async () => {
@@ -135,7 +141,38 @@ export default function Setup() {
     setHttpsPortInput(String(sys.https_port));
     setRestartRunning(true);
     setPortError(null);
+    setEditingTld(false);
     setEditingPorts(true);
+  };
+
+  const openTldEditor = () => {
+    if (!sys) return;
+    setTldInput(sys.tld || "localhost");
+    setTldUpdateProjects(true);
+    setTldRestartRunning(true);
+    setTldError(null);
+    setEditingPorts(false);
+    setEditingTld(true);
+  };
+
+  const applyTld = async (rawTld: string, updateProjects: boolean, restart: boolean) => {
+    const clean = rawTld.trim().toLowerCase().replace(/^\.+|\.+$/g, "");
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(clean)) {
+      setTldError("Enter a valid TLD label (letters, digits, hyphens — e.g. test, localhost).");
+      return;
+    }
+    setTldError(null);
+    setSavingTld(true);
+    try {
+      setJobTitle(`Switching TLD to .${clean}`);
+      const job = await v2.setTLD(clean, updateProjects, restart);
+      setJobId(job.id);
+      setEditingTld(false);
+    } catch (e) {
+      setTldError((e as Error).message);
+    } finally {
+      setSavingTld(false);
+    }
   };
 
   const applyPorts = async (httpPort: number, httpsPort: number, restart: boolean) => {
@@ -197,7 +234,7 @@ export default function Setup() {
                 {sys.https_port} (HTTPS).
                 {hasNonDefaultPorts && " URLs include a port number until SLD uses 80 / 443."}
               </div>
-              {!editingPorts ? (
+              {!editingPorts && !editingTld ? (
                 <div className="flex flex-wrap items-center gap-2">
                   {hasNonDefaultPorts && (
                     <Button
@@ -211,7 +248,68 @@ export default function Setup() {
                   <Button size="sm" variant="secondary" onClick={openPortEditor}>
                     <Settings2 size={14} /> Change ports
                   </Button>
+                  <Button size="sm" variant="secondary" onClick={openTldEditor}>
+                    <Globe size={14} /> Change TLD (.{sys.tld})
+                  </Button>
                 </div>
+              ) : editingTld ? (
+                <form
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] p-3 space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    applyTld(tldInput, tldUpdateProjects, tldRestartRunning);
+                  }}
+                >
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="block text-xs">
+                      <span className="text-[var(--foreground)] font-medium">Top-level domain</span>
+                      <div className="mt-1 flex items-center gap-1">
+                        <span className="text-[var(--muted-foreground)] font-mono">.</span>
+                        <input
+                          type="text"
+                          value={tldInput}
+                          onChange={(e) => { setTldInput(e.target.value); setTldError(null); }}
+                          placeholder="test"
+                          className="w-32 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-sm font-mono text-[var(--foreground)]"
+                        />
+                      </div>
+                    </label>
+                    <Button type="button" size="sm" variant="secondary" onClick={() => setTldInput("test")}>.test</Button>
+                    <Button type="button" size="sm" variant="secondary" onClick={() => setTldInput("localhost")}>.localhost</Button>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-2 text-xs text-[var(--foreground)]">
+                      <input
+                        type="checkbox"
+                        checked={tldUpdateProjects}
+                        onChange={(e) => setTldUpdateProjects(e.target.checked)}
+                      />
+                      Rewrite existing project <code className={code}>.sld/config.yaml</code> domains
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-[var(--foreground)]">
+                      <input
+                        type="checkbox"
+                        checked={tldRestartRunning}
+                        onChange={(e) => setTldRestartRunning(e.target.checked)}
+                      />
+                      Restart running projects so <code className={code}>APP_URL</code> and routing labels update
+                    </label>
+                  </div>
+                  {tldInput.trim().toLowerCase().replace(/^\.+/, "") === "dev" && (
+                    <p className="text-xs text-amber-400">
+                      <code className={code}>.dev</code> enforces HTTPS via browser HSTS — make sure SLD&apos;s CA certificate below is trusted.
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button type="submit" size="sm" disabled={savingTld}>
+                      {savingTld ? "Switching…" : "Apply TLD"}
+                    </Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => { setEditingTld(false); setTldError(null); }}>
+                      Cancel
+                    </Button>
+                  </div>
+                  {tldError && <p className="text-xs text-red-400">{tldError}</p>}
+                </form>
               ) : (
                 <form
                   className="rounded-md border border-[var(--border)] bg-[var(--background)] p-3 space-y-3"

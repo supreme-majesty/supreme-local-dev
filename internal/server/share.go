@@ -78,6 +78,7 @@ func (s *Server) registerShare(mux *http.ServeMux) {
 
 type tunnelView struct {
 	SiteName  string    `json:"site_name"`
+	Domain    string    `json:"domain,omitempty"`
 	PublicURL string    `json:"public_url"`
 	Mode      string    `json:"mode"`
 	StartedAt time.Time `json:"started_at"`
@@ -94,6 +95,8 @@ type shareTunnelConfig struct {
 // shareConfigView is the safe API view of a project's Share configuration.
 type shareConfigView struct {
 	SiteName   string `json:"site_name"`
+	AppName    string `json:"app_name,omitempty"`
+	Domain     string `json:"domain,omitempty"`
 	Mode       string `json:"mode"`
 	PublicURL  string `json:"public_url,omitempty"`
 	HasToken   bool   `json:"has_token"`
@@ -240,22 +243,44 @@ func shortHash(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// shareTarget resolves a site name, domain or project id to the project and
-// the domain to share (the project's primary app unless a domain is given).
-func (s *Server) shareTarget(site string) (v2.ScanResult, string, bool) {
+// shareKey returns the canonical Share target key for a project's app.
+// The primary app (index 0) keeps the bare project name for backwards
+// compatibility with existing containers and saved tunnel configs; secondary apps
+// in multi-app projects use "<project>/<app>".
+func shareKey(projectName string, appIndex int, appName string) string {
+	if appIndex == 0 || appName == "" {
+		return projectName
+	}
+	return projectName + "/" + appName
+}
+
+// shareTarget resolves a site name, "<project>/<app>", app domain, or project
+// id to the project, app, and canonical share key.
+func (s *Server) shareTarget(site string) (v2.ScanResult, v2.AppInfo, string, bool) {
 	results, err := s.scan(false)
 	if err != nil {
-		return v2.ScanResult{}, "", false
+		return v2.ScanResult{}, v2.AppInfo{}, "", false
 	}
+	// First pass: exact app target ("<project>/<app>", canonical key, or domain).
 	for _, res := range results {
-		id, _ := s.opts.Env.ProjectIdentity(res.Root)
-		for _, app := range res.AppList {
-			if res.Name == site || app.Domain == site || (id != nil && id.ID == site) {
-				return res, app.Domain, true
+		for i, app := range res.AppList {
+			key := shareKey(res.Name, i, app.Name)
+			if site == key || site == app.Domain || (app.Name != "" && site == res.Name+"/"+app.Name) {
+				return res, app, key, true
 			}
 		}
 	}
-	return v2.ScanResult{}, "", false
+	// Second pass: project name or project identity -> primary app.
+	for _, res := range results {
+		if len(res.AppList) == 0 {
+			continue
+		}
+		id, _ := s.opts.Env.ProjectIdentity(res.Root)
+		if res.Name == site || (id != nil && id.ID == site) {
+			return res, res.AppList[0], shareKey(res.Name, 0, res.AppList[0].Name), true
+		}
+	}
+	return v2.ScanResult{}, v2.AppInfo{}, "", false
 }
 
 func (s *Server) shareContainers(ctx context.Context) ([]*reconcile.ActualContainer, error) {
@@ -298,19 +323,31 @@ func decodeSite(r *http.Request) string {
 
 func (s *Server) handleShareConfigs(w http.ResponseWriter, r *http.Request) {
 	saved := s.shareTunnels.All()
-	names := map[string]bool{}
+	type targetMeta struct {
+		appName string
+		domain  string
+	}
+	targets := map[string]targetMeta{}
 	for name := range saved {
-		names[name] = true
+		targets[name] = targetMeta{}
 	}
 	if results, err := s.scan(false); err == nil {
 		for _, res := range results {
-			if res.Name != "" && res.Status != "undetected" {
-				names[res.Name] = true
+			if res.Name == "" || res.Status == "undetected" {
+				continue
+			}
+			if len(res.AppList) == 0 {
+				targets[res.Name] = targetMeta{}
+				continue
+			}
+			for i, app := range res.AppList {
+				key := shareKey(res.Name, i, app.Name)
+				targets[key] = targetMeta{appName: app.Name, domain: app.Domain}
 			}
 		}
 	}
-	out := make([]shareConfigView, 0, len(names))
-	for name := range names {
+	out := make([]shareConfigView, 0, len(targets))
+	for name, meta := range targets {
 		cfg := saved[name]
 		mode := cfg.Mode
 		if mode == "" {
@@ -319,6 +356,8 @@ func (s *Server) handleShareConfigs(w http.ResponseWriter, r *http.Request) {
 		_, _, svcURL := shareContainerNames(name)
 		out = append(out, shareConfigView{
 			SiteName:   name,
+			AppName:    meta.appName,
+			Domain:     meta.domain,
 			Mode:       mode,
 			PublicURL:  cfg.PublicURL,
 			HasToken:   cfg.Token != "",
@@ -346,8 +385,11 @@ func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "site is required")
 		return
 	}
-	if project, _, ok := s.shareTarget(site); ok {
-		site = project.Name
+	var appName, domain string
+	if _, app, key, ok := s.shareTarget(site); ok {
+		site = key
+		appName = app.Name
+		domain = app.Domain
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -406,6 +448,8 @@ func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 	_, _, svcURL := shareContainerNames(site)
 	writeJSON(w, http.StatusOK, shareConfigView{
 		SiteName:   site,
+		AppName:    appName,
+		Domain:     domain,
 		Mode:       next.Mode,
 		PublicURL:  next.PublicURL,
 		HasToken:   next.Token != "",
@@ -415,9 +459,9 @@ func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 	site := decodeSite(r)
-	project, domain, ok := s.shareTarget(site)
+	project, app, key, ok := s.shareTarget(site)
 	if !ok {
-		writeError(w, http.StatusNotFound, "no project named "+site)
+		writeError(w, http.StatusNotFound, "no project or app named "+site)
 		return
 	}
 	ctx := r.Context()
@@ -426,7 +470,8 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, project.Name+" is not running; start it before sharing it")
 		return
 	}
-	site = project.Name // tunnels are labelled with the project name, whatever was passed
+	site = key // primary app uses project name; secondary apps use "<project>/<app>"
+	domain := app.Domain
 	cfg := s.shareTunnels.Get(site)
 	if cfg.Mode == shareModeNamed && (cfg.Token == "" || cfg.PublicURL == "") {
 		writeError(w, http.StatusBadRequest, "named tunnel is missing a public URL or Cloudflare tunnel token; configure it first")
@@ -722,6 +767,9 @@ func (s *Server) scanLogsFor(ctx context.Context, id string) string {
 
 func (s *Server) handleShareStop(w http.ResponseWriter, r *http.Request) {
 	site := decodeSite(r)
+	if _, _, key, ok := s.shareTarget(site); ok {
+		site = key
+	}
 	containers, err := s.shareContainers(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -761,7 +809,12 @@ func (s *Server) handleShareStatus(w http.ResponseWriter, r *http.Request) {
 		if mode != shareModeNamed || pubURL == "" {
 			pubURL = s.scanLogsFor(r.Context(), c.ID)
 		}
-		v := tunnelView{SiteName: c.Labels[shareLabel], PublicURL: pubURL, Mode: mode}
+		v := tunnelView{
+			SiteName:  c.Labels[shareLabel],
+			Domain:    c.Labels[shareDomainLabel],
+			PublicURL: pubURL,
+			Mode:      mode,
+		}
 		if info, err := s.opts.Engine.InspectContainer(r.Context(), c.ID); err == nil && info.State != nil {
 			v.StartedAt, _ = time.Parse(time.RFC3339Nano, info.State.StartedAt)
 		}

@@ -15,13 +15,14 @@ import {
   Square,
   Wifi,
 } from "lucide-react";
-import { v2, type ProjectView } from "@/api/v2";
+import { v2, type AppView, type ProjectView } from "@/api/v2";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 
 // Shape returned by GET /api/share/status.
 interface Tunnel {
   site_name: string;
+  domain?: string;
   public_url: string; // empty while cloudflared is still connecting
   mode?: "quick" | "named";
   started_at: string;
@@ -30,10 +31,16 @@ interface Tunnel {
 // Shape returned by GET /api/share/configs and PUT /api/share/config.
 interface ShareConfig {
   site_name: string;
+  app_name?: string;
+  domain?: string;
   mode: "quick" | "named";
   public_url?: string;
   has_token: boolean;
   service_url: string;
+}
+
+function appShareKey(projectName: string, appIndex: number, appName: string): string {
+  return appIndex === 0 || !appName ? projectName : `${projectName}/${appName}`;
 }
 
 async function shareRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -87,8 +94,21 @@ export default function Share() {
     return [...list].sort((a, b) => Number(isUp(b)) - Number(isUp(a)) || a.name.localeCompare(b.name));
   }, [projectsQuery.data]);
 
+  // Collect all valid share keys across projects and their apps so secondary-app
+  // tunnels ("<project>/<app>") aren't mistaken for orphans.
+  const knownKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const p of projectsQuery.data ?? []) {
+      keys.add(p.name);
+      (p.apps ?? []).forEach((app, i) => {
+        keys.add(appShareKey(p.name, i, app.name));
+      });
+    }
+    return keys;
+  }, [projectsQuery.data]);
+
   // Tunnels whose project is no longer found (renamed, removed, ignored).
-  const orphans = tunnels.filter((t) => !(projectsQuery.data ?? []).some((p) => p.name === t.site_name));
+  const orphans = tunnels.filter((t) => !knownKeys.has(t.site_name));
 
   const mark = (set: typeof setStarting, name: string, on: boolean) =>
     set((prev) => {
@@ -208,31 +228,51 @@ export default function Share() {
           </div>
         )}
 
-        {projects.map((p) => (
-          <ShareCard
-            key={p.id || p.name}
-            name={p.name}
-            subtitle={p.apps?.[0]?.domain ?? p.folder}
-            tunnel={tunnels.find((t) => t.site_name === p.name)}
-            config={configsBySite.get(p.name) ?? {
-              site_name: p.name,
-              mode: "quick",
-              has_token: false,
-              service_url: defaultServiceUrl(p.name),
-            }}
-            running={isUp(p)}
-            projectId={p.id}
-            starting={starting.has(p.name)}
-            stopping={stopping.has(p.name)}
-            copiedKey={copied}
-            configOpen={openConfig === p.name}
-            onToggleConfig={() => setOpenConfig((cur) => (cur === p.name ? null : p.name))}
-            onSaveConfig={(payload, restart) => saveConfig(p.name, payload, restart)}
-            onStart={() => start(p.name)}
-            onStop={() => stop(p.name)}
-            onCopy={copy}
-          />
-        ))}
+        {projects.map((p) =>
+          p.apps && p.apps.length > 1 ? (
+            <MultiAppShareCard
+              key={p.id || p.name}
+              project={p}
+              apps={p.apps}
+              tunnels={tunnels}
+              configsBySite={configsBySite}
+              running={isUp(p)}
+              starting={starting}
+              stopping={stopping}
+              copiedKey={copied}
+              openConfig={openConfig}
+              onToggleConfig={(key) => setOpenConfig((cur) => (cur === key ? null : key))}
+              onSaveConfig={saveConfig}
+              onStart={start}
+              onStop={stop}
+              onCopy={copy}
+            />
+          ) : (
+            <ShareCard
+              key={p.id || p.name}
+              name={p.name}
+              subtitle={p.apps?.[0]?.domain ?? p.folder}
+              tunnel={tunnels.find((t) => t.site_name === p.name)}
+              config={configsBySite.get(p.name) ?? {
+                site_name: p.name,
+                mode: "quick",
+                has_token: false,
+                service_url: defaultServiceUrl(p.name),
+              }}
+              running={isUp(p)}
+              projectId={p.id}
+              starting={starting.has(p.name)}
+              stopping={stopping.has(p.name)}
+              copiedKey={copied}
+              configOpen={openConfig === p.name}
+              onToggleConfig={() => setOpenConfig((cur) => (cur === p.name ? null : p.name))}
+              onSaveConfig={(payload, restart) => saveConfig(p.name, payload, restart)}
+              onStart={() => start(p.name)}
+              onStop={() => stop(p.name)}
+              onCopy={copy}
+            />
+          ),
+        )}
         {orphans.map((t) => (
           <ShareCard
             key={`orphan-${t.site_name}`}
@@ -447,6 +487,231 @@ function ShareCard({
           onSave={onSaveConfig}
         />
       )}
+    </div>
+  );
+}
+
+function MultiAppShareCard({
+  project,
+  apps,
+  tunnels,
+  configsBySite,
+  running,
+  starting,
+  stopping,
+  copiedKey,
+  openConfig,
+  onToggleConfig,
+  onSaveConfig,
+  onStart,
+  onStop,
+  onCopy,
+}: {
+  project: ProjectView;
+  apps: AppView[];
+  tunnels: Tunnel[];
+  configsBySite: Map<string, ShareConfig>;
+  running: boolean;
+  starting: Set<string>;
+  stopping: Set<string>;
+  copiedKey: string | null;
+  openConfig: string | null;
+  onToggleConfig: (key: string) => void;
+  onSaveConfig: (
+    key: string,
+    payload: { mode: "quick" | "named"; public_url: string; token: string; clear_token?: boolean },
+    restartActive: boolean,
+  ) => Promise<void>;
+  onStart: (key: string) => void;
+  onStop: (key: string) => void;
+  onCopy: (url: string, key: string) => void;
+}) {
+  const anyActive = apps.some((app, i) =>
+    tunnels.some((t) => t.site_name === appShareKey(project.name, i, app.name)),
+  );
+
+  return (
+    <div
+      className={cn(
+        "bg-[var(--card)] rounded-xl border p-5 space-y-4 transition-all duration-300",
+        anyActive ? "border-emerald-500/50 shadow-lg shadow-emerald-500/5" : "border-[var(--border)]",
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className={cn(
+              "w-10 h-10 flex-shrink-0 rounded-xl flex items-center justify-center",
+              anyActive ? "bg-emerald-500/10 text-emerald-500" : "bg-[var(--card-hover)] text-[var(--muted-foreground)]",
+            )}
+          >
+            <Link2 size={20} />
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-semibold truncate">{project.name}</h3>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-indigo-500/10 text-indigo-400">
+                {apps.length} apps
+              </span>
+              {!running && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-500/15 text-slate-300">
+                  Stopped
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Share each app independently — e.g. expose only an API app for webhooks
+            </p>
+          </div>
+        </div>
+        {!running && project.id && (
+          <Link
+            to={`/projects/${encodeURIComponent(project.id)}`}
+            className="px-3.5 py-1.5 rounded-lg text-xs text-[var(--muted-foreground)] border border-[var(--border)] hover:text-[var(--foreground)]"
+          >
+            Start project to share
+          </Link>
+        )}
+      </div>
+
+      <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--background)]/40">
+        {apps.map((app, i) => {
+          const key = appShareKey(project.name, i, app.name);
+          const tunnel = tunnels.find((t) => t.site_name === key);
+          const cfg: ShareConfig = configsBySite.get(key) ?? {
+            site_name: key,
+            app_name: app.name,
+            domain: app.domain,
+            mode: "quick",
+            has_token: false,
+            service_url: defaultServiceUrl(key),
+          };
+          const active = Boolean(tunnel);
+          const isNamed = (tunnel?.mode || cfg.mode) === "named";
+          const isStarting = starting.has(key);
+          const isStopping = stopping.has(key);
+          const isOpen = openConfig === key;
+
+          return (
+            <div key={key} className="p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-medium text-[var(--foreground)]">{app.name}</span>
+                    <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-[var(--secondary)] text-[var(--muted-foreground)]">
+                      {app.runtime}
+                    </span>
+                    {active && (
+                      <span className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-500/10 text-emerald-500">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        Live
+                      </span>
+                    )}
+                    {isNamed && (
+                      <span className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-indigo-500/15 text-indigo-400">
+                        <ShieldCheck size={11} />
+                        Stable URL
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs font-mono text-[var(--muted-foreground)] truncate mt-0.5">
+                    {app.domain}
+                    {!active && cfg.mode === "named" && cfg.public_url && (
+                      <span className="ml-2 text-indigo-400">→ {cfg.public_url}</span>
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {active && !tunnel?.public_url && (
+                    <span className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+                      <Loader2 size={13} className="animate-spin" /> Connecting…
+                    </span>
+                  )}
+                  {active && tunnel?.public_url && (
+                    <div className="flex items-center gap-1.5 bg-[var(--background)] rounded-lg px-2.5 py-1.5 border border-[var(--border)]">
+                      <span className="text-xs font-mono text-emerald-500 max-w-[240px] truncate">
+                        {tunnel.public_url}
+                      </span>
+                      <button
+                        onClick={() => onCopy(tunnel.public_url, `url:${key}`)}
+                        className="p-1 rounded hover:bg-[var(--card-hover)]"
+                        title="Copy URL"
+                      >
+                        {copiedKey === `url:${key}` ? (
+                          <CheckCircle2 size={14} className="text-emerald-500" />
+                        ) : (
+                          <Copy size={14} className="text-[var(--muted-foreground)]" />
+                        )}
+                      </button>
+                      <a
+                        href={tunnel.public_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-1 rounded hover:bg-[var(--card-hover)]"
+                        title="Open in new tab"
+                      >
+                        <ExternalLink size={14} className="text-[var(--muted-foreground)]" />
+                      </a>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={() => onToggleConfig(key)}
+                    className={cn(
+                      "flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs border transition-colors",
+                      isOpen
+                        ? "border-indigo-500/50 bg-indigo-500/10 text-indigo-400"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                    )}
+                    title="Configure quick or stable Cloudflare tunnel for this app"
+                  >
+                    <Settings2 size={13} />
+                    Configure
+                  </button>
+
+                  {active ? (
+                    <button
+                      onClick={() => onStop(key)}
+                      disabled={isStopping}
+                      className={cn(
+                        "flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium text-xs bg-red-500/10 text-red-500 hover:bg-red-500/20",
+                        isStopping && "opacity-50 cursor-not-allowed",
+                      )}
+                    >
+                      {isStopping ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} />}
+                      {isStopping ? "Stopping..." : "Stop"}
+                    </button>
+                  ) : running ? (
+                    <button
+                      onClick={() => onStart(key)}
+                      disabled={isStarting}
+                      className={cn(
+                        "flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium text-xs bg-blue-500/10 text-blue-500 hover:bg-blue-500/20",
+                        isStarting && "opacity-50 cursor-not-allowed",
+                      )}
+                    >
+                      {isStarting ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
+                      {isStarting ? "Starting..." : "Share"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {isOpen && (
+                <TunnelConfigPanel
+                  config={cfg}
+                  active={active}
+                  copiedKey={copiedKey}
+                  onCopy={onCopy}
+                  onCancel={() => onToggleConfig(key)}
+                  onSave={(payload, restart) => onSaveConfig(key, payload, restart)}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

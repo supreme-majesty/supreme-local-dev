@@ -54,6 +54,7 @@ export function CreateProjectModal({
   const [name, setName] = useState("");
   const [type, setType] = useState("laravel");
   const [repository, setRepository] = useState("");
+  const [startAfter, setStartAfter] = useState(true);
 
   const { data: templates = [] } = useTemplates();
 
@@ -117,6 +118,7 @@ export function CreateProjectModal({
         name: trimmedName,
         directory: targetDir.trim(),
         repository: type === "custom" ? repository.trim() : undefined,
+        start_after: startAfter,
       },
       {
         onSuccess: (res) => {
@@ -125,6 +127,7 @@ export function CreateProjectModal({
           setName("");
           setRepository("");
           setType("laravel");
+          setStartAfter(true);
           if (workspaces.length > 0) {
             setLocationMode("parked");
             setTargetDir(workspaces[0]);
@@ -396,7 +399,10 @@ export function CreateProjectModal({
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setType(t.id)}
+                onClick={() => {
+                  setType(t.id);
+                  setStartAfter(t.id !== "custom");
+                }}
                 className={`flex items-center px-3 py-2.5 rounded-lg border text-sm transition-all text-left ${
                   type === t.id
                     ? "border-[var(--primary)] bg-[var(--primary)]/5 ring-1 ring-[var(--primary)]"
@@ -436,6 +442,22 @@ export function CreateProjectModal({
             />
           </div>
         )}
+
+        {/* Auto-start toggle */}
+        <label className="flex items-center gap-2.5 pt-1 text-sm text-[var(--foreground)] cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={startAfter}
+            onChange={(e) => setStartAfter(e.target.checked)}
+            className="rounded border-[var(--border)]"
+          />
+          <span>
+            Start project automatically after creating
+            <span className="block text-xs text-[var(--muted-foreground)]">
+              Sets up containers and serves {previewDomain || `your-project.${tld}`} immediately
+            </span>
+          </span>
+        </label>
       </form>
     </Modal>
   );

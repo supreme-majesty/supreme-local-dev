@@ -23,6 +23,9 @@ type XRayLogEntry struct {
 	Latency         string `json:"latency"`
 	UpstreamLatency string `json:"upstream_latency"`
 	Agent           string `json:"agent"`
+	Source          string `json:"source,omitempty"`
+	PublicHost      string `json:"public_host,omitempty"`
+	ContentType     string `json:"content_type,omitempty"`
 }
 
 type XRayService struct {

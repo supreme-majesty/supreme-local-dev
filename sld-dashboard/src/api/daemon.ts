@@ -206,6 +206,7 @@ export interface ProjectOptions {
   name: string;
   directory?: string;
   repository?: string;
+  start_after?: boolean;
 }
 
 export interface Tunnel {
@@ -597,14 +598,21 @@ class DaemonApi {
     sourcePath: string,
     targetName?: string,
     cloneDB: boolean = true,
-  ): Promise<ActionResponse> {
-    return this.request<ActionResponse>("/projects/ghost", {
+  ): Promise<ActionResponse & { job_id?: string }> {
+    return this.request<ActionResponse & { job_id?: string }>("/projects/ghost", {
       method: "POST",
       body: JSON.stringify({
         source_path: sourcePath,
         target_name: targetName,
         clone_db: cloneDB,
       }),
+    });
+  }
+
+  async discardGhostProject(path: string, dbName?: string): Promise<ActionResponse> {
+    return this.request<ActionResponse>("/projects/ghost/discard", {
+      method: "POST",
+      body: JSON.stringify({ path, db_name: dbName }),
     });
   }
 

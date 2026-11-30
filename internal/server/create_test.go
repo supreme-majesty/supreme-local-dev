@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
+	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 )
 
 func TestCreateProjectLinksConfiguresAndAppearsInListings(t *testing.T) {
@@ -140,8 +143,16 @@ func TestCreateProjectLinksConfiguresAndAppearsInListings(t *testing.T) {
 	if v, _ := gJob.Snapshot(0); v.Status != JobSucceeded {
 		t.Fatalf("ghost job failed: %s\n%s", v.Error, v.Output)
 	}
-	if rec := call("GET", "/api/v2/projects?refresh=1", ""); !strings.Contains(rec.Body.String(), "landing-exp.test") {
-		t.Errorf("ghost clone missing from /api/v2/projects: %s", rec.Body)
+	if rec := call("GET", "/api/v2/projects?refresh=1", ""); !strings.Contains(rec.Body.String(), "landing-exp.test") || !strings.Contains(rec.Body.String(), `"ghost":true`) {
+		t.Errorf("ghost clone missing or not marked ghost in /api/v2/projects: %s", rec.Body)
+	}
+
+	// Updating site tags/category should surface on /api/v2/projects.
+	if rec := call("POST", "/api/sites/update", `{"domain":"landing-site.test","tags":["wip","landing"],"category":"Client"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/sites/update = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := call("GET", "/api/v2/projects", ""); !strings.Contains(rec.Body.String(), `"category":"Client"`) || !strings.Contains(rec.Body.String(), `"wip"`) {
+		t.Errorf("updated tags/category missing from /api/v2/projects: %s", rec.Body)
 	}
 
 	discardBody, _ := json.Marshal(map[string]any{"path": filepath.Join(ws, "landing-exp")})
@@ -155,6 +166,61 @@ func TestCreateProjectLinksConfiguresAndAppearsInListings(t *testing.T) {
 		if p == filepath.Join(ws, "landing-exp") {
 			t.Errorf("discarded ghost left stale parked entry: %s", p)
 		}
+	}
+}
+
+type failingScaffoldEngine struct {
+	fakeEngine
+	partialDir string
+}
+
+func (e *failingScaffoldEngine) Exec(context.Context, string, docker.ExecOptions) (int, error) {
+	return 0, nil
+}
+
+func (e *failingScaffoldEngine) RunEphemeral(_ context.Context, _ *reconcile.DesiredContainer, _ docker.ExecOptions) (int, error) {
+	_ = os.MkdirAll(e.partialDir, 0o755)
+	_ = os.WriteFile(filepath.Join(e.partialDir, "partial.tmp"), []byte("incomplete"), 0o644)
+	return 1, nil
+}
+
+func TestCreateProjectCleansUpPartialFolderOnFailure(t *testing.T) {
+	ws := t.TempDir()
+	dataDir := t.TempDir()
+	partial := filepath.Join(ws, "broken-laravel")
+	auth, token := newAuth(t)
+	srv := New(Options{
+		Engine:     &failingScaffoldEngine{partialDir: partial},
+		Env:        hostenv.Host(dataDir),
+		Auth:       auth,
+		Workspaces: []string{ws},
+		Version:    "test",
+	})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	h := auth.Middleware(mux)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/projects/create", strings.NewReader(`{"type":"laravel","name":"broken-laravel"}`))
+	req.Host = "127.0.0.1:2025"
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/projects/create = %d: %s", rec.Code, rec.Body)
+	}
+	var resp struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	job, _ := srv.jobs.Get(resp.JobID)
+	waitDone(t, job)
+	v, _ := job.Snapshot(0)
+	if v.Status != JobFailed {
+		t.Fatalf("expected failed job, got %+v", v)
+	}
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Errorf("incomplete scaffold directory %s was not cleaned up after failure", partial)
 	}
 }
 

@@ -12,7 +12,12 @@ import {
   Database,
   Globe,
   AlertTriangle,
+  Wifi,
+  RotateCw,
+  Loader2,
+  ChevronDown,
 } from "lucide-react";
+import { v2 } from "@/api/v2";
 import { cn } from "@/lib/utils";
 
 interface XRayLog {
@@ -28,6 +33,20 @@ interface XRayLog {
   upstream_latency?: string;
   body_bytes: number;
   agent: string;
+  source?: "local" | "tunnel";
+  public_host?: string;
+  content_type?: string;
+}
+
+type TrafficFilter = "all" | "local" | "tunnel" | "errors";
+
+interface ReplayResult {
+  status: number;
+  duration_ms: number;
+  content_type: string;
+  location?: string;
+  body_preview: string;
+  truncated?: boolean;
 }
 
 interface DBQueryLog {
@@ -53,9 +72,19 @@ export default function XRay() {
   const [dbLogs, setDbLogs] = useState<DBQueryLog[]>([]);
   const [isPaused, setIsPaused] = useState(false);
   const [search, setSearch] = useState("");
+  const [trafficFilter, setTrafficFilter] = useState<TrafficFilter>("all");
+  const [methodFilter, setMethodFilter] = useState<"ALL" | "POST">("ALL");
   const [selectedLog, setSelectedLog] = useState<XRayLog | null>(null);
   const [selectedDbLog, setSelectedDbLog] = useState<DBQueryLog | null>(null);
   const [dbError, setDbError] = useState<string | null>(null);
+
+  // Replay panel state
+  const [showReplayOptions, setShowReplayOptions] = useState(false);
+  const [replayBody, setReplayBody] = useState("");
+  const [replayHeadersText, setReplayHeadersText] = useState("");
+  const [replaying, setReplaying] = useState(false);
+  const [replayResult, setReplayResult] = useState<ReplayResult | null>(null);
+  const [replayError, setReplayError] = useState<string | null>(null);
 
   const ws = useRef<WebSocket | null>(null);
   const paused = useRef(false);
@@ -103,12 +132,63 @@ export default function XRay() {
     };
   }, [mode]);
 
-  const filteredLogs = logs.filter(
-    (log) =>
-      log.host.toLowerCase().includes(search.toLowerCase()) ||
-      log.uri.toLowerCase().includes(search.toLowerCase()) ||
-      log.method.toLowerCase().includes(search.toLowerCase())
-  );
+  useEffect(() => {
+    setReplayResult(null);
+    setReplayError(null);
+    setShowReplayOptions(false);
+    setReplayBody("");
+    setReplayHeadersText("");
+  }, [selectedLog?.id]);
+
+  const handleReplay = async (log: XRayLog) => {
+    setReplaying(true);
+    setReplayError(null);
+    setReplayResult(null);
+    try {
+      const headers: Record<string, string> = {};
+      for (const rawLine of replayHeadersText.split("\n")) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const idx = line.indexOf(":");
+        if (idx > 0) {
+          headers[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+        }
+      }
+      const res = await v2.xrayReplay({
+        host: log.host,
+        method: log.method,
+        uri: log.uri,
+        scheme: log.scheme || "http",
+        public_host: log.public_host,
+        content_type: log.content_type || (replayBody.trim().startsWith("{") ? "application/json" : undefined),
+        body: replayBody || undefined,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
+      });
+      setReplayResult(res);
+    } catch (e) {
+      setReplayError((e as Error).message);
+    } finally {
+      setReplaying(false);
+    }
+  };
+
+  const tunnelCount = logs.filter((l) => l.source === "tunnel").length;
+  const errorCount = logs.filter((l) => l.status >= 400).length;
+
+  const filteredLogs = logs.filter((log) => {
+    if (trafficFilter === "tunnel" && log.source !== "tunnel") return false;
+    if (trafficFilter === "local" && log.source === "tunnel") return false;
+    if (trafficFilter === "errors" && log.status < 400) return false;
+    if (methodFilter === "POST" && log.method !== "POST") return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      log.host.toLowerCase().includes(q) ||
+      (log.public_host || "").toLowerCase().includes(q) ||
+      log.uri.toLowerCase().includes(q) ||
+      log.method.toLowerCase().includes(q)
+    );
+  });
 
   const filteredDbLogs = dbLogs.filter(
     (log) =>
@@ -205,6 +285,61 @@ export default function XRay() {
         </div>
       </div>
 
+      {mode === "http" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: "all", label: "All traffic", count: logs.length },
+                { id: "local", label: "Local", count: logs.length - tunnelCount },
+                { id: "tunnel", label: "Tunnel / Webhooks", count: tunnelCount },
+                { id: "errors", label: "Errors (4xx/5xx)", count: errorCount },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setTrafficFilter(pill.id)}
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors",
+                  trafficFilter === pill.id
+                    ? pill.id === "tunnel"
+                      ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/40"
+                      : pill.id === "errors"
+                      ? "bg-red-500/15 text-red-400 border-red-500/40"
+                      : "bg-[var(--primary)]/15 text-[var(--primary)] border-[var(--primary)]/40"
+                    : "bg-[var(--card)] text-[var(--muted-foreground)] border-[var(--border)] hover:text-[var(--foreground)]"
+                )}
+              >
+                {pill.id === "tunnel" && <Wifi size={12} />}
+                <span>{pill.label}</span>
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-[var(--background)]">
+                  {pill.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1 bg-[var(--card)] border border-[var(--border)] rounded-lg p-0.5 text-xs">
+            {(["ALL", "POST"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setMethodFilter(m)}
+                className={cn(
+                  "px-2.5 py-1 rounded-md font-medium transition-colors",
+                  methodFilter === m
+                    ? "bg-[var(--primary)] text-primary-foreground"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                )}
+              >
+                {m === "ALL" ? "All methods" : "POST only"}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 flex gap-4 overflow-hidden">
         {mode === "http" ? (
           <>
@@ -258,9 +393,20 @@ export default function XRay() {
                         </span>
                       </div>
                       <div className="flex flex-col min-w-0">
-                        <span className="text-sm font-medium truncate">
-                          {log.host}
-                        </span>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-sm font-medium truncate">
+                            {log.host}
+                          </span>
+                          {log.source === "tunnel" && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 flex-shrink-0"
+                              title={log.public_host ? `Via tunnel: ${log.public_host}` : "Via public Share tunnel"}
+                            >
+                              <Wifi size={10} />
+                              Tunnel
+                            </span>
+                          )}
+                        </div>
                         <span className="text-xs text-[var(--muted-foreground)] truncate font-mono">
                           {log.uri}
                         </span>
@@ -356,6 +502,24 @@ export default function XRay() {
                     </span>
                     <div className="space-y-2">
                       <div className="flex justify-between text-xs py-1 border-b border-[var(--border)]">
+                        <span className="text-[var(--muted-foreground)]">Source</span>
+                        <span className={cn("font-mono", selectedLog.source === "tunnel" && "text-emerald-400")}>
+                          {selectedLog.source === "tunnel" ? "Public tunnel" : "Local"}
+                        </span>
+                      </div>
+                      {selectedLog.public_host && (
+                        <div className="flex justify-between text-xs py-1 border-b border-[var(--border)] gap-2">
+                          <span className="text-[var(--muted-foreground)]">Public Host</span>
+                          <span className="font-mono text-emerald-400 truncate">{selectedLog.public_host}</span>
+                        </div>
+                      )}
+                      {selectedLog.content_type && (
+                        <div className="flex justify-between text-xs py-1 border-b border-[var(--border)] gap-2">
+                          <span className="text-[var(--muted-foreground)]">Content-Type</span>
+                          <span className="font-mono truncate">{selectedLog.content_type}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-xs py-1 border-b border-[var(--border)]">
                         <span className="text-[var(--muted-foreground)]">
                           IP Address
                         </span>
@@ -383,8 +547,108 @@ export default function XRay() {
                       User Agent
                     </span>
                     <div className="p-3 bg-[var(--background)] rounded-lg text-xs leading-relaxed text-[var(--muted-foreground)] border border-[var(--border)]">
-                      {selectedLog.agent}
+                      {selectedLog.agent || "—"}
                     </div>
+                  </div>
+
+                  {/* Replay Request */}
+                  <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-wider font-bold text-[var(--muted-foreground)]">
+                        Replay Request
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowReplayOptions((v) => !v)}
+                        className="flex items-center gap-1 text-[11px] text-blue-400 hover:underline"
+                      >
+                        <ChevronDown
+                          size={12}
+                          className={cn("transition-transform", showReplayOptions && "rotate-180")}
+                        />
+                        {showReplayOptions ? "Hide payload / headers" : "Custom body / headers"}
+                      </button>
+                    </div>
+
+                    {showReplayOptions && (
+                      <div className="space-y-2">
+                        <label className="block">
+                          <span className="text-[11px] text-[var(--muted-foreground)]">
+                            Headers (one <code className="font-mono">Name: Value</code> per line)
+                          </span>
+                          <textarea
+                            rows={2}
+                            value={replayHeadersText}
+                            onChange={(e) => setReplayHeadersText(e.target.value)}
+                            placeholder="X-Paystack-Signature: ..."
+                            className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-blue-500"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="text-[11px] text-[var(--muted-foreground)]">
+                            Body (optional — e.g. webhook JSON payload)
+                          </span>
+                          <textarea
+                            rows={4}
+                            value={replayBody}
+                            onChange={(e) => setReplayBody(e.target.value)}
+                            placeholder='{"event":"charge.success"}'
+                            className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-blue-500"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={replaying}
+                      onClick={() => handleReplay(selectedLog)}
+                      className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold bg-blue-500/15 text-blue-400 border border-blue-500/30 hover:bg-blue-500/25 disabled:opacity-50 transition-colors"
+                    >
+                      {replaying ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <RotateCw size={14} />
+                      )}
+                      {replaying ? "Replaying…" : `Replay ${selectedLog.method} ${selectedLog.uri}`}
+                    </button>
+
+                    {replayError && (
+                      <p className="text-xs text-red-400 break-words">{replayError}</p>
+                    )}
+
+                    {replayResult && (
+                      <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span
+                            className={cn(
+                              "font-bold",
+                              replayResult.status < 300
+                                ? "text-emerald-400"
+                                : replayResult.status < 400
+                                ? "text-blue-400"
+                                : "text-red-400"
+                            )}
+                          >
+                            HTTP {replayResult.status} {STATUS_TEXT[replayResult.status] ?? ""}
+                          </span>
+                          <span className="font-mono text-[var(--muted-foreground)]">
+                            {replayResult.duration_ms}ms
+                          </span>
+                        </div>
+                        {replayResult.location && (
+                          <div className="text-[11px] font-mono text-[var(--muted-foreground)] break-all">
+                            Location: {replayResult.location}
+                          </div>
+                        )}
+                        {replayResult.body_preview && (
+                          <pre className="max-h-40 overflow-auto rounded bg-[var(--card)] p-2 text-[11px] font-mono text-[var(--foreground)] whitespace-pre-wrap break-words border border-[var(--border)]">
+                            {replayResult.body_preview}
+                            {replayResult.truncated ? "\n… (truncated)" : ""}
+                          </pre>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -38,11 +38,12 @@ type Options struct {
 
 // Server is the V2 control-plane API.
 type Server struct {
-	opts         Options
-	jobs         *Jobs
-	settings     *settingsStore
-	shareTunnels *shareTunnelStore
-	usage        *usageCache // recent container stats samples
+	opts          Options
+	jobs          *Jobs
+	settings      *settingsStore
+	shareTunnels  *shareTunnelStore
+	usage         *usageCache // recent container stats samples
+	xrayReplayURL string      // optional test override for X-Ray replay target
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
@@ -61,6 +62,9 @@ func New(opts Options) *Server {
 		fmt.Printf("[SLD] ⚠️  %v — starting with empty share tunnel config\n", err)
 		shareTunnels = &shareTunnelStore{path: filepath.Join(opts.Env.DataDir(), "share-tunnels.json"), items: map[string]shareTunnelConfig{}}
 	}
+	if tld, ok := opts.Env.SavedTLD(); ok {
+		config.SetActiveTLD(tld)
+	}
 	return &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, projects: map[string]v2.ScanResult{}}
 }
 
@@ -74,6 +78,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v2/system/init", s.handleSystemInit)
 	mux.HandleFunc("GET /api/v2/system/ca.crt", s.handleCACert)
 	s.registerRouterPorts(mux)
+	s.registerTLD(mux)
 
 	mux.HandleFunc("GET /api/v2/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/v2/projects/{id}", s.handleProject)
@@ -108,6 +113,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerSystemLogs(mux)
 	s.registerHTTPS(mux)
 	s.registerDBBranches(mux)
+	s.registerXRay(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own
@@ -126,6 +132,7 @@ type ProjectView struct {
 	ID         string       `json:"id"`
 	Name       string       `json:"name"`
 	Folder     string       `json:"folder"` // relative to its workspace
+	Path       string       `json:"path,omitempty"`
 	Status     string       `json:"status"` // running, partial, stopped, not-configured, undetected, invalid
 	Configured bool         `json:"configured"`
 	Apps       []AppView    `json:"apps"`
@@ -138,6 +145,9 @@ type ProjectView struct {
 	Dockerized bool         `json:"dockerized"`          // own compose file or Dockerfile, or has containers
 	ParkedIn   string       `json:"parked_in,omitempty"` // parked/linked folder that covers it, relative to its workspace
 	TLS        bool         `json:"tls"`                 // served over HTTPS (domain.tls)
+	Tags       []string     `json:"tags,omitempty"`
+	Category   string       `json:"category,omitempty"`
+	Ghost      bool         `json:"ghost,omitempty"`
 }
 
 // AppView is one app of a project with its URL.
@@ -186,16 +196,29 @@ func (s *Server) scan(force bool) ([]v2.ScanResult, error) {
 
 func (s *Server) view(ctx context.Context, r v2.ScanResult) ProjectView {
 	id, _ := s.opts.Env.ProjectIdentity(r.Root)
-	v := ProjectView{Name: r.Name, Folder: s.relFolder(r.Root), Problems: r.Problems, TLS: r.TLS}
+	st := s.settings.Get()
+	v := ProjectView{Name: r.Name, Folder: s.relFolder(r.Root), Path: r.Root, Problems: r.Problems, TLS: r.TLS}
 	if id != nil {
 		v.ID = id.ID
 		v.JobID = s.jobs.Running(id.ID)
-		v.Autostart = s.settings.Get().Autostart[id.ID]
+		v.Autostart = st.Autostart[id.ID]
+	}
+	if _, err := os.Stat(filepath.Join(r.Root, ghostMarker)); err == nil {
+		v.Ghost = true
 	}
 	// "written" means auto setup created the config during this scan.
 	v.Configured = r.Status == "configured" || r.Status == "written"
 	for _, a := range r.AppList {
 		v.Apps = append(v.Apps, AppView{AppInfo: a, URL: s.opts.Env.SiteURL(a.Domain, r.TLS)})
+	}
+	if len(r.AppList) > 0 {
+		if m, ok := st.SiteMeta[r.AppList[0].Domain]; ok {
+			v.Tags, v.Category = m.Tags, m.Category
+		} else if m, ok := st.SiteMeta[r.Name]; ok {
+			v.Tags, v.Category = m.Tags, m.Category
+		}
+	} else if m, ok := st.SiteMeta[r.Name]; ok {
+		v.Tags, v.Category = m.Tags, m.Category
 	}
 
 	switch r.Status {

@@ -13,7 +13,6 @@ import {
   Database,
   Terminal,
   Activity,
-  Layers,
   Wrench,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -22,7 +21,6 @@ import { useAppStore } from "@/stores/useAppStore";
 const navItems = [
   { to: "/", icon: LayoutDashboard, label: "Dashboard" },
   { to: "/projects", icon: FolderOpen, label: "Projects" },
-  { to: "/sites", icon: Layers, label: "Sites (classic)" },
   { to: "/domains", icon: Globe, label: "Domains" },
   { to: "/database", icon: Database, label: "Database" },
   { to: "/logs", icon: Terminal, label: "Logs" },

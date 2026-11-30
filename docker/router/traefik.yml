@@ -45,3 +45,6 @@ accessLog:
       defaultMode: drop
       names:
         User-Agent: keep
+        X-Forwarded-Host: keep
+        Cf-Ray: keep
+        Content-Type: keep

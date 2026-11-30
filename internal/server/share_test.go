@@ -290,3 +290,102 @@ func TestShareConfigAndNamedTunnelLifecycle(t *testing.T) {
 	}
 }
 
+func TestSharePerAppTargetingInMultiAppProject(t *testing.T) {
+	origPoll := sharePollInterval
+	origWait := quickReadyWait
+	sharePollInterval = 10 * time.Millisecond
+	quickReadyWait = 300 * time.Millisecond
+	t.Cleanup(func() {
+		sharePollInterval = origPoll
+		quickReadyWait = origWait
+	})
+
+	ws := t.TempDir()
+	dataDir := t.TempDir()
+	writeTree(t, ws, map[string]string{
+		"tailorly/.git/HEAD":        "x",
+		"tailorly/web/index.html":   "ok",
+		"tailorly/api/index.html":   "ok",
+		"tailorly/.sld/config.yaml": "version: 2\nname: tailorly\napps:\n  web:\n    runtime: static\n    path: web\n    domain: tailorly.test\n  api:\n    runtime: static\n    path: api\n    domain: api.tailorly.test\n",
+	})
+	env := hostenv.Host(dataDir)
+	id, err := env.ProjectIdentity(filepath.Join(ws, "tailorly"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng := &shareFakeEngine{
+		fakeEngine: fakeEngine{
+			containers: []*reconcile.ActualContainer{
+				{ID: "app-1", Name: "sld-tailorly-web", State: "running", Labels: map[string]string{"com.supreme.sld.project": id.ID}},
+				{ID: "app-2", Name: "sld-tailorly-api", State: "running", Labels: map[string]string{"com.supreme.sld.project": id.ID}},
+			},
+		},
+		logs: map[string][]byte{
+			"cid-sld-share-tailorly":     dockerLogFrame(2, "INF https://web-one.trycloudflare.com\n"),
+			"cid-sld-share-tailorly-api": dockerLogFrame(2, "INF https://api-two.trycloudflare.com\n"),
+		},
+	}
+
+	auth, token := newAuth(t)
+	srv := New(Options{Engine: eng, Env: env, Auth: auth, Workspaces: []string{ws}, Version: "test"})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	h := auth.Middleware(mux)
+
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:2025"
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// GET /api/share/configs should list both primary and secondary app targets.
+	cfgsRec := call("GET", "/api/share/configs", "")
+	if cfgsRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/share/configs = %d: %s", cfgsRec.Code, cfgsRec.Body)
+	}
+	var cfgs []shareConfigView
+	if err := json.Unmarshal(cfgsRec.Body.Bytes(), &cfgs); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfgs) < 2 {
+		t.Fatalf("expected 2 app configs for multi-app project, got %+v", cfgs)
+	}
+
+	// Share primary app (web) and secondary app (api) independently.
+	rec1 := call("POST", "/api/share/start", `{"site":"tailorly"}`)
+	if rec1.Code != http.StatusOK || !strings.Contains(rec1.Body.String(), "https://web-one.trycloudflare.com") {
+		t.Fatalf("start primary = %d: %s", rec1.Code, rec1.Body)
+	}
+	rec2 := call("POST", "/api/share/start", `{"site":"tailorly/api"}`)
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), "https://api-two.trycloudflare.com") {
+		t.Fatalf("start secondary = %d: %s", rec2.Code, rec2.Body)
+	}
+
+	// Status should show both active tunnels with distinct domains.
+	stRec := call("GET", "/api/share/status", "")
+	var tunnels []tunnelView
+	if err := json.Unmarshal(stRec.Body.Bytes(), &tunnels); err != nil {
+		t.Fatal(err)
+	}
+	if len(tunnels) != 2 {
+		t.Fatalf("expected 2 active tunnels, got %+v", tunnels)
+	}
+
+	// Stopping tailorly/api must leave the primary tailorly tunnel running.
+	stopRec := call("POST", "/api/share/stop", `{"site":"api.tailorly.test"}`)
+	if stopRec.Code != http.StatusOK {
+		t.Fatalf("stop secondary by domain = %d: %s", stopRec.Code, stopRec.Body)
+	}
+	stRec2 := call("GET", "/api/share/status", "")
+	tunnels = nil
+	_ = json.Unmarshal(stRec2.Body.Bytes(), &tunnels)
+	if len(tunnels) != 1 || tunnels[0].SiteName != "tailorly" {
+		t.Fatalf("expected only primary tunnel remaining, got %+v", tunnels)
+	}
+}
+

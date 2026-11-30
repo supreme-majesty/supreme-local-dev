@@ -27,6 +27,7 @@ export interface ProjectView {
   id: string;
   name: string;
   folder: string;
+  path?: string;
   status: ProjectStatus;
   configured: boolean;
   apps: AppView[] | null;
@@ -42,6 +43,10 @@ export interface ProjectView {
   parked_in?: string;
   /** Served over HTTPS (domain.tls in its config). */
   tls: boolean;
+  tags?: string[];
+  category?: string;
+  /** Created by Ghost Mode and safe to discard. */
+  ghost?: boolean;
 }
 
 /** A workspace project SLD does not detect yet (no Docker files, not parked or linked). */
@@ -255,6 +260,11 @@ export const v2 = {
       method: "POST",
       body: JSON.stringify({ http_port, https_port, restart_running }),
     }),
+  setTLD: (tld: string, update_projects = true, restart_running = true) =>
+    request<JobView>("/system/tld", {
+      method: "POST",
+      body: JSON.stringify({ tld, update_projects, restart_running }),
+    }),
   caCertUrl: "/api/v2/system/ca.crt",
 
   projects: (refresh = false) => request<ProjectView[]>(`/projects${refresh ? "?refresh=1" : ""}`),
@@ -403,6 +413,26 @@ export const v2 = {
       `/projects/${encodeURIComponent(id)}/containers/${encodeURIComponent(container)}/${action}`,
       { method: "POST" },
     ),
+
+  /** Replays an HTTP request directly to SLD's router (restricted to known SLD project domains). */
+  xrayReplay: (req: {
+    host: string;
+    method: string;
+    uri: string;
+    scheme?: string;
+    public_host?: string;
+    content_type?: string;
+    body?: string;
+    headers?: Record<string, string>;
+  }) =>
+    request<{
+      status: number;
+      duration_ms: number;
+      content_type: string;
+      location?: string;
+      body_preview: string;
+      truncated?: boolean;
+    }>("/xray/replay", { method: "POST", body: JSON.stringify(req) }),
 
   /** Streams a job's output; returns a function that stops listening. */
   followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {

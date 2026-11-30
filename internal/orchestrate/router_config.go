@@ -6,7 +6,8 @@ package orchestrate
 // is the image's built-in copy and is kept the same).
 //
 // The access log goes to stdout as JSON, one line per request; X-Ray streams
-// it from the router container. Only the User-Agent header is kept.
+// it from the router container. Only non-sensitive headers needed for traffic
+// filtering (User-Agent, X-Forwarded-Host, Cf-Ray, Content-Type) are kept.
 const RouterStaticConfig = `entryPoints:
   web:
     address: ":80"
@@ -54,6 +55,9 @@ accessLog:
       defaultMode: drop
       names:
         User-Agent: keep
+        X-Forwarded-Host: keep
+        Cf-Ray: keep
+        Content-Type: keep
 `
 
 // RouterDynamicMiddlewares is written to /etc/traefik/dynamic/sld-middlewares.yml

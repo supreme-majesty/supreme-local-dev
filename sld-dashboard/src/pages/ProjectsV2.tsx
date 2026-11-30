@@ -2,10 +2,12 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  Code,
   Container,
   ExternalLink,
   FileText,
   Folder,
+  Ghost,
   Link2,
   Play,
   Plus,
@@ -16,6 +18,7 @@ import {
   Settings2,
   SlidersHorizontal,
   Square,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
@@ -29,11 +32,15 @@ import {
   type ProjectUsage,
   type ProjectView,
 } from "@/api/v2";
+import { api } from "@/api/daemon";
+import { useEditors, useOpenInEditorMutation } from "@/hooks/use-daemon";
 import { UsageText } from "@/components/projects/UsageText";
 import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
 import { CreateProjectModal } from "@/components/CreateProjectModal";
 import { JobConsole } from "@/components/projects/JobConsole";
 import { LogViewer } from "@/components/projects/LogViewer";
+import { ProjectTaggingUI } from "@/components/projects/ProjectTaggingUI";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 
@@ -67,6 +74,14 @@ export default function ProjectsV2() {
   const [confirmDestroy, setConfirmDestroy] = useState<ProjectView | null>(null);
   const [dockerizeOpen, setDockerizeOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [taggingProject, setTaggingProject] = useState<ProjectView | null>(null);
+  const [editorProject, setEditorProject] = useState<ProjectView | null>(null);
+  const [ghostSource, setGhostSource] = useState<ProjectView | null>(null);
+  const [ghostDiscard, setGhostDiscard] = useState<ProjectView | null>(null);
+
+  const { data: editors = [] } = useEditors();
+  const openEditorMutation = useOpenInEditorMutation();
 
   const candidates = useQuery({ queryKey: ["v2", "candidates"], queryFn: () => v2.candidates() });
   const candidateCount = (candidates.data ?? []).filter((c) => c.detected).length;
@@ -83,10 +98,34 @@ export default function ProjectsV2() {
   // SLD only detects dockerized and parked/linked projects, so everything it returns is listed.
   const base = useMemo(() => projects ?? [], [projects]);
 
+  // Distinct categories and tags present across projects (for quick filtering).
+  const allLabels = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of base) {
+      if (p.category) set.add(p.category);
+      for (const t of p.tags ?? []) set.add(t);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [base]);
+
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return base.filter((p) => {
-      if (q && !`${p.name} ${p.folder}`.toLowerCase().includes(q)) return false;
+      if (q) {
+        const haystack = [
+          p.name,
+          p.folder,
+          p.category ?? "",
+          ...(p.tags ?? []),
+          ...(p.apps ?? []).map((a) => a.domain),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      if (selectedTag && p.category !== selectedTag && !(p.tags ?? []).includes(selectedTag)) {
+        return false;
+      }
       switch (filter) {
         case "running":
           return p.status === "running" || p.status === "partial";
@@ -98,7 +137,7 @@ export default function ProjectsV2() {
           return true;
       }
     });
-  }, [base, filter, search]);
+  }, [base, filter, search, selectedTag]);
 
   const counts = useMemo(() => {
     const list = base;
@@ -217,11 +256,43 @@ export default function ProjectsV2() {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter projects"
-            className="h-8 w-56 pl-8 pr-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+            placeholder="Filter projects, domains, tags"
+            className="h-8 w-60 pl-8 pr-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
           />
         </div>
       </div>
+
+      {allLabels.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-[var(--muted-foreground)] mr-1 flex items-center gap-1">
+            <Tag size={12} /> Labels:
+          </span>
+          {selectedTag && (
+            <button
+              type="button"
+              onClick={() => setSelectedTag(null)}
+              className="h-6 px-2 rounded-full text-[11px] border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              Clear
+            </button>
+          )}
+          {allLabels.map((lbl) => (
+            <button
+              key={lbl}
+              type="button"
+              onClick={() => setSelectedTag((cur) => (cur === lbl ? null : lbl))}
+              className={cn(
+                "h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors",
+                selectedTag === lbl
+                  ? "bg-indigo-500/20 text-indigo-300 border-indigo-500/40"
+                  : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+              )}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      )}
 
       {job && (
         <JobConsole
@@ -257,6 +328,10 @@ export default function ProjectsV2() {
               setLogsFor(p);
             }}
             onShowJob={() => p.job_id && setJob({ id: p.job_id, title: `${p.name} (in progress)` })}
+            hasEditors={editors.length > 0 && Boolean(p.path)}
+            onOpenEditor={() => setEditorProject(p)}
+            onTag={() => setTaggingProject(p)}
+            onGhost={() => (p.ghost ? setGhostDiscard(p) : setGhostSource(p))}
             onAutostart={async (enabled) => {
               try {
                 await v2.setAutostart(p.id, enabled);
@@ -292,6 +367,89 @@ export default function ProjectsV2() {
           }}
         />
       )}
+
+      {/* Open in Editor Modal */}
+      <Modal
+        isOpen={Boolean(editorProject)}
+        onClose={() => setEditorProject(null)}
+        title={editorProject ? `Open ${editorProject.name} in Editor` : "Select Editor"}
+      >
+        <div className="space-y-2">
+          <p className="text-sm text-[var(--muted-foreground)] mb-3">
+            Choose an editor to open <code className="font-mono text-xs">{editorProject?.folder}</code>:
+          </p>
+          <div className="grid grid-cols-1 gap-2">
+            {editors.map((editor) => (
+              <button
+                key={editor.id}
+                type="button"
+                onClick={() => {
+                  if (editorProject?.path) {
+                    openEditorMutation.mutate({ path: editorProject.path, editor: editor.id });
+                    setEditorProject(null);
+                  }
+                }}
+                className="flex items-center gap-3 p-3 rounded-lg border border-[var(--border)] hover:border-[var(--primary)] hover:bg-[var(--primary)]/5 transition-all text-left"
+              >
+                <div className="p-2 rounded-md bg-[var(--muted)]">
+                  <Code size={18} className="text-[var(--foreground)]" />
+                </div>
+                <span className="font-medium text-sm text-[var(--foreground)]">{editor.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </Modal>
+
+      {/* Tags & Category Modal */}
+      <Modal
+        isOpen={Boolean(taggingProject)}
+        onClose={() => setTaggingProject(null)}
+        title={taggingProject ? `Tags & Category: ${taggingProject.name}` : "Manage Tags"}
+      >
+        {taggingProject && (
+          <ProjectTaggingUI
+            key={taggingProject.id || taggingProject.name}
+            domain={taggingProject.apps?.[0]?.domain || taggingProject.name}
+            currentTags={taggingProject.tags || []}
+            currentCategory={taggingProject.category || ""}
+            onUpdate={() => {
+              queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+              queryClient.invalidateQueries({ queryKey: ["sites"] });
+              setTaggingProject(null);
+              success("Tags updated", taggingProject.name);
+            }}
+          />
+        )}
+      </Modal>
+
+      {/* Ghost Mode Clone Modal */}
+      {ghostSource && (
+        <GhostCloneDialog
+          project={ghostSource}
+          onClose={() => setGhostSource(null)}
+          onStarted={(jobId, cloneName) => {
+            setGhostSource(null);
+            setLogsFor(null);
+            setJob({ id: jobId, title: `Ghost cloning ${cloneName}` });
+          }}
+        />
+      )}
+
+      {/* Ghost Mode Discard Modal */}
+      {ghostDiscard && (
+        <GhostDiscardDialog
+          project={ghostDiscard}
+          onClose={() => setGhostDiscard(null)}
+          onDiscarded={() => {
+            const name = ghostDiscard.name;
+            setGhostDiscard(null);
+            queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+            queryClient.invalidateQueries({ queryKey: ["sites"] });
+            success("Ghost discarded", `${name} and its containers were removed`);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -303,6 +461,10 @@ function ProjectRow({
   onAction,
   onLogs,
   onShowJob,
+  hasEditors,
+  onOpenEditor,
+  onTag,
+  onGhost,
   onAutostart,
   onUnlink,
 }: {
@@ -312,6 +474,10 @@ function ProjectRow({
   onAction: (a: ProjectAction) => void;
   onLogs: () => void;
   onShowJob: () => void;
+  hasEditors: boolean;
+  onOpenEditor: () => void;
+  onTag: () => void;
+  onGhost: () => void;
   onAutostart: (enabled: boolean) => void;
   onUnlink: () => void;
 }) {
@@ -335,6 +501,27 @@ function ProjectRow({
               )}
             </h2>
             <span className={cn("text-[11px] px-2 py-0.5 rounded-full border", style.className)}>{style.label}</span>
+            {p.ghost && (
+              <span
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-300"
+                title="Experimental clone created by Ghost Mode"
+              >
+                <Ghost size={11} /> Ghost
+              </span>
+            )}
+            {p.category && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-300">
+                {p.category}
+              </span>
+            )}
+            {(p.tags ?? []).map((t) => (
+              <span
+                key={t}
+                className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--muted)] text-[var(--muted-foreground)]"
+              >
+                #{t}
+              </span>
+            ))}
             {p.configured && (
               <button
                 onClick={() => onAutostart(!p.autostart)}
@@ -406,6 +593,25 @@ function ProjectRow({
           {p.id && (
             <Button size="sm" variant="ghost" title="Config, files and environment" onClick={() => navigate(`/projects/${encodeURIComponent(p.id)}`)}>
               <SlidersHorizontal size={14} /> Details
+            </Button>
+          )}
+          {hasEditors && (
+            <Button size="sm" variant="ghost" title="Open in editor" onClick={onOpenEditor}>
+              <Code size={14} />
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" title="Tags & category" onClick={onTag}>
+            <Tag size={14} />
+          </Button>
+          {p.path && (
+            <Button
+              size="sm"
+              variant="ghost"
+              title={p.ghost ? "Discard ghost clone" : "Clone with Ghost Mode"}
+              onClick={onGhost}
+              className={p.ghost ? "text-fuchsia-300 hover:text-red-400" : undefined}
+            >
+              <Ghost size={14} />
             </Button>
           )}
           {p.configured && (
@@ -505,6 +711,138 @@ function DestroyDialog({
           </Button>
           <Button variant="danger" disabled={!confirmed} onClick={() => onConfirm(removeVolumes)}>
             {removeVolumes ? "Remove and delete data" : "Remove containers"}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function GhostCloneDialog({
+  project,
+  onClose,
+  onStarted,
+}: {
+  project: ProjectView;
+  onClose: () => void;
+  onStarted: (jobId: string, cloneName: string) => void;
+}) {
+  const [targetName, setTargetName] = useState(`${project.name}-ghost`);
+  const [cloneDb, setCloneDb] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!project.path) return;
+    const name = targetName.trim();
+    if (!name) {
+      setErr("Enter a name for the ghost clone.");
+      return;
+    }
+    setErr(null);
+    setBusy(true);
+    try {
+      const res = await api.ghostProject(project.path, name, cloneDb);
+      if (res.job_id) {
+        onStarted(res.job_id, name);
+      } else {
+        onClose();
+      }
+    } catch (e2) {
+      setErr((e2 as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
+      <form
+        onSubmit={submit}
+        className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-6 space-y-4"
+      >
+        <div className="flex items-center gap-2">
+          <Ghost size={18} className="text-fuchsia-400" />
+          <h2 className="text-lg font-semibold text-[var(--foreground)]">Ghost Clone {project.name}</h2>
+        </div>
+        <p className="text-sm text-[var(--muted-foreground)]">
+          Creates an isolated experimental copy of <code className="font-mono text-xs">{project.folder}</code> (skipping{" "}
+          <code className="font-mono text-xs">node_modules</code>, <code className="font-mono text-xs">vendor</code>, and{" "}
+          <code className="font-mono text-xs">.git</code>) with its own domain so you can experiment safely and discard it later.
+        </p>
+        <label className="block text-sm">
+          <span className="font-medium text-[var(--foreground)]">Clone name</span>
+          <input
+            type="text"
+            value={targetName}
+            onChange={(e) => setTargetName(e.target.value)}
+            className="mt-1 w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm font-mono text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+          />
+        </label>
+        <label className="flex items-center gap-2 text-sm text-[var(--foreground)] cursor-pointer">
+          <input type="checkbox" checked={cloneDb} onChange={(e) => setCloneDb(e.target.checked)} />
+          Also clone database (if configured in <code className="font-mono text-xs">.env</code>)
+        </label>
+        {err && <p className="text-xs text-red-400">{err}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            <Ghost size={14} /> {busy ? "Cloning…" : "Create Ghost Clone"}
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function GhostDiscardDialog({
+  project,
+  onClose,
+  onDiscarded,
+}: {
+  project: ProjectView;
+  onClose: () => void;
+  onDiscarded: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const confirm = async () => {
+    if (!project.path) return;
+    setErr(null);
+    setBusy(true);
+    try {
+      await api.discardGhostProject(project.path);
+      onDiscarded();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
+      <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Ghost size={18} className="text-fuchsia-400" />
+          <h2 className="text-lg font-semibold text-[var(--foreground)]">Discard ghost {project.name}?</h2>
+        </div>
+        <p className="text-sm text-[var(--muted-foreground)]">
+          This permanently deletes the ghost clone folder{" "}
+          <code className="font-mono text-xs text-[var(--foreground)]">{project.folder}</code> and removes its
+          containers and volumes. The original project is untouched.
+        </p>
+        {err && <p className="text-xs text-red-400">{err}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="danger" disabled={busy} onClick={confirm}>
+            {busy ? "Discarding…" : "Discard ghost clone"}
           </Button>
         </div>
       </div>

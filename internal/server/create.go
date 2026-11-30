@@ -82,6 +82,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Name       string `json:"name"`
 		Directory  string `json:"directory"`
 		Repository string `json:"repository"`
+		StartAfter bool   `json:"start_after"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -122,6 +123,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		defer s.invalidateScan()
 		fmt.Fprintf(job, "[SLD] Creating %s project %s in %s\n", req.Type, req.Name, base)
 		if err := s.scaffold(ctx, job, req.Type, base, req.Name, req.Repository); err != nil {
+			s.cleanupIncompleteScaffold(job, base, req.Name, target)
 			return err
 		}
 		if err := s.ensureDetectedConfig(ctx, job, target); err != nil {
@@ -129,6 +131,13 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.ensureListed(target); err != nil {
 			fmt.Fprintf(job, "[SLD] ⚠️  could not link %s into Projects: %v\n", req.Name, err)
+		}
+		if req.StartAfter {
+			fmt.Fprintf(job, "\n[SLD] Starting %s…\n", req.Name)
+			if err := s.newRunner(job).Start(ctx, target); err != nil {
+				return fmt.Errorf("project was created at %s, but starting it failed: %w", target, err)
+			}
+			return nil
 		}
 		fmt.Fprintf(job, "[SLD] ✅ Created %s. It is ready on the Projects page — click Start to run it.\n", target)
 		return nil
@@ -189,6 +198,22 @@ func (s *Server) ensureListed(target string) error {
 		return nil
 	}
 	return s.park(target)
+}
+
+// cleanupIncompleteScaffold removes a partially created folder if scaffolding
+// fails midway so retrying with the same project name never hits "already exists".
+func (s *Server) cleanupIncompleteScaffold(out io.Writer, base, name, target string) {
+	if _, err := os.Stat(target); err != nil {
+		return
+	}
+	if err := os.RemoveAll(target); err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			_ = s.runScaffold(context.Background(), io.Discard, base, orchestrate.ComposeImage, []string{"rm", "-rf", "--", name})
+		}
+	}
+	if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(out, "[SLD] Cleaned up incomplete folder %s so you can retry.\n", target)
+	}
 }
 
 // ensureDetectedConfig writes .sld/config.yaml for a newly created project

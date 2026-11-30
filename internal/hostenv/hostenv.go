@@ -272,6 +272,72 @@ func (e *Env) RestoreRouterPorts(data []byte, existed bool) error {
 	return os.WriteFile(e.routerPortsFile(), data, 0o644)
 }
 
+// TLDConfig stores an explicit TLD chosen from the dashboard in <data>/tld.json.
+type TLDConfig struct {
+	TLD      string `json:"tld"`
+	Override bool   `json:"override,omitempty"`
+}
+
+var validTLDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])$`)
+
+func (e *Env) tldFile() string { return filepath.Join(e.dataDir, "tld.json") }
+
+// SavedTLD returns the dashboard-configured TLD override, if one was saved.
+func (e *Env) SavedTLD() (string, bool) {
+	var c TLDConfig
+	if data, err := os.ReadFile(e.tldFile()); err == nil && json.Unmarshal(data, &c) == nil && c.Override && validTLDPattern.MatchString(c.TLD) {
+		return c.TLD, true
+	}
+	return "", false
+}
+
+// SetTLD persists an explicit TLD chosen from the dashboard (e.g. "test" or "localhost").
+func (e *Env) SetTLD(tld string) (string, error) {
+	tld = strings.Trim(strings.ToLower(strings.TrimSpace(tld)), ".")
+	if !validTLDPattern.MatchString(tld) {
+		return "", fmt.Errorf("TLD must be 2–24 lowercase letters, digits or hyphens (got %q)", tld)
+	}
+	data, err := json.Marshal(TLDConfig{TLD: tld, Override: true})
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(e.dataDir, 0o755); err != nil {
+		return "", err
+	}
+	tmp := e.tldFile() + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, e.tldFile()); err != nil {
+		return "", err
+	}
+	return tld, nil
+}
+
+// SnapshotTLD returns the raw tld.json content so a failed TLD switch can roll back.
+func (e *Env) SnapshotTLD() ([]byte, bool) {
+	data, err := os.ReadFile(e.tldFile())
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// RestoreTLD reverts tld.json to a snapshot taken by SnapshotTLD.
+func (e *Env) RestoreTLD(data []byte, existed bool) error {
+	if !existed {
+		err := os.Remove(e.tldFile())
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if err := os.MkdirAll(e.dataDir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(e.tldFile(), data, 0o644)
+}
+
 // SiteURL builds the browser URL for a domain, adding the router port when it
 // is not the scheme's default.
 func (e *Env) SiteURL(domain string, https bool) string {
