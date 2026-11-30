@@ -8,6 +8,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,6 +28,7 @@ import (
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
+	v2 "github.com/supreme-majesty/supreme-local-dev/internal/v2"
 	"github.com/supreme-majesty/supreme-local-dev/pkg/daemon"
 	"github.com/supreme-majesty/supreme-local-dev/pkg/services"
 )
@@ -120,7 +124,13 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		if err := s.scaffold(ctx, job, req.Type, base, req.Name, req.Repository); err != nil {
 			return err
 		}
-		fmt.Fprintf(job, "[SLD] Created %s. It is listed on the Projects page; set it up and start it there.\n", target)
+		if err := s.ensureDetectedConfig(ctx, job, target); err != nil {
+			fmt.Fprintf(job, "[SLD] ⚠️  could not write .sld/config.yaml: %v\n", err)
+		}
+		if err := s.ensureListed(target); err != nil {
+			fmt.Fprintf(job, "[SLD] ⚠️  could not link %s into Projects: %v\n", req.Name, err)
+		}
+		fmt.Fprintf(job, "[SLD] ✅ Created %s. It is ready on the Projects page — click Start to run it.\n", target)
 		return nil
 	})
 	if err != nil {
@@ -133,12 +143,11 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 // scaffold creates base/name from a template.
 func (s *Server) scaffold(ctx context.Context, out io.Writer, kind, base, name, repo string) error {
-	target := filepath.Join(base, name)
 	switch kind {
 	case "static":
-		return writeFiles(target, map[string]string{"index.html": staticIndex(name)})
+		return s.writeScaffoldFiles(ctx, out, base, name, map[string]string{"index.html": staticIndex(name)})
 	case "nodejs":
-		return writeFiles(target, map[string]string{
+		return s.writeScaffoldFiles(ctx, out, base, name, map[string]string{
 			"package.json": fmt.Sprintf(`{
   "name": %q,
   "version": "1.0.0",
@@ -155,7 +164,7 @@ http
 		})
 	case "wordpress":
 		fmt.Fprintln(out, "[SLD] Downloading WordPress")
-		return downloadWordPress(ctx, target)
+		return s.downloadWordPress(ctx, out, base, name)
 	case "laravel":
 		return s.runScaffold(ctx, out, base, composerImage,
 			[]string{"composer", "create-project", "laravel/laravel", name, "--prefer-dist", "--no-interaction"})
@@ -170,6 +179,83 @@ http
 		return s.runScaffold(ctx, out, base, composerImage, []string{"git", "clone", "--", repo, name})
 	}
 	return fmt.Errorf("unsupported project type: %s", kind)
+}
+
+// ensureListed makes sure a newly created or ghost-cloned folder appears on the
+// Projects and Sites pages (SLD's scan only lists dockerized or parked/linked
+// folders).
+func (s *Server) ensureListed(target string) error {
+	if v2.HasDockerFiles(target) || parkedIn(s.settings.Get().Parked, target) != "" {
+		return nil
+	}
+	return s.park(target)
+}
+
+// ensureDetectedConfig writes .sld/config.yaml for a newly created project
+// when one is not already present (e.g. a cloned repo that already ships one).
+func (s *Server) ensureDetectedConfig(ctx context.Context, out io.Writer, root string) error {
+	cfgPath := filepath.Join(root, ".sld", "config.yaml")
+	if _, err := os.Stat(cfgPath); err == nil {
+		return nil
+	}
+	detected, err := detect.Project(root, detect.Options{})
+	if err != nil {
+		return err
+	}
+	data, err := config.Marshal(detected.Config)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil && !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	if err := s.writeProjectFile(ctx, root, cfgPath, data); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "[SLD] Configured %s (%s)\n", detected.Config.Domain.Name, detected.Config.Describe())
+	return nil
+}
+
+// writeScaffoldFiles writes files into base/name directly, falling back to an
+// ephemeral helper container running as base's owner when SLD's container user
+// lacks write permission on the host mount (common on Linux).
+func (s *Server) writeScaffoldFiles(ctx context.Context, out io.Writer, base, name string, files map[string]string) error {
+	target := filepath.Join(base, name)
+	err := writeFiles(target, files)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	names := make([]string, 0, len(files))
+	for k := range files {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var script strings.Builder
+	script.WriteString("set -e\nmkdir -p \"$1\"\n")
+	args := []string{"sh", "-c", "", "sh", name}
+	for i, rel := range names {
+		idx := i + 2
+		b64 := base64.StdEncoding.EncodeToString([]byte(files[rel]))
+		fmt.Fprintf(&script, "mkdir -p \"$1/$(dirname %q)\" && printf '%%s' \"$%d\" | base64 -d > \"$1/%s\"\n", rel, idx, rel)
+		args = append(args, b64)
+	}
+	args[2] = script.String()
+	return s.runScaffold(ctx, out, base, orchestrate.ComposeImage, args)
+}
+
+func (s *Server) downloadWordPress(ctx context.Context, out io.Writer, base, name string) error {
+	target := filepath.Join(base, name)
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		if !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		// Fallback on Linux hosts where /workspace is owned by uid 1000 (0755):
+		// download & extract in a helper container running as base's owner.
+		return s.runScaffold(ctx, out, base, composerImage, []string{
+			"sh", "-c", `set -e; mkdir -p "$1"; curl -fsSL https://wordpress.org/latest.tar.gz | tar -xz --strip-components=1 -C "$1"`, "sh", name,
+		})
+	}
+	return downloadWordPress(ctx, target)
 }
 
 // runScaffold runs cmd in image with base mounted as the working directory,
@@ -351,19 +437,23 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 		// Point the copy at its own domain and give it its own SLD config.
 		oldName := filepath.Base(source)
 		rewriteEnv(target, func(content string) string {
-			for _, tld := range []string{".test", "." + config.DefaultTLD()} {
+			for _, tld := range []string{".localhost", ".test", "." + config.DefaultTLD()} {
 				content = strings.ReplaceAll(content, oldName+tld, req.TargetName+tld)
 			}
 			return content
 		})
-		if err := writeDetectedConfig(target); err != nil {
+		if err := s.ensureDetectedConfig(ctx, job, target); err != nil {
 			fmt.Fprintf(job, "[SLD] ⚠️  could not detect the clone's stack: %v\n", err)
 		}
-		if err := os.MkdirAll(filepath.Join(target, ".sld"), 0o755); err != nil {
+		ghostPath := filepath.Join(target, ghostMarker)
+		if err := os.MkdirAll(filepath.Dir(ghostPath), 0o755); err != nil && !errors.Is(err, fs.ErrPermission) {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(target, ghostMarker), []byte(source+"\n"), 0o644); err != nil {
+		if err := s.writeProjectFile(ctx, target, ghostPath, []byte(source+"\n")); err != nil {
 			return err
+		}
+		if err := s.ensureListed(target); err != nil {
+			fmt.Fprintf(job, "[SLD] ⚠️  could not link clone into Projects: %v\n", err)
 		}
 		fmt.Fprintf(job, "[SLD] Clone ready: %s (Projects page)\n", req.TargetName)
 		return nil
@@ -436,23 +526,6 @@ func rewriteEnv(dir string, fn func(string) string) {
 	}
 }
 
-// writeDetectedConfig gives a copied project its own .sld/config.yaml (named
-// after its folder), which also makes it show up as a project.
-func writeDetectedConfig(root string) error {
-	detected, err := detect.Project(root, detect.Options{})
-	if err != nil {
-		return err
-	}
-	data, err := config.Marshal(detected.Config)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Join(root, ".sld"), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(root, ".sld", "config.yaml"), data, 0o644)
-}
-
 // cloneGhostDatabase copies the database named in the clone's .env.
 func cloneGhostDatabase(out io.Writer, target, name string) {
 	data, err := os.ReadFile(filepath.Join(target, ".env"))
@@ -519,6 +592,10 @@ func (s *Server) handleGhostDiscard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Remove an explicit link for this discarded ghost folder (never unpark a parent folder).
+	_, _ = s.settings.Update(func(st *Settings) {
+		st.Parked = slices.DeleteFunc(st.Parked, func(p string) bool { return p == path })
+	})
 	s.invalidateScan()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Ghost project discarded"})
 }

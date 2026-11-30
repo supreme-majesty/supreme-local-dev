@@ -21,6 +21,7 @@ export interface ActionResponse {
   success: boolean;
   message?: string;
   error?: string;
+  job_id?: string;
 }
 
 export interface ServiceStatus {

@@ -312,17 +312,21 @@ export function useCreateProjectMutation() {
 
   return useMutation({
     mutationFn: (options: ProjectOptions) => api.createProject(options),
-    onSuccess: (_data, variables) => {
+    onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: queryKeys.sites });
+      queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
 
-      const toastId = addToast({
-        type: "info",
-        title: "Project Creation Started",
-        description: `Creating ${variables.name}... This may take a few minutes.`,
-        duration: 0, // Persistent until removed
-      });
-
-      addPendingProject(variables.name, variables.type, toastId);
+      // When the server returns a job_id, the caller streams progress in JobConsole
+      // (showing live output and real errors instead of a stuck spinner).
+      if (!data?.job_id) {
+        const toastId = addToast({
+          type: "info",
+          title: "Project Creation Started",
+          description: `Creating ${variables.name}... This may take a few minutes.`,
+          duration: 0,
+        });
+        addPendingProject(variables.name, variables.type, toastId);
+      }
     },
     onError: (err: Error) => {
       addToast({

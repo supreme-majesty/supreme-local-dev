@@ -16,10 +16,34 @@ import {
   useTemplates,
 } from "@/hooks/use-daemon";
 
+export interface CreatedProjectJob {
+  jobId?: string;
+  name: string;
+  type: string;
+}
+
 interface CreateProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (created?: CreatedProjectJob) => void;
+}
+
+function normalizePath(p: string): string {
+  const clean = p.replace(/\/+$/, "");
+  return clean || "/";
+}
+
+function isWithinWorkspace(dir: string, workspaces: string[]): boolean {
+  const norm = normalizePath(dir);
+  return workspaces.some((ws) => {
+    const w = normalizePath(ws);
+    return norm === w || norm.startsWith(w + "/");
+  });
+}
+
+function isWorkspaceRoot(dir: string, workspaces: string[]): boolean {
+  const norm = normalizePath(dir);
+  return workspaces.some((ws) => normalizePath(ws) === norm);
 }
 
 export function CreateProjectModal({
@@ -41,58 +65,69 @@ export function CreateProjectModal({
   const [isBrowserOpen, setIsBrowserOpen] = useState(false);
 
   const { data: state } = useSldState();
-  const parkedPaths = state?.paths || [];
+  const workspaces = state?.paths || [];
+  const tld = state?.tld || "localhost";
 
   const createProjectMutation = useCreateProjectMutation();
   const error = createProjectMutation.error?.message;
   const isLoading = createProjectMutation.isPending;
 
-  // Initialize Default Location
+  // Initialize Default Location & clear stale error on open
   useEffect(() => {
     if (isOpen) {
-      if (parkedPaths.length > 0 && locationMode === "parked") {
-        // Only set if not already set to a valid parked path
-        if (!parkedPaths.includes(targetDir)) {
-          setTargetDir(parkedPaths[0]);
+      createProjectMutation.reset();
+      if (workspaces.length > 0 && locationMode === "parked") {
+        if (!workspaces.includes(targetDir)) {
+          setTargetDir(workspaces[0]);
         }
-      } else if (parkedPaths.length === 0 && locationMode === "parked") {
-        // No parked paths, switch to custom
+      } else if (workspaces.length === 0 && locationMode === "parked") {
         setLocationMode("custom");
       }
     }
-    // Only re-run when modal opens or parked paths change to initialize state
+    // Only re-run when modal opens or workspaces change to initialize state
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, parkedPaths]);
+  }, [isOpen, workspaces]);
 
-  // Directory navigation (custom mode)
-  // Fetch directories only if browser is open and in custom mode
+  const canBrowse =
+    locationMode === "custom" &&
+    isBrowserOpen &&
+    (workspaces.length === 0 || isWithinWorkspace(targetDir, workspaces));
+
   const { data: directories = [] } = useDirectories(
-    locationMode === "custom" && isBrowserOpen
-      ? targetDir || undefined
-      : undefined
+    canBrowse ? targetDir || undefined : undefined
   );
+
+  const canGoUp =
+    targetDir.length > 0 &&
+    !isWorkspaceRoot(targetDir, workspaces) &&
+    (workspaces.length === 0 || isWithinWorkspace(targetDir, workspaces));
+
+  const previewDomain = name
+    ? `${name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "")}.${tld}`
+    : "";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
 
     createProjectMutation.mutate(
       {
         type,
-        name,
-        directory: targetDir,
-        repository: type === "custom" ? repository : undefined,
+        name: trimmedName,
+        directory: targetDir.trim(),
+        repository: type === "custom" ? repository.trim() : undefined,
       },
       {
-        onSuccess: () => {
-          onCreated();
+        onSuccess: (res) => {
+          onCreated({ jobId: res?.job_id, name: trimmedName, type });
           onClose();
           setName("");
+          setRepository("");
           setType("laravel");
-          // Reset location to default
-          if (parkedPaths.length > 0) {
+          if (workspaces.length > 0) {
             setLocationMode("parked");
-            setTargetDir(parkedPaths[0]);
+            setTargetDir(workspaces[0]);
           } else {
             setTargetDir("");
           }
@@ -120,7 +155,10 @@ export function CreateProjectModal({
           <button
             onClick={handleSubmit}
             disabled={
-              isLoading || !name || (locationMode === "parked" && !targetDir)
+              isLoading ||
+              !name.trim() ||
+              (type === "custom" && !repository.trim()) ||
+              (locationMode === "parked" && !targetDir)
             }
             className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--primary)] hover:bg-[var(--primary)]/90 text-white text-sm font-medium transition-colors shadow-lg shadow-[var(--primary)]/20 disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -158,7 +196,16 @@ export function CreateProjectModal({
             autoFocus
           />
           <p className="text-xs text-[var(--muted-foreground)]">
-            This will be the folder name. Use hyphens instead of spaces.
+            Folder name inside your workspace.
+            {previewDomain && (
+              <>
+                {" "}
+                Domain:{" "}
+                <code className="px-1 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">
+                  {previewDomain}
+                </code>
+              </>
+            )}
           </p>
         </div>
 
@@ -176,7 +223,7 @@ export function CreateProjectModal({
               type="button"
               onClick={() => {
                 setLocationMode("parked");
-                if (parkedPaths.length > 0) setTargetDir(parkedPaths[0]);
+                if (workspaces.length > 0) setTargetDir(workspaces[0]);
                 setIsBrowserOpen(false);
               }}
               className={`flex-1 sm:flex-none px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-2 ${
@@ -184,29 +231,34 @@ export function CreateProjectModal({
                   ? "bg-[var(--background)] shadow-sm text-[var(--foreground)] ring-1 ring-black/5 dark:ring-white/10"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
-              disabled={parkedPaths.length === 0}
+              disabled={workspaces.length === 0}
               title={
-                parkedPaths.length === 0
-                  ? "No parked folders found"
-                  : "Install in a parked folder"
+                workspaces.length === 0
+                  ? "No workspace folders found"
+                  : "Install directly in a workspace folder"
               }
             >
-              <LayoutGrid size={14} /> Parked Folder
+              <LayoutGrid size={14} /> Workspace
             </button>
             <button
               type="button"
-              onClick={() => setLocationMode("custom")}
+              onClick={() => {
+                setLocationMode("custom");
+                if (workspaces.length > 0 && !isWithinWorkspace(targetDir, workspaces)) {
+                  setTargetDir(workspaces[0]);
+                }
+              }}
               className={`flex-1 sm:flex-none px-3 py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-2 ${
                 locationMode === "custom"
                   ? "bg-[var(--background)] shadow-sm text-[var(--foreground)] ring-1 ring-black/5 dark:ring-white/10"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              <HardDrive size={14} /> Custom Path
+              <HardDrive size={14} /> Subfolder
             </button>
           </div>
 
-          {/* Parked Mode UI */}
+          {/* Workspace Mode UI */}
           {locationMode === "parked" && (
             <div className="relative">
               <Folder className="absolute left-3 top-2.5 w-4 h-4 text-[var(--muted-foreground)]" />
@@ -215,7 +267,7 @@ export function CreateProjectModal({
                 onChange={(e) => setTargetDir(e.target.value)}
                 className="w-full pl-9 pr-8 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] text-sm appearance-none focus:outline-none focus:ring-2 focus:ring-[var(--primary)] text-[var(--foreground)]"
               >
-                {parkedPaths.map((p) => (
+                {workspaces.map((p) => (
                   <option key={p} value={p}>
                     {p}
                   </option>
@@ -239,7 +291,7 @@ export function CreateProjectModal({
             </div>
           )}
 
-          {/* Custom Mode UI */}
+          {/* Subfolder Mode UI */}
           {locationMode === "custom" && (
             <div className="space-y-2 animate-in fade-in zoom-in-95 duration-200">
               <div className="flex gap-2">
@@ -247,12 +299,17 @@ export function CreateProjectModal({
                   type="text"
                   value={targetDir}
                   onChange={(e) => setTargetDir(e.target.value)}
-                  placeholder="/path/to/project"
+                  placeholder={workspaces[0] || "/workspace"}
                   className="flex-1 px-3 py-2 rounded-lg bg-[var(--background)] border border-[var(--border)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)] text-sm font-mono"
                 />
                 <button
                   type="button"
-                  onClick={() => setIsBrowserOpen(!isBrowserOpen)}
+                  onClick={() => {
+                    if (!isBrowserOpen && workspaces.length > 0 && !isWithinWorkspace(targetDir, workspaces)) {
+                      setTargetDir(workspaces[0]);
+                    }
+                    setIsBrowserOpen(!isBrowserOpen);
+                  }}
                   className={`px-3 py-2 rounded-lg border flex items-center gap-2 text-sm font-medium transition-colors ${
                     isBrowserOpen
                       ? "bg-[var(--muted)] border-[var(--border)]"
@@ -264,20 +321,21 @@ export function CreateProjectModal({
                 </button>
               </div>
 
-              {/* Directory Browser - Conditional */}
+              {/* Directory Browser (clamped to mounted workspaces) */}
               {isBrowserOpen && (
                 <div className="p-3 rounded-lg border border-[var(--border)] bg-[var(--muted)]/20 animate-in slide-in-from-top-2 duration-200">
                   <div className="flex flex-wrap gap-2">
-                    {(targetDir || "").length > 0 && (
+                    {canGoUp && (
                       <button
                         type="button"
                         onClick={() => {
-                          if (!targetDir) return;
                           const isAbsolute = targetDir.startsWith("/");
                           const parts = targetDir.split("/").filter(Boolean);
                           parts.pop();
-                          const newPath = parts.join("/");
-                          setTargetDir(isAbsolute ? "/" + newPath : newPath);
+                          const next = isAbsolute ? "/" + parts.join("/") : parts.join("/");
+                          if (workspaces.length === 0 || isWithinWorkspace(next, workspaces)) {
+                            setTargetDir(next);
+                          }
                         }}
                         className="flex items-center gap-1 text-xs px-2 py-1 bg-[var(--background)] hover:bg-[var(--background)]/80 rounded border border-[var(--border)] font-mono shadow-sm"
                         title="Go to parent directory"
@@ -286,14 +344,17 @@ export function CreateProjectModal({
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() => setTargetDir("/")}
-                      className="flex items-center gap-1 text-xs px-2 py-1 bg-[var(--background)] hover:bg-[var(--background)]/80 rounded border border-[var(--border)] font-mono shadow-sm opacity-70 hover:opacity-100"
-                      title="Go to System Root"
-                    >
-                      /
-                    </button>
+                    {workspaces.map((ws) => (
+                      <button
+                        key={ws}
+                        type="button"
+                        onClick={() => setTargetDir(ws)}
+                        className="flex items-center gap-1 text-xs px-2 py-1 bg-[var(--background)] hover:bg-[var(--background)]/80 rounded border border-[var(--border)] font-mono shadow-sm opacity-80 hover:opacity-100"
+                        title={`Go to workspace ${ws}`}
+                      >
+                        {ws}
+                      </button>
+                    ))}
 
                     {directories.map((dir: string) => (
                       <button

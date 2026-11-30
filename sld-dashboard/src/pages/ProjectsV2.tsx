@@ -8,6 +8,7 @@ import {
   Folder,
   Link2,
   Play,
+  Plus,
   Power,
   RefreshCw,
   RotateCw,
@@ -30,6 +31,7 @@ import {
 } from "@/api/v2";
 import { UsageText } from "@/components/projects/UsageText";
 import { Button } from "@/components/ui/Button";
+import { CreateProjectModal } from "@/components/CreateProjectModal";
 import { JobConsole } from "@/components/projects/JobConsole";
 import { LogViewer } from "@/components/projects/LogViewer";
 import { useToast } from "@/hooks/useToast";
@@ -64,6 +66,7 @@ export default function ProjectsV2() {
   const [logsFor, setLogsFor] = useState<ProjectView | null>(null);
   const [confirmDestroy, setConfirmDestroy] = useState<ProjectView | null>(null);
   const [dockerizeOpen, setDockerizeOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
 
   const candidates = useQuery({ queryKey: ["v2", "candidates"], queryFn: () => v2.candidates() });
   const candidateCount = (candidates.data ?? []).filter((c) => c.detected).length;
@@ -125,6 +128,7 @@ export default function ProjectsV2() {
   const onJobFinished = (done: JobView) => {
     queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
     queryClient.invalidateQueries({ queryKey: ["v2", "candidates"] });
+    queryClient.invalidateQueries({ queryKey: ["sites"] });
     if (done.status === "succeeded") success("Done", job?.title);
     else toastError("Operation failed", done.error);
   };
@@ -139,11 +143,14 @@ export default function ProjectsV2() {
             the folders you parked or linked. Start and stop them from here.
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button onClick={() => setDockerizeOpen(true)}>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => setCreateOpen(true)}>
+            <Plus size={16} /> New project
+          </Button>
+          <Button variant="secondary" onClick={() => setDockerizeOpen(true)}>
             <Container size={16} /> Dockerize projects
             {candidateCount > 0 && (
-              <span className="ml-1 rounded-full bg-white/20 px-1.5 text-[11px] leading-5">{candidateCount}</span>
+              <span className="ml-1 rounded-full bg-[var(--foreground)]/15 px-1.5 text-[11px] leading-5">{candidateCount}</span>
             )}
           </Button>
           <Button variant="secondary" onClick={() => setLinkOpen(true)}>
@@ -154,6 +161,19 @@ export default function ProjectsV2() {
           </Button>
         </div>
       </div>
+
+      <CreateProjectModal
+        isOpen={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreated={(created) => {
+          if (created?.jobId) {
+            setLogsFor(null);
+            setJob({ id: created.jobId, title: `Creating ${created.name}` });
+          } else {
+            v2.projects(true).then(() => refetch());
+          }
+        }}
+      />
 
       {dockerizeOpen && (
         <DockerizeDialog

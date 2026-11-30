@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Search,
   FolderGit2,
@@ -26,13 +27,17 @@ import {
 } from "@/hooks/use-daemon";
 import { Modal } from "@/components/ui/Modal";
 import { CreateProjectModal } from "@/components/CreateProjectModal";
+import { JobConsole } from "@/components/projects/JobConsole";
 import { EnvEditor } from "@/components/dashboard/EnvEditor";
 import { ConsoleDrawer } from "@/components/dashboard/ConsoleDrawer";
 import { ProjectTaggingUI } from "@/components/projects/ProjectTaggingUI";
 import { FileManager } from "@/components/project/FileManager";
+import { useToast } from "@/hooks/useToast";
 import { Code, Settings2, Terminal, FileCode } from "lucide-react";
 
 export default function Projects() {
+  const queryClient = useQueryClient();
+  const { success, error: toastError } = useToast();
   const { data: rawProjects, isLoading } = useSites();
   const { data: rawEditors = [] } = useEditors();
   const ignoreMutation = useIgnoreMutation();
@@ -50,6 +55,7 @@ export default function Projects() {
   const [filter, setFilter] = useState<"all" | "parked" | "linked" | "docker">("all");
   const [projectToRemove, setProjectToRemove] = useState<Project | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [createJob, setCreateJob] = useState<{ id: string; title: string } | null>(null);
   const [isEditorModalOpen, setIsEditorModalOpen] = useState(false);
   const [isEnvEditorOpen, setIsEnvEditorOpen] = useState(false);
   const [isConsoleOpen, setIsConsoleOpen] = useState(false);
@@ -490,10 +496,26 @@ export default function Projects() {
       <CreateProjectModal
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
-        onCreated={() => {
-          // useSites hooks automatically invalidates, so list should refresh
+        onCreated={(created) => {
+          if (created?.jobId) {
+            setCreateJob({ id: created.jobId, title: `Creating ${created.name}` });
+          }
         }}
       />
+
+      {createJob && (
+        <JobConsole
+          jobId={createJob.id}
+          title={createJob.title}
+          onClose={() => setCreateJob(null)}
+          onFinished={(done) => {
+            queryClient.invalidateQueries({ queryKey: ["sites"] });
+            queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+            if (done.status === "succeeded") success("Project Ready", createJob.title);
+            else toastError("Project creation failed", done.error);
+          }}
+        />
+      )}
 
       {/* Env Editor Modal */}
       {selectedProjectPath && (
