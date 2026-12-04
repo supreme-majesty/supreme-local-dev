@@ -50,6 +50,20 @@ type Auth struct {
 	// tokenCommand is how to get a new token in this setup, e.g.
 	// "docker exec sld-app-1 sld token"; the sign-in page shows it.
 	tokenCommand string
+
+	// wakeSecret and wakeHandler handle Traefik fallback auto-wake requests
+	// exclusively (never reaching dashboard or API endpoints).
+	wakeSecret  string
+	wakeHandler http.Handler
+}
+
+// SetWakeHandler registers the handler for Traefik auto-wake fallback requests
+// carrying X-SLD-AutoWake matching secret.
+func (a *Auth) SetWakeHandler(secret string, h http.Handler) {
+	a.mu.Lock()
+	a.wakeSecret = secret
+	a.wakeHandler = h
+	a.mu.Unlock()
 }
 
 // SetContainerName sets the SLD container's name, so the sign-in page shows
@@ -273,6 +287,15 @@ func publicPath(path string) bool {
 // Middleware enforces Host checks, authentication and CSRF protection.
 func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		wakeSecret, wakeHandler := a.wakeSecret, a.wakeHandler
+		a.mu.Unlock()
+		if wakeHandler != nil && wakeSecret != "" {
+			if hdr := r.Header.Get(autoWakeHeader); hdr != "" && subtle.ConstantTimeCompare([]byte(hdr), []byte(wakeSecret)) == 1 {
+				wakeHandler.ServeHTTP(w, r)
+				return
+			}
+		}
 		if !a.hostAllowed(r.Host) {
 			http.Error(w, "host not allowed (set SLD_ALLOWED_HOSTS to add it)", http.StatusForbidden)
 			return

@@ -24,6 +24,7 @@ import {
   Database,
   Layers,
   Bug,
+  FlaskConical,
   Activity,
   Wrench,
   FileText,
@@ -189,6 +190,15 @@ export function CommandPalette() {
       category: "navigation",
       action: () => navigate("/xray?mode=dumps"),
       keywords: ["dumps", "ray", "debug", "dd", "var_dump"],
+    },
+    {
+      id: "nav-api-lab",
+      label: "Go to Webhook & API Lab",
+      description: "Saved requests & signed HMAC webhooks",
+      icon: FlaskConical,
+      category: "navigation",
+      action: () => navigate("/xray?mode=lab"),
+      keywords: ["webhook", "stripe", "paystack", "github", "shopify", "hmac", "postman", "api", "lab"],
     },
     {
       id: "nav-mail",

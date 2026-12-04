@@ -60,6 +60,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		RestoreRunning *bool   `json:"restore_running"`
 		AutostartAll   *bool   `json:"autostart_all"`
 		AutoSleep      *int    `json:"auto_sleep_minutes"`
+		AutoWake       *bool   `json:"auto_wake"`
 		DefaultEditor  *string `json:"default_editor"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
@@ -91,6 +92,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if req.AutoSleep != nil {
 			st.AutoSleepMinutes = *req.AutoSleep
 		}
+		if req.AutoWake != nil {
+			st.AutoWake = *req.AutoWake
+		}
 		if req.DefaultEditor != nil {
 			st.DefaultEditor = *req.DefaultEditor
 		}
@@ -101,6 +105,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.AutoSetup != nil && *req.AutoSetup {
 		s.invalidateScan() // set up newly found projects on the next listing
+	}
+	if req.AutoWake != nil {
+		if err := s.syncAutoWakeRoutes(r.Context()); err != nil {
+			fmt.Printf("[SLD] ⚠️  could not update auto-wake routes: %v\n", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, s.settingsView(updated))
 }
@@ -135,6 +144,7 @@ func publicSettings(st Settings) map[string]any {
 		"autostart_all":   st.AutostartAll,
 		// Auto-sleep needs X-Ray's view of router traffic; without it nothing sleeps.
 		"auto_sleep_minutes": st.AutoSleepMinutes,
+		"auto_wake":          st.AutoWake,
 		"default_editor":     st.DefaultEditor,
 	}
 }
@@ -169,6 +179,12 @@ func (s *Server) RunStartupTasks(ctx context.Context) {
 		if v.Configured && v.ID != "" && (v.Status == "running" || v.Status == "partial") {
 			s.recordRunning(v.ID, "start")
 		}
+	}
+
+	// Sync auto-wake fallback routes in Traefik now that the initial project
+	// scan is ready (removes stale routes if auto_wake is off).
+	if err := s.syncAutoWakeRoutes(ctx); err != nil {
+		fmt.Printf("[SLD] ⚠️  auto-wake route sync failed: %v\n", err)
 	}
 
 	targets := startupTargets(views, s.settings.Get())

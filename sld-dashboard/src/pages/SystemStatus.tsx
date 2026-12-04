@@ -7,6 +7,7 @@ import { Activity, Play, Square, RotateCw, Server, HardDrive, ShieldCheck, Trash
 import { api } from "@/api/daemon";
 import type { ServiceStatus, HealthCheck } from "@/api/daemon";
 import { v2, type DiskCategory } from "@/api/v2";
+import { TrendsCard } from "@/components/dashboard/TrendsCard";
 import { useToast } from "@/hooks/useToast";
 
 function formatBytes(bytes: number): string {
@@ -133,6 +134,9 @@ export default function SystemStatus() {
           Refresh
         </Button>
       </div>
+
+      {/* 30-Minute Resource & HTTP Latency Trends */}
+      <TrendsCard />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Core Services */}

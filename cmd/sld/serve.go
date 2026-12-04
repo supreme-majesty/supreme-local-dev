@@ -95,6 +95,12 @@ the SLD image, or the current folder on a host).`,
 		// Webhook capture: follow share proxies that have capture turned on.
 		go controlPlane.RunShareCaptures(rootCtx)
 
+		// Scheduled jobs & auto-maintenance (cron).
+		go controlPlane.RunSchedules(rootCtx)
+
+		// Live 30-minute resource & HTTP latency trends ring buffer.
+		go controlPlane.RunMetricsSampler(rootCtx)
+
 		listen := serveListen
 		if listen == "" {
 			listen = os.Getenv("SLD_LISTEN")

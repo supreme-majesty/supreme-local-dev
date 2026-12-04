@@ -29,6 +29,7 @@ func (s *Server) registerXRay(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v2/xray/replay", s.handleXRayReplay)
 	mux.HandleFunc("GET /api/v2/xray/captures", s.handleCaptures)
 	mux.HandleFunc("DELETE /api/v2/xray/captures", s.handleClearCaptures)
+	s.registerAPILab(mux)
 }
 
 // accessLogLine is the part of Traefik's JSON access log X-Ray shows.
@@ -136,6 +137,9 @@ func (s *Server) followAccessLog(ctx context.Context, bus *events.Bus, since tim
 	for sc.Scan() {
 		if entry, ok := parseAccessLog(sc.Bytes()); ok {
 			s.activity.touch(entry.Host, time.Now())
+			if entry.URI != "/_sld/wake/status" {
+				s.metrics.recordHTTP(parseLatencyMs(entry.Latency), entry.Status)
+			}
 			bus.Publish(events.Event{Type: events.XRayLog, Payload: entry})
 		}
 	}
@@ -203,14 +207,15 @@ func sanitizeHeaderValue(v string) string {
 
 func (s *Server) handleXRayReplay(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Host        string            `json:"host"`
-		Method      string            `json:"method"`
-		URI         string            `json:"uri"`
-		Scheme      string            `json:"scheme"`
-		PublicHost  string            `json:"public_host"`
-		ContentType string            `json:"content_type"`
-		Body        string            `json:"body"`
-		Headers     map[string]string `json:"headers"`
+		Host        string             `json:"host"`
+		Method      string             `json:"method"`
+		URI         string             `json:"uri"`
+		Scheme      string             `json:"scheme"`
+		PublicHost  string             `json:"public_host"`
+		ContentType string             `json:"content_type"`
+		Body        string             `json:"body"`
+		Headers     map[string]string  `json:"headers"`
+		Sign        *WebhookSignConfig `json:"sign,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -249,6 +254,16 @@ func (s *Server) handleXRayReplay(w http.ResponseWriter, r *http.Request) {
 	if scheme != "http" && scheme != "https" {
 		writeError(w, http.StatusBadRequest, "scheme must be http or https")
 		return
+	}
+
+	var signedHeader, signedValue string
+	if req.Sign != nil && strings.TrimSpace(req.Sign.Provider) != "" && strings.ToLower(strings.TrimSpace(req.Sign.Provider)) != "none" {
+		var err error
+		signedHeader, signedValue, err = computeWebhookSignature(*req.Sign, req.Body, time.Now())
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	client := &http.Client{
@@ -293,6 +308,9 @@ func (s *Server) handleXRayReplay(w http.ResponseWriter, r *http.Request) {
 			}
 			outReq.Header.Set(key, sanitizeHeaderValue(v))
 		}
+		if signedHeader != "" {
+			outReq.Header.Set(signedHeader, signedValue)
+		}
 
 		start = time.Now()
 		resp, lastErr = client.Do(outReq)
@@ -313,12 +331,17 @@ func (s *Server) handleXRayReplay(w http.ResponseWriter, r *http.Request) {
 		raw = raw[:maxPreview]
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	respBody := map[string]any{
 		"status":       resp.StatusCode,
 		"duration_ms":  time.Since(start).Milliseconds(),
 		"content_type": resp.Header.Get("Content-Type"),
 		"location":     resp.Header.Get("Location"),
 		"body_preview": string(raw),
 		"truncated":    truncated,
-	})
+	}
+	if signedHeader != "" {
+		respBody["signed_header"] = signedHeader
+		respBody["signed_value"] = signedValue
+	}
+	writeJSON(w, http.StatusOK, respBody)
 }

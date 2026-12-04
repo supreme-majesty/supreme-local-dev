@@ -24,6 +24,7 @@ import {
 import { v2 } from "@/api/v2";
 import { JobConsole } from "@/components/projects/JobConsole";
 import { AutomationSettings } from "@/components/projects/AutomationSettings";
+import { SchedulesCard } from "@/components/settings/SchedulesCard";
 import { cn } from "@/lib/utils";
 import { ThemeSwitcher } from "@/components/ui/ThemeSwitcher";
 import { useToast } from "@/hooks/useToast";
@@ -187,6 +188,9 @@ export default function Settings() {
 
       {/* Persisted Automation & Auto-Sleep */}
       <AutomationSettings />
+
+      {/* Scheduled Jobs & Auto-Maintenance */}
+      <SchedulesCard />
 
       {/* PHP Settings */}
       <SettingsSection

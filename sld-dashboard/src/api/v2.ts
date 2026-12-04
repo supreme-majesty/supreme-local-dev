@@ -77,6 +77,8 @@ export interface AutomationSettings {
   autostart_all: boolean;
   /** Stop projects after this many minutes without a request (0 = off). */
   auto_sleep_minutes?: number;
+  /** Wake stopped or auto-slept projects automatically when visited in the browser. */
+  auto_wake?: boolean;
   /** Read-only: SLD is following router traffic (auto-sleep needs it). */
   traffic_watch?: boolean;
   /** Preferred code editor ID (empty = ask every time). */
@@ -153,6 +155,72 @@ export interface RedisKeyDetail {
   ttl: number;
   value: unknown;
   length: number;
+}
+
+export interface MetricsSample {
+  time: string;
+  cpu_percent: number;
+  mem_bytes: number;
+  running_containers: number;
+  http_requests: number;
+  http_errors: number;
+  latency_p50_ms: number;
+  latency_p95_ms: number;
+}
+
+export interface MetricsHistoryResponse {
+  interval_seconds: number;
+  samples: MetricsSample[];
+  summary: {
+    avg_cpu_percent: number;
+    peak_cpu_percent: number;
+    peak_mem_bytes: number;
+    total_requests: number;
+    total_errors: number;
+    error_rate: number;
+    p95_ms: number;
+    latest_running: number;
+  };
+}
+
+export interface ScheduleItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  cron: string;
+  kind: "docker_prune" | "db_checkpoint" | "project_task";
+  project_id?: string;
+  app?: string;
+  command?: string;
+  label?: string;
+  prune_options?: DiskPruneOptions;
+  last_run_at?: string;
+  last_status?: "running" | "succeeded" | "failed";
+  last_error?: string;
+  last_summary?: string;
+  next_run_at?: string;
+  updated_at: string;
+}
+
+export interface WebhookSignConfig {
+  provider: "" | "none" | "paystack" | "stripe" | "github" | "shopify" | "custom";
+  header?: string;
+  secret?: string;
+}
+
+export interface SavedAPIRequest {
+  id: string;
+  name: string;
+  project?: string;
+  host: string;
+  scheme?: string;
+  method: string;
+  uri: string;
+  content_type?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  sign?: WebhookSignConfig;
+  updated_at: string;
 }
 
 export interface DumpEntry {
@@ -745,6 +813,7 @@ export const v2 = {
     content_type?: string;
     body?: string;
     headers?: Record<string, string>;
+    sign?: WebhookSignConfig;
   }) =>
     request<{
       status: number;
@@ -753,7 +822,39 @@ export const v2 = {
       location?: string;
       body_preview: string;
       truncated?: boolean;
+      signed_header?: string;
+      signed_value?: string;
     }>("/xray/replay", { method: "POST", body: JSON.stringify(req) }),
+
+  xrayRequests: (project?: string) =>
+    request<SavedAPIRequest[]>(`/xray/requests${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+  saveXRayRequest: (body: Omit<SavedAPIRequest, "id" | "updated_at"> & { id?: string }) =>
+    request<SavedAPIRequest>("/xray/requests", { method: "POST", body: JSON.stringify(body) }),
+  deleteXRayRequest: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/xray/requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  xraySign: (body: { provider: string; header?: string; secret: string; body: string }) =>
+    request<{ header: string; value: string }>("/xray/sign", { method: "POST", body: JSON.stringify(body) }),
+
+  schedules: () => request<ScheduleItem[]>("/schedules"),
+  createSchedule: (body: {
+    name: string;
+    enabled: boolean;
+    cron: string;
+    kind: ScheduleItem["kind"];
+    project_id?: string;
+    app?: string;
+    command?: string;
+    label?: string;
+    prune_options?: DiskPruneOptions;
+  }) => request<ScheduleItem>("/schedules", { method: "POST", body: JSON.stringify(body) }),
+  updateSchedule: (id: string, patch: Partial<ScheduleItem>) =>
+    request<ScheduleItem>(`/schedules/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(patch) }),
+  deleteSchedule: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/schedules/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  runScheduleNow: (id: string) =>
+    request<ScheduleItem>(`/schedules/${encodeURIComponent(id)}/run`, { method: "POST" }),
+
+  metricsHistory: () => request<MetricsHistoryResponse>("/metrics/history"),
 
   /** Requests captured on Share tunnels with capture on (newest first, memory only). */
   xrayCaptures: (site?: string) =>

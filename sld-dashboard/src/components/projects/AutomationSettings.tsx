@@ -3,7 +3,7 @@ import { Zap } from "lucide-react";
 import { v2, type AutomationSettings as Settings } from "@/api/v2";
 import { useToast } from "@/hooks/useToast";
 
-type ToggleKey = "auto_setup" | "restore_running" | "autostart_all";
+type ToggleKey = "auto_setup" | "restore_running" | "autostart_all" | "auto_wake";
 
 const sleepChoices = [
   { value: 0, label: "Off" },
@@ -30,6 +30,12 @@ const options: { key: ToggleKey; title: string; description: string; warn?: stri
     title: "Start every project with SLD",
     description: "All set-up projects start whenever SLD starts, one after another.",
     warn: "Running many stacks at once needs a lot of memory.",
+  },
+  {
+    key: "auto_wake",
+    title: "Auto-wake stopped projects on HTTP request",
+    description:
+      "Installs low-priority Traefik fallback routes so opening a stopped or auto-slept project's URL starts its containers automatically and reloads once ready.",
   },
 ];
 

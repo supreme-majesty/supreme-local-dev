@@ -50,6 +50,10 @@ type Server struct {
 	activity      *activityTracker // router traffic per host, for auto-sleep
 	captures      *captureStore    // requests captured on Share tunnels (memory only)
 	dumps         *dumpStore       // live debug dumps from local apps (memory only)
+	wake          *autoWakeState     // Traefik fallback auto-wake state
+	savedReqs     *savedRequestStore // saved API Lab / webhook requests
+	schedules     *scheduleStore     // scheduled maintenance & project tasks
+	metrics       *metricsHistory    // 30-min resource + HTTP latency ring buffer
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
@@ -68,10 +72,22 @@ func New(opts Options) *Server {
 		fmt.Printf("[SLD] ⚠️  %v — starting with empty share tunnel config\n", err)
 		shareTunnels = &shareTunnelStore{path: filepath.Join(opts.Env.DataDir(), "share-tunnels.json"), items: map[string]shareTunnelConfig{}}
 	}
+	savedReqs, err := loadSavedRequests(opts.Env.DataDir())
+	if err != nil {
+		fmt.Printf("[SLD] ⚠️  %v — starting with empty API Lab saved requests\n", err)
+		savedReqs = &savedRequestStore{path: filepath.Join(opts.Env.DataDir(), savedRequestsFileName), items: map[string]SavedRequest{}}
+	}
+	schedules, err := loadSchedules(opts.Env.DataDir())
+	if err != nil {
+		fmt.Printf("[SLD] ⚠️  %v — starting with empty schedules\n", err)
+		schedules = &scheduleStore{path: filepath.Join(opts.Env.DataDir(), schedulesFileName), items: map[string]Schedule{}, running: map[string]bool{}, lastTick: map[string]int64{}}
+	}
 	if tld, ok := opts.Env.SavedTLD(); ok {
 		config.SetActiveTLD(tld)
 	}
-	return &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, projects: map[string]v2.ScanResult{}}
+	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), savedReqs: savedReqs, schedules: schedules, metrics: newMetricsHistory(), projects: map[string]v2.ScanResult{}}
+	srv.initAutoWake()
+	return srv
 }
 
 // Register adds the /api/v2 routes to mux.
@@ -132,6 +148,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerChecklist(mux)
 	s.registerDumps(mux)
 	s.registerRedisBrowser(mux)
+	s.registerSchedules(mux)
+	s.registerMetricsHistory(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own
@@ -216,6 +234,12 @@ func (s *Server) scan(force bool) ([]v2.ScanResult, error) {
 		}
 	}
 	s.scannedAt = time.Now()
+	if s.settings.Get().AutoWake {
+		snapshot := append([]v2.ScanResult(nil), all...)
+		go func() {
+			_ = s.syncAutoWakeFromResults(context.Background(), snapshot)
+		}()
+	}
 	return all, nil
 }
 

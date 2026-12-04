@@ -36,6 +36,9 @@ type Settings struct {
 	// SleepExempt lists projects (by id) auto-sleep never stops, e.g. ones
 	// that only run queue workers and get no HTTP traffic.
 	SleepExempt map[string]bool `json:"sleep_exempt,omitempty"`
+	// AutoWake installs low-priority fallback routes in Traefik so hitting a
+	// stopped or auto-slept project's domain automatically wakes it up.
+	AutoWake bool `json:"auto_wake,omitempty"`
 	// DefaultEditor is the preferred editor ID (e.g. "vscode", "cursor") for
 	// one-click "Open in editor" on the Projects page ("" = ask every time).
 	DefaultEditor string `json:"default_editor,omitempty"`

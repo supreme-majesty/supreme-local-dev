@@ -18,11 +18,13 @@ import {
   ChevronDown,
   Radar,
   Bug,
+  FlaskConical,
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { v2 } from "@/api/v2";
 import { CaptureInspector } from "@/components/xray/CaptureInspector";
 import { DumpsInspector } from "@/components/xray/DumpsInspector";
+import { WebhookLab } from "@/components/xray/WebhookLab";
 import { cn } from "@/lib/utils";
 
 interface XRayLog {
@@ -75,12 +77,14 @@ export default function XRay() {
   const [searchParams, setSearchParams] = useSearchParams();
   const captureSite = searchParams.get("site") || undefined;
   const modeParam = searchParams.get("mode");
-  const mode: "http" | "database" | "captures" | "dumps" =
-    modeParam === "captures" || modeParam === "database" || modeParam === "dumps" ? modeParam : "http";
-  const setMode = (next: "http" | "database" | "captures" | "dumps") => {
+  const mode: "http" | "database" | "captures" | "dumps" | "lab" =
+    modeParam === "captures" || modeParam === "database" || modeParam === "dumps" || modeParam === "lab"
+      ? modeParam
+      : "http";
+  const setMode = (next: "http" | "database" | "captures" | "dumps" | "lab") => {
     if (next === "http") {
       setSearchParams({});
-    } else if (next === "database" || next === "dumps") {
+    } else if (next === "database" || next === "dumps" || next === "lab") {
       setSearchParams({ mode: next });
     } else {
       const nextParams: Record<string, string> = { mode: "captures" };
@@ -238,7 +242,9 @@ export default function XRay() {
                   ? "Webhook payloads captured on Share tunnels"
                   : mode === "dumps"
                     ? "Live debug dumps streamed from local apps"
-                    : "Real-time Database Query Watcher"}
+                    : mode === "lab"
+                      ? "Saved local API requests & signed HMAC webhook tester"
+                      : "Real-time Database Query Watcher"}
             </p>
           </div>
         </div>
@@ -284,6 +290,16 @@ export default function XRay() {
             >
               <Bug size={14} /> Dumps
             </button>
+            <button
+              onClick={() => setMode("lab")}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
+                mode === "lab" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
+              )}
+              title="Send signed HMAC webhooks and manage saved local API requests"
+            >
+              <FlaskConical size={14} /> API Lab
+            </button>
           </div>
 
           {/* Search */}
@@ -301,7 +317,7 @@ export default function XRay() {
             />
           </div>
 
-          {mode !== "captures" && mode !== "dumps" && (
+          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && (
           <>
           <div className="h-6 w-px bg-[var(--border)] mx-1" />
 
@@ -395,6 +411,8 @@ export default function XRay() {
           <CaptureInspector site={captureSite} search={search} />
         ) : mode === "dumps" ? (
           <DumpsInspector search={search} />
+        ) : mode === "lab" ? (
+          <WebhookLab search={search} />
         ) : mode === "http" ? (
           <>
             {/* Main Log List */}
