@@ -101,6 +101,9 @@ the SLD image, or the current folder on a host).`,
 		// Live 30-minute resource & HTTP latency trends ring buffer.
 		go controlPlane.RunMetricsSampler(rootCtx)
 
+		// Proactive health & port-conflict alert watcher.
+		go controlPlane.RunAlertWatcher(rootCtx)
+
 		listen := serveListen
 		if listen == "" {
 			listen = os.Getenv("SLD_LISTEN")

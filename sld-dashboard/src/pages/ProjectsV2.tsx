@@ -42,6 +42,7 @@ import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { CreateProjectModal } from "@/components/CreateProjectModal";
 import { JobConsole } from "@/components/projects/JobConsole";
+import { ProfilesBar } from "@/components/projects/ProfilesBar";
 import { LogViewer } from "@/components/projects/LogViewer";
 import { ProjectTaggingUI } from "@/components/projects/ProjectTaggingUI";
 import { useToast } from "@/hooks/useToast";
@@ -330,6 +331,11 @@ export default function ProjectsV2() {
           ))}
         </div>
       )}
+
+      <ProfilesBar
+        projects={projects ?? []}
+        onJobStarted={(id, title) => setJob({ id, title })}
+      />
 
       {(bulkStart.length > 0 || bulkStop.length > 0 || allRunning.length > 0) && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2">

@@ -157,6 +157,62 @@ export interface RedisKeyDetail {
   length: number;
 }
 
+export interface AlertItem {
+  id: string;
+  time: string;
+  severity: "info" | "warning" | "error";
+  category: string;
+  title: string;
+  message?: string;
+  link?: string;
+  read: boolean;
+}
+
+export interface WorkspaceProfile {
+  id: string;
+  name: string;
+  description?: string;
+  projects: string[];
+  plugins?: string[];
+  stop_others: boolean;
+  last_used_at?: string;
+  updated_at: string;
+}
+
+export interface S3Instance {
+  id: string;
+  label: string;
+  project?: string;
+  state: string;
+  shared?: boolean;
+  endpoint: string;
+  access_key: string;
+}
+
+export interface S3Bucket {
+  name: string;
+  creation_date?: string;
+}
+
+export interface S3Object {
+  key: string;
+  size: number;
+  last_modified?: string;
+  etag?: string;
+}
+
+export interface S3ObjectPreview {
+  bucket: string;
+  key: string;
+  content_type: string;
+  size: number;
+  etag?: string;
+  last_modified?: string;
+  preview_kind: "text" | "image" | "binary";
+  text?: string;
+  truncated?: boolean;
+}
+
 export interface MetricsSample {
   time: string;
   cpu_percent: number;
@@ -855,6 +911,99 @@ export const v2 = {
     request<ScheduleItem>(`/schedules/${encodeURIComponent(id)}/run`, { method: "POST" }),
 
   metricsHistory: () => request<MetricsHistoryResponse>("/metrics/history"),
+
+  storageInstances: () => request<{ instances: S3Instance[] }>("/storage/instances"),
+  storageBuckets: (instance?: string) =>
+    request<{ instance: string; endpoint: string; buckets: S3Bucket[] }>(
+      `/storage/buckets${instance ? `?instance=${encodeURIComponent(instance)}` : ""}`,
+    ),
+  storageCreateBucket: (body: { instance?: string; name: string }) =>
+    request<{ created: boolean; name: string }>("/storage/buckets", { method: "POST", body: JSON.stringify(body) }),
+  storageDeleteBucket: (bucket: string, instance?: string) =>
+    request<{ deleted: boolean; name: string }>(
+      `/storage/buckets/${encodeURIComponent(bucket)}${instance ? `?instance=${encodeURIComponent(instance)}` : ""}`,
+      { method: "DELETE" },
+    ),
+  storageObjects: (bucket: string, prefix = "", instance?: string) => {
+    const p = new URLSearchParams({ bucket });
+    if (prefix) p.set("prefix", prefix);
+    if (instance) p.set("instance", instance);
+    return request<{
+      instance: string;
+      bucket: string;
+      prefix: string;
+      folders: string[];
+      objects: S3Object[];
+      truncated: boolean;
+    }>(`/storage/objects?${p}`);
+  },
+  storageObjectPreview: (bucket: string, key: string, instance?: string) => {
+    const p = new URLSearchParams({ bucket, key });
+    if (instance) p.set("instance", instance);
+    return request<S3ObjectPreview>(`/storage/object?${p}`);
+  },
+  storageObjectUrl: (bucket: string, key: string, opts?: { instance?: string; download?: boolean; raw?: boolean }) => {
+    const p = new URLSearchParams({ bucket, key });
+    if (opts?.instance) p.set("instance", opts.instance);
+    if (opts?.download) p.set("download", "1");
+    if (opts?.raw) p.set("raw", "1");
+    return `/api/v2/storage/object?${p}`;
+  },
+  storageUploadObject: async (bucket: string, file: File, opts?: { instance?: string; prefix?: string }) => {
+    const p = new URLSearchParams({ bucket });
+    if (opts?.instance) p.set("instance", opts.instance);
+    const fd = new FormData();
+    fd.append("file", file);
+    if (opts?.prefix) fd.append("prefix", opts.prefix);
+    const res = await fetch(`/api/v2/storage/objects?${p}`, {
+      method: "POST",
+      headers: { "X-SLD-Request": "1" },
+      body: fd,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(body.error || res.statusText, res.status);
+    return body as { uploaded: boolean; bucket: string; key: string; size: number; content_type: string };
+  },
+  storageDeleteObject: (bucket: string, key: string, instance?: string) => {
+    const p = new URLSearchParams({ bucket, key });
+    if (instance) p.set("instance", instance);
+    return request<{ deleted: boolean; bucket: string; key: string }>(`/storage/object?${p}`, { method: "DELETE" });
+  },
+
+  profiles: () => request<{ profiles: WorkspaceProfile[]; active_id?: string }>("/profiles"),
+  saveProfile: (body: {
+    id?: string;
+    name: string;
+    description?: string;
+    projects?: string[];
+    plugins?: string[];
+    stop_others?: boolean;
+    capture_running?: boolean;
+  }) => request<WorkspaceProfile>("/profiles", { method: "POST", body: JSON.stringify(body) }),
+  deleteProfile: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  activateProfile: (id: string, stopOthers?: boolean) =>
+    request<JobView>(`/profiles/${encodeURIComponent(id)}/activate`, {
+      method: "POST",
+      body: JSON.stringify(stopOthers === undefined ? {} : { stop_others: stopOthers }),
+    }),
+
+  alerts: () => request<{ alerts: AlertItem[]; unread: number }>("/alerts"),
+  markAlertsRead: (id?: string) =>
+    request<{ alerts: AlertItem[]; unread: number }>("/alerts/read", {
+      method: "POST",
+      body: JSON.stringify(id ? { id } : {}),
+    }),
+  clearAlerts: () => request<{ alerts: AlertItem[]; unread: number }>("/alerts", { method: "DELETE" }),
+
+  doctorFix: (action: string) =>
+    request<{
+      ok: boolean;
+      error?: string;
+      steps: string[];
+      checks: { name: string; status: "pass" | "fail" | "warn"; message: string; fixable?: boolean; fix_action?: string }[];
+    }>("/doctor/fix", { method: "POST", body: JSON.stringify({ action }) }),
+  doctorDiagnosticsUrl: () => "/api/v2/doctor/diagnostics?download=1",
 
   /** Requests captured on Share tunnels with capture on (newest first, memory only). */
   xrayCaptures: (site?: string) =>

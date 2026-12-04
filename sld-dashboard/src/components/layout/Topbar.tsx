@@ -1,8 +1,9 @@
-import { RefreshCw, Settings, Moon, Sun, Bell, Command } from "lucide-react";
+import { RefreshCw, Settings, Moon, Sun, Command } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
 import { useTheme } from "@/hooks/useTheme";
 import { StatusBadge } from "@/components/common/StatusBadge";
+import { AlertCenter } from "@/components/layout/AlertCenter";
 import { useServices, useRestartMutation } from "@/hooks/use-daemon";
 import { Link } from "react-router-dom";
 import { useMemo } from "react";
@@ -163,18 +164,7 @@ export function Topbar() {
         </button>
 
         {/* Notifications */}
-        <button
-          className={cn(
-            "p-2 rounded-lg relative",
-            "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
-            "hover:bg-[var(--card-hover)] transition-all duration-200"
-          )}
-          title="Notifications"
-        >
-          <Bell size={20} />
-          {/* Notification dot */}
-          {/* <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-[var(--destructive)] rounded-full" /> */}
-        </button>
+        <AlertCenter />
 
         {/* Settings */}
         <Link

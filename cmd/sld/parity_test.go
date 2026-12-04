@@ -49,3 +49,43 @@ func TestAPIClientAuthAndJSON(t *testing.T) {
 	}
 }
 
+func TestTier6CLICommands(t *testing.T) {
+	var hitWake, hitPorts, hitSched, hitProfile bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/settings":
+			hitWake = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"auto_wake": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/system/ports":
+			hitPorts = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"ports": []any{}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/schedules":
+			hitSched = true
+			_ = json.NewEncoder(w).Encode([]any{})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/profiles":
+			hitProfile = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"profiles": []any{}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("SLD_URL", srv.URL)
+	if err := wakeCmd.RunE(wakeCmd, []string{"on"}); err != nil {
+		t.Fatalf("wake on: %v", err)
+	}
+	if err := portsCmd.RunE(portsCmd, nil); err != nil {
+		t.Fatalf("ports: %v", err)
+	}
+	if err := schedulesCmd.RunE(schedulesCmd, nil); err != nil {
+		t.Fatalf("schedules: %v", err)
+	}
+	if err := profileCmd.RunE(profileCmd, nil); err != nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if !hitWake || !hitPorts || !hitSched || !hitProfile {
+		t.Fatalf("expected all endpoints hit: wake=%t ports=%t sched=%t profile=%t", hitWake, hitPorts, hitSched, hitProfile)
+	}
+}
+

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/http"
 	"sort"
@@ -256,6 +257,15 @@ func (s *Server) sampleMetricsOnce(ctx context.Context, now time.Time) {
 		}
 	}
 	s.metrics.recordSample(now, totalCPU, totalMem, len(runningIDs))
+	if snap := s.metrics.snapshot(); len(snap.Samples) > 0 {
+		last := snap.Samples[len(snap.Samples)-1]
+		if last.HTTPErrors >= 5 {
+			s.pushAlert("warning", "http",
+				fmt.Sprintf("HTTP error spike (%d errors in 15s)", last.HTTPErrors),
+				fmt.Sprintf("%d of %d routed requests returned 4xx/5xx (P95 %.0fms).", last.HTTPErrors, last.HTTPRequests, last.LatencyP95Ms),
+				"/xray", "http-error-spike")
+		}
+	}
 }
 
 // RunMetricsSampler records a resource + HTTP latency sample every 15 seconds.

@@ -295,6 +295,10 @@ func (s *Server) ensureWakeStarted(id string, res v2.ScanResult) (jobID string, 
 	}
 	job, err := s.startProjectJob(id, "start", func(ctx context.Context, job *Job) error {
 		fmt.Fprintf(job, "[SLD] Auto-wake: starting %s on incoming HTTP request\n", res.Name)
+		s.pushAlert("info", "wake",
+			fmt.Sprintf("Auto-waking %s", res.Name),
+			"Started automatically on incoming HTTP request.",
+			"/projects/"+id, "wake:"+id)
 		return startFn(ctx, job)
 	})
 	var busy ErrBusy

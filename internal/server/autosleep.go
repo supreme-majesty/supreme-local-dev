@@ -202,6 +202,10 @@ func (s *Server) autoSleepOnce(ctx context.Context, now time.Time) {
 			s.activity.mu.Lock()
 			s.activity.slept[id] = time.Now()
 			s.activity.mu.Unlock()
+			s.pushAlert("info", "sleep",
+				fmt.Sprintf("Auto-slept %s", name),
+				fmt.Sprintf("Stopped after %d minutes of inactivity to save memory.", minutes),
+				"/projects/"+id, "sleep:"+id)
 			return nil
 		})
 		if err != nil {

@@ -66,6 +66,7 @@ export interface HealthCheck {
   status: "pass" | "fail" | "warn";
   message: string;
   fixable?: boolean;
+  fix_action?: string;
 }
 
 // Supreme Healer Types

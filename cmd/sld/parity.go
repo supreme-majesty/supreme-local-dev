@@ -358,6 +358,247 @@ var sleepCmd = &cobra.Command{
 	},
 }
 
+// --- sld ports ---
+
+var portsCmd = &cobra.Command{
+	Use:   "ports",
+	Short: "Show all published host ports across running Docker containers",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var resp struct {
+			Ports []struct {
+				HostIP        string `json:"host_ip"`
+				HostPort      uint16 `json:"host_port"`
+				ContainerPort uint16 `json:"container_port"`
+				Protocol      string `json:"protocol"`
+				Container     string `json:"container"`
+				Project       string `json:"project"`
+				SLDManaged    bool   `json:"sld_managed"`
+				Conflict      bool   `json:"conflict"`
+			} `json:"ports"`
+		}
+		if err := newAPIClient().do(http.MethodGet, "/api/v2/system/ports", nil, &resp); err != nil {
+			return err
+		}
+		if len(resp.Ports) == 0 {
+			fmt.Println("No published container ports.")
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "HOST PORT\tCONTAINER\tTARGET\tOWNER\tSTATUS")
+		for _, p := range resp.Ports {
+			owner := "external"
+			if p.Project != "" {
+				owner = p.Project
+			} else if p.SLDManaged {
+				owner = "sld"
+			}
+			st := "ok"
+			if p.Conflict {
+				st = "CONFLICT"
+			}
+			fmt.Fprintf(tw, "%s:%d/%s\t%s\t%d\t%s\t%s\n", p.HostIP, p.HostPort, p.Protocol, p.Container, p.ContainerPort, owner, st)
+		}
+		return tw.Flush()
+	},
+}
+
+// --- sld wake ---
+
+var wakeCmd = &cobra.Command{
+	Use:   "wake [on|off]",
+	Short: "Show or toggle Auto-Wake on HTTP request for stopped projects",
+	Args:  cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client := newAPIClient()
+		var st struct {
+			AutoWake bool `json:"auto_wake"`
+		}
+		if len(args) == 0 {
+			if err := client.do(http.MethodGet, "/api/v2/settings", nil, &st); err != nil {
+				return err
+			}
+			if st.AutoWake {
+				fmt.Println("Auto-wake: on")
+			} else {
+				fmt.Println("Auto-wake: off")
+			}
+			return nil
+		}
+		var on bool
+		switch strings.ToLower(strings.TrimSpace(args[0])) {
+		case "on", "true", "1", "enable":
+			on = true
+		case "off", "false", "0", "disable":
+			on = false
+		default:
+			return errors.New("pass 'on' or 'off' (e.g. `sld wake on`)")
+		}
+		if err := client.do(http.MethodPut, "/api/v2/settings", map[string]any{"auto_wake": on}, &st); err != nil {
+			return err
+		}
+		if st.AutoWake {
+			fmt.Println("✅ Auto-wake enabled")
+		} else {
+			fmt.Println("✅ Auto-wake disabled")
+		}
+		return nil
+	},
+}
+
+// --- sld schedules ---
+
+var schedulesCmd = &cobra.Command{
+	Use:   "schedules",
+	Short: "List or trigger scheduled jobs and auto-maintenance tasks",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var list []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			Enabled     bool   `json:"enabled"`
+			Cron        string `json:"cron"`
+			Kind        string `json:"kind"`
+			LastStatus  string `json:"last_status"`
+			LastSummary string `json:"last_summary"`
+		}
+		if err := newAPIClient().do(http.MethodGet, "/api/v2/schedules", nil, &list); err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			fmt.Println("No scheduled jobs configured.")
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tNAME\tCRON\tKIND\tENABLED\tLAST STATUS")
+		for _, sc := range list {
+			st := sc.LastStatus
+			if st == "" {
+				st = "never"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%s\n", sc.ID, sc.Name, sc.Cron, sc.Kind, sc.Enabled, st)
+		}
+		return tw.Flush()
+	},
+}
+
+var schedulesRunCmd = &cobra.Command{
+	Use:   "run <schedule-id>",
+	Short: "Trigger a scheduled job immediately",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var sc struct {
+			Name       string `json:"name"`
+			LastStatus string `json:"last_status"`
+		}
+		if err := newAPIClient().do(http.MethodPost, "/api/v2/schedules/"+args[0]+"/run", nil, &sc); err != nil {
+			return err
+		}
+		fmt.Printf("🚀 Triggered schedule %q (%s)\n", sc.Name, sc.LastStatus)
+		return nil
+	},
+}
+
+// --- sld profile ---
+
+var profileCmd = &cobra.Command{
+	Use:   "profile",
+	Short: "List, save, or switch multi-project workspace profiles",
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var resp struct {
+			ActiveID string `json:"active_id"`
+			Profiles []struct {
+				ID         string   `json:"id"`
+				Name       string   `json:"name"`
+				Projects   []string `json:"projects"`
+				Plugins    []string `json:"plugins"`
+				StopOthers bool     `json:"stop_others"`
+			} `json:"profiles"`
+		}
+		if err := newAPIClient().do(http.MethodGet, "/api/v2/profiles", nil, &resp); err != nil {
+			return err
+		}
+		if len(resp.Profiles) == 0 {
+			fmt.Println("No workspace profiles yet. Save your current running stack with: sld profile save <name>")
+			return nil
+		}
+		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "ACTIVE\tID\tNAME\tPROJECTS\tPLUGINS\tSTOP OTHERS")
+		for _, p := range resp.Profiles {
+			mark := ""
+			if p.ID == resp.ActiveID {
+				mark = "*"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%t\n", mark, p.ID, p.Name, len(p.Projects), len(p.Plugins), p.StopOthers)
+		}
+		return tw.Flush()
+	},
+}
+
+var profileSaveCmd = &cobra.Command{
+	Use:   "save <name>",
+	Short: "Capture all currently running projects and shared plugins as a profile",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		var saved struct {
+			ID       string   `json:"id"`
+			Name     string   `json:"name"`
+			Projects []string `json:"projects"`
+			Plugins  []string `json:"plugins"`
+		}
+		if err := newAPIClient().do(http.MethodPost, "/api/v2/profiles", map[string]any{
+			"name":            args[0],
+			"capture_running": true,
+			"stop_others":     true,
+		}, &saved); err != nil {
+			return err
+		}
+		fmt.Printf("✅ Saved profile %q (%s): %d project(s), %d plugin(s)\n", saved.Name, saved.ID, len(saved.Projects), len(saved.Plugins))
+		return nil
+	},
+}
+
+var profileUpCmd = &cobra.Command{
+	Use:   "up <name-or-id>",
+	Short: "Activate a saved workspace profile",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client := newAPIClient()
+		var job struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			Error  string `json:"error"`
+			Output string `json:"output"`
+		}
+		if err := client.do(http.MethodPost, "/api/v2/profiles/"+args[0]+"/activate", map[string]any{}, &job); err != nil {
+			return err
+		}
+		fmt.Printf("Switching profile (job %s)…\n", job.ID)
+		offset := 0
+		for {
+			var snap struct {
+				Status string `json:"status"`
+				Error  string `json:"error"`
+				Output string `json:"output"`
+				Offset int    `json:"offset"`
+			}
+			if err := client.do(http.MethodGet, fmt.Sprintf("/api/v2/jobs/%s?offset=%d", job.ID, offset), nil, &snap); err != nil {
+				return err
+			}
+			if snap.Output != "" {
+				fmt.Print(snap.Output)
+			}
+			offset = snap.Offset
+			if snap.Status == "succeeded" {
+				return nil
+			}
+			if snap.Status == "failed" {
+				return errors.New(snap.Error)
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	},
+}
+
 func init() {
 	diskCmd.Flags().BoolVar(&diskPrune, "prune", false, "Safely reclaim space (defaults to dangling images + build cache)")
 	diskCmd.Flags().BoolVar(&diskPruneImages, "dangling", false, "Prune dangling images (with --prune)")
@@ -366,7 +607,9 @@ func init() {
 
 	pluginsCmd.AddCommand(pluginsStartCmd, pluginsStopCmd, pluginsEnvCmd)
 	mailCmd.Flags().IntVar(&mailLimit, "limit", 20, "Maximum number of messages to display")
+	schedulesCmd.AddCommand(schedulesRunCmd)
+	profileCmd.AddCommand(profileSaveCmd, profileUpCmd)
 
-	rootCmd.AddCommand(diskCmd, pluginsCmd, workersCmd, mailCmd, sleepCmd)
+	rootCmd.AddCommand(diskCmd, pluginsCmd, workersCmd, mailCmd, sleepCmd, portsCmd, wakeCmd, schedulesCmd, profileCmd)
 }
 

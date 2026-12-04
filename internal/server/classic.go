@@ -440,9 +440,11 @@ func (s *Server) handleRestartRouter(w http.ResponseWriter, r *http.Request) {
 // --- doctor ---
 
 type healthCheck struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"` // pass, warn, fail
-	Message string `json:"message"`
+	Name      string `json:"name"`
+	Status    string `json:"status"` // pass, warn, fail
+	Message   string `json:"message"`
+	Fixable   bool   `json:"fixable,omitempty"`
+	FixAction string `json:"fix_action,omitempty"`
 }
 
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
@@ -452,7 +454,10 @@ func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 func (s *Server) doctor(ctx context.Context) []healthCheck {
 	env := s.opts.Env
 	var checks []healthCheck
-	add := func(name, status, msg string) { checks = append(checks, healthCheck{name, status, msg}) }
+	add := func(name, status, msg string) { checks = append(checks, healthCheck{Name: name, Status: status, Message: msg}) }
+	addFix := func(name, status, msg, action string) {
+		checks = append(checks, healthCheck{Name: name, Status: status, Message: msg, Fixable: true, FixAction: action})
+	}
 
 	dockerOK := s.opts.Engine.Ping(ctx) == nil
 	if dockerOK {
@@ -474,9 +479,9 @@ func (s *Server) doctor(ctx context.Context) []healthCheck {
 		case "running":
 			add("Router", "pass", fmt.Sprintf("%s is running (HTTP %d, HTTPS %d)", orchestrate.RouterContainer, env.HTTPPort(), env.HTTPSPort()))
 		case "missing":
-			add("Router", "fail", "The router is not set up: open Setup and run it")
+			addFix("Router", "fail", "The router is not set up: click Fix or run Setup", "router")
 		default:
-			add("Router", "fail", fmt.Sprintf("%s is %s: start it from Services", orchestrate.RouterContainer, router))
+			addFix("Router", "fail", fmt.Sprintf("%s is %s: click Fix to start or recreate it", orchestrate.RouterContainer, router), "router")
 		}
 	}
 
@@ -498,7 +503,7 @@ func (s *Server) doctor(ctx context.Context) []healthCheck {
 	if certMgr, err := tls.NewManager(env.DataDir()); err == nil && certMgr.HasCA() {
 		add("HTTPS", "pass", "SLD's certificate authority exists (trust it once to use https:// without warnings)")
 	} else {
-		add("HTTPS", "warn", "No certificate authority yet: run Setup to create one (HTTP works without it)")
+		addFix("HTTPS", "warn", "No certificate authority yet: click Fix to generate SLD's local CA (HTTP works without it)", "tls")
 	}
 
 	tld := config.DefaultTLD()
@@ -526,13 +531,35 @@ func (s *Server) doctor(ctx context.Context) []healthCheck {
 			cancel()
 		}
 		if dnsState == "running" && probeErr != nil {
-			add("Domains", "fail", fmt.Sprintf("%s is running but not answering UDP DNS (%v): *.%s will not resolve. SLD restarts it automatically within a minute, or run Setup to restart it now", orchestrate.DNSContainer, probeErr, tld))
+			addFix("Domains", "fail", fmt.Sprintf("%s is running but not answering UDP DNS (%v): *.%s will not resolve. Click Fix to restart it now", orchestrate.DNSContainer, probeErr, tld), "dns")
 		} else if dnsState == "running" {
 			add("Domains", "pass", fmt.Sprintf("%s is running on %s:%d for *.%s (make sure your OS split-DNS rule is added — see Setup)", orchestrate.DNSContainer, env.BindHost(), env.DNSPort(), tld))
 		} else {
-			add("Domains", "warn", fmt.Sprintf("%s is %s: run Setup to start wildcard DNS for *.%s", orchestrate.DNSContainer, dnsState, tld))
+			addFix("Domains", "warn", fmt.Sprintf("%s is %s: click Fix to start wildcard DNS for *.%s", orchestrate.DNSContainer, dnsState, tld), "dns")
 		}
 	}
+
+	if dockerOK && env.InContainer() && env.ContainerID() != "" {
+		attached := false
+		if info, err := s.opts.Engine.InspectContainer(ctx, env.ContainerID()); err == nil && info.NetworkSettings != nil {
+			_, attached = info.NetworkSettings.Networks[orchestrate.GlobalNetwork]
+		}
+		if attached {
+			add("Router Network", "pass", fmt.Sprintf("SLD control plane is attached to %s", orchestrate.GlobalNetwork))
+		} else {
+			addFix("Router Network", "warn", fmt.Sprintf("SLD control plane is not attached to %s (needed for Auto-Wake & direct plugin browsing)", orchestrate.GlobalNetwork), "network")
+		}
+	}
+
+	if s.settings.Get().AutoWake {
+		wakePath := filepath.Join(env.DataDir(), "traefik", autoWakeFileName)
+		if _, err := os.Stat(wakePath); err == nil {
+			add("Auto-Wake Routes", "pass", "Traefik fallback routes are active in "+autoWakeFileName)
+		} else {
+			addFix("Auto-Wake Routes", "warn", "Auto-Wake is enabled but fallback routes file is missing — click Fix to sync", "autowake")
+		}
+	}
+
 	return checks
 }
 

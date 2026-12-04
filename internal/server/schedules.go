@@ -572,6 +572,12 @@ func (s *Server) runScheduleAsync(parent context.Context, sc Schedule, logResult
 				fmt.Printf("[SLD] ✅ scheduled job %q: %s\n", sc.Name, summary)
 			}
 		}
+		if runErr != nil {
+			s.pushAlert("error", "schedule",
+				fmt.Sprintf("Scheduled job %q failed", sc.Name),
+				runErr.Error(),
+				"/settings", "sched-fail:"+sc.ID)
+		}
 		s.schedules.markFinished(sc.ID, summary, runErr)
 	}()
 }

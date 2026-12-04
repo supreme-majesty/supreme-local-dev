@@ -13,6 +13,7 @@ const ProjectDetail = lazy(() => import("@/pages/ProjectDetail"));
 const Domains = lazy(() => import("@/pages/Domains"));
 const Database = lazy(() => import("@/pages/Database"));
 const RedisBrowser = lazy(() => import("@/pages/RedisBrowser"));
+const StorageBrowser = lazy(() => import("@/pages/StorageBrowser"));
 const Plugins = lazy(() => import("@/pages/Plugins"));
 const Settings = lazy(() => import("@/pages/Settings"));
 const Doctor = lazy(() => import("@/pages/Doctor"));
@@ -48,6 +49,7 @@ function App() {
                   <Route path="/domains" element={<Domains />} />
                   <Route path="/database" element={<Database />} />
                   <Route path="/redis" element={<RedisBrowser />} />
+                  <Route path="/storage" element={<StorageBrowser />} />
                   <Route path="/plugins" element={<Plugins />} />
                   <Route path="/xray" element={<XRay />} />
                   <Route path="/share" element={<Share />} />

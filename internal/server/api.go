@@ -47,12 +47,15 @@ type Server struct {
 	usage         *usageCache // recent container stats samples
 	xrayReplayURL string      // optional test override for X-Ray replay target
 	mailpitURL    string      // optional test override for Mailpit API base URL
+	s3EndpointURL string      // optional test override for S3/MinIO endpoint URL
 	activity      *activityTracker // router traffic per host, for auto-sleep
 	captures      *captureStore    // requests captured on Share tunnels (memory only)
 	dumps         *dumpStore       // live debug dumps from local apps (memory only)
 	wake          *autoWakeState     // Traefik fallback auto-wake state
 	savedReqs     *savedRequestStore // saved API Lab / webhook requests
 	schedules     *scheduleStore     // scheduled maintenance & project tasks
+	profiles      *profileStore      // saved multi-project workspace profiles
+	alerts        *alertStore        // proactive activity & health notifications
 	metrics       *metricsHistory    // 30-min resource + HTTP latency ring buffer
 
 	mu        sync.Mutex
@@ -82,10 +85,15 @@ func New(opts Options) *Server {
 		fmt.Printf("[SLD] ⚠️  %v — starting with empty schedules\n", err)
 		schedules = &scheduleStore{path: filepath.Join(opts.Env.DataDir(), schedulesFileName), items: map[string]Schedule{}, running: map[string]bool{}, lastTick: map[string]int64{}}
 	}
+	profiles, err := loadProfiles(opts.Env.DataDir())
+	if err != nil {
+		fmt.Printf("[SLD] ⚠️  %v — starting with empty workspace profiles\n", err)
+		profiles = &profileStore{path: filepath.Join(opts.Env.DataDir(), profilesFileName), items: map[string]WorkspaceProfile{}}
+	}
 	if tld, ok := opts.Env.SavedTLD(); ok {
 		config.SetActiveTLD(tld)
 	}
-	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), savedReqs: savedReqs, schedules: schedules, metrics: newMetricsHistory(), projects: map[string]v2.ScanResult{}}
+	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), savedReqs: savedReqs, schedules: schedules, profiles: profiles, alerts: newAlertStore(), metrics: newMetricsHistory(), projects: map[string]v2.ScanResult{}}
 	srv.initAutoWake()
 	return srv
 }
@@ -148,7 +156,11 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerChecklist(mux)
 	s.registerDumps(mux)
 	s.registerRedisBrowser(mux)
+	s.registerS3Browser(mux)
 	s.registerSchedules(mux)
+	s.registerProfiles(mux)
+	s.registerAlerts(mux)
+	s.registerDoctorTools(mux)
 	s.registerMetricsHistory(mux)
 }
 

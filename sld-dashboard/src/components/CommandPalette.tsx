@@ -23,6 +23,7 @@ import {
   Mail,
   Database,
   Layers,
+  HardDrive,
   Bug,
   FlaskConical,
   Activity,
@@ -31,7 +32,7 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
-import { v2, type ProjectView, type ProjectAction } from "@/api/v2";
+import { v2, type ProjectView, type ProjectAction, type WorkspaceProfile } from "@/api/v2";
 import { useEditors, useOpenInEditorMutation } from "@/hooks/use-daemon";
 import { useToast } from "@/hooks/useToast";
 
@@ -62,6 +63,7 @@ export function CommandPalette() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [projects, setProjects] = useState<ProjectView[]>([]);
+  const [profiles, setProfiles] = useState<WorkspaceProfile[]>([]);
   const [defaultEditorId, setDefaultEditorId] = useState<string>("");
   const { data: editors = [] } = useEditors();
   const openEditor = useOpenInEditorMutation();
@@ -76,6 +78,9 @@ export function CommandPalette() {
       v2.projects()
         .then((data) => setProjects(Array.isArray(data) ? data : []))
         .catch(console.error);
+      v2.profiles()
+        .then((data) => setProfiles(Array.isArray(data?.profiles) ? data.profiles : []))
+        .catch(() => undefined);
       v2.settings()
         .then((s) => setDefaultEditorId(s.default_editor || ""))
         .catch(() => undefined);
@@ -181,6 +186,15 @@ export function CommandPalette() {
       category: "navigation",
       action: () => navigate("/redis"),
       keywords: ["redis", "cache", "queue", "keys", "ttl"],
+    },
+    {
+      id: "nav-storage",
+      label: "Go to S3 / MinIO Storage",
+      description: "Browse local buckets & objects",
+      icon: HardDrive,
+      category: "navigation",
+      action: () => navigate("/storage"),
+      keywords: ["s3", "minio", "storage", "buckets", "files", "uploads"],
     },
     {
       id: "nav-dumps",
@@ -425,7 +439,26 @@ export function CommandPalette() {
       return cmds;
     });
 
-  const allCommands = [...staticCommands, ...projectCommands, ...siteCommands];
+  const profileCommands: CommandItem[] = profiles.map((prof) => ({
+    id: `profile-${prof.id}`,
+    label: `Switch Profile: ${prof.name}`,
+    description: `${prof.projects.length} project(s), ${prof.plugins?.length ?? 0} plugin(s)${prof.stop_others ? " · stops others" : ""}`,
+    icon: Layers,
+    category: "actions",
+    action: async () => {
+      try {
+        await v2.activateProfile(prof.id);
+        toast("info", `Switching to profile "${prof.name}"…`, "Projects are starting in the background.");
+        queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+        queryClient.invalidateQueries({ queryKey: ["v2", "profiles"] });
+      } catch (e) {
+        toast("error", `Could not switch to ${prof.name}`, (e as Error).message);
+      }
+    },
+    keywords: ["profile", "workspace", "stack", "switch", prof.name],
+  }));
+
+  const allCommands = [...staticCommands, ...profileCommands, ...projectCommands, ...siteCommands];
 
   // Filter commands: every word typed must match the label, description or a keyword,
   // so "stop insight" or "logs api" narrow to one command.
