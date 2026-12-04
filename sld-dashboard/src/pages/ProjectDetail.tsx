@@ -41,8 +41,10 @@ import { WorkersPanel } from "@/components/projects/WorkersPanel";
 import { DatabaseBranches } from "@/components/projects/DatabaseBranches";
 import { ContainersHealth } from "@/components/projects/ContainersHealth";
 import { RuntimeCard } from "@/components/projects/RuntimeCard";
+import { TeamChecklistCard } from "@/components/projects/TeamChecklistCard";
 import { CaTrustNotice, HttpsSwitch } from "@/components/projects/HttpsCard";
 import { useSetHttps } from "@/hooks/use-https";
+import { usePlugins } from "@/hooks/use-daemon";
 import { useToast } from "@/hooks/useToast";
 import { useTheme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
@@ -77,6 +79,7 @@ export default function ProjectDetail() {
     if (isTab(tabParam)) setTab(tabParam);
   }
   const [job, setJob] = useState<{ id: string; title: string } | null>(null);
+  const [savingBlueprint, setSavingBlueprint] = useState(false);
 
   const { data, isLoading, error } = useQuery({
     queryKey: ["v2", "project", id],
@@ -150,6 +153,31 @@ export default function ProjectDetail() {
           {project.configured && !isUp && (
             <Button size="sm" onClick={() => run("start")} disabled={busy}>
               <Play size={14} /> Start
+            </Button>
+          )}
+          {project.configured && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={savingBlueprint}
+              title="Save this project's .sld/config.yaml & sanitized .env.example as a reusable starter blueprint in New Project"
+              onClick={async () => {
+                const bpName = window.prompt("Blueprint name:", `${project.name} Starter`);
+                if (!bpName || !bpName.trim()) return;
+                setSavingBlueprint(true);
+                try {
+                  const bp = await v2.createBlueprint({ project_id: project.id, name: bpName.trim() });
+                  queryClient.invalidateQueries({ queryKey: ["templates"] });
+                  queryClient.invalidateQueries({ queryKey: ["v2", "blueprints"] });
+                  success("Blueprint saved", `“${bp.name}” is now available in New Project.`);
+                } catch (e) {
+                  toastError("Could not save blueprint", (e as Error).message);
+                } finally {
+                  setSavingBlueprint(false);
+                }
+              }}
+            >
+              <FilePlus size={14} /> Save Blueprint
             </Button>
           )}
           {project.configured && isUp && (
@@ -281,6 +309,7 @@ function Overview({ project, onChanged }: { project: ProjectView; onChanged: () 
       )}
       <HttpsSection project={project} />
       <RuntimeCard project={project} onChanged={onChanged} />
+      <TeamChecklistCard project={project} />
       <Section title="Apps">
         {apps.length === 0 ? (
           <p className="text-sm text-[var(--muted-foreground)]">No apps configured yet.</p>
@@ -717,6 +746,8 @@ function EnvEditor({ projectId, onRestart }: { projectId: string; onRestart?: ()
   const { success, error: toastError } = useToast();
   const queryClient = useQueryClient();
   const envQuery = useQuery({ queryKey: ["v2", "env", projectId], queryFn: () => v2.env(projectId) });
+  const diffQuery = useQuery({ queryKey: ["v2", "env-diff", projectId], queryFn: () => v2.envDiff(projectId) });
+  const { data: plugins = [] } = usePlugins();
   const files = useMemo(() => envQuery.data?.files ?? [], [envQuery.data]);
   const known = envQuery.data?.known ?? [];
 
@@ -724,6 +755,7 @@ function EnvEditor({ projectId, onRestart }: { projectId: string; onRestart?: ()
   const [rows, setRows] = useState<Row[]>([]);
   const [revealed, setRevealed] = useState<Set<number>>(new Set());
   const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [showBackups, setShowBackups] = useState(false);
   const [filter, setFilter] = useState("");
 
@@ -758,11 +790,57 @@ function EnvEditor({ projectId, onRestart }: { projectId: string; onRestart?: ()
         rows.filter((r) => r.key.trim()).map((r) => ({ key: r.key.trim(), value: r.value })),
       );
       success(`${name} saved`, onRestart ? "Restart the project so the app picks it up." : undefined);
-      await queryClient.invalidateQueries({ queryKey: ["v2", "env", projectId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["v2", "env", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["v2", "env-diff", projectId] }),
+      ]);
     } catch (e) {
       toastError("Could not save", (e as Error).message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const syncDiff = async (direction: "from_example" | "to_example") => {
+    if (dirty && !confirmDiscard()) return;
+    setSyncing(true);
+    try {
+      const res = await v2.envSync(projectId, direction);
+      success(
+        `Synced ${res.added} key${res.added === 1 ? "" : "s"} into ${res.target}`,
+        direction === "to_example" ? "Secret values were left blank in .env.example." : undefined,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["v2", "env", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["v2", "env-diff", projectId] }),
+      ]);
+    } catch (e) {
+      toastError("Sync failed", (e as Error).message);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const injectPlugin = async (pluginId: string) => {
+    if (!pluginId) return;
+    if (dirty && !confirmDiscard()) return;
+    const target = name || ".env";
+    setSyncing(true);
+    try {
+      const res = await v2.envInjectPlugin(projectId, pluginId, target);
+      success(
+        `Injected ${pluginId} into ${res.target}`,
+        `Updated ${res.keys.length} variable${res.keys.length === 1 ? "" : "s"} (${res.keys.slice(0, 3).join(", ")}${res.keys.length > 3 ? "…" : ""}).`,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["v2", "env", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["v2", "env-diff", projectId] }),
+      ]);
+      if (!files.some((f) => f.name === target)) setName(target);
+    } catch (e) {
+      toastError("Could not inject plugin config", (e as Error).message);
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -788,6 +866,25 @@ function EnvEditor({ projectId, onRestart }: { projectId: string; onRestart?: ()
       title="Environment files"
       actions={
         <div className="flex flex-wrap items-center gap-1.5">
+          {plugins.length > 0 && (
+            <select
+              value=""
+              disabled={syncing}
+              onChange={(e) => e.target.value && injectPlugin(e.target.value)}
+              className="h-8 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 text-xs text-[var(--foreground)]"
+              aria-label="Inject plugin env"
+              title="Insert a shared plugin's .env variables into the active env file (takes an automatic backup)"
+            >
+              <option value="">Inject plugin .env…</option>
+              {plugins.map((pl) => (
+                <option key={pl.id} value={pl.id}>
+                  {pl.status === "running" ? "● " : "○ "}
+                  {pl.name}
+                  {pl.status === "running" ? " (running)" : ""}
+                </option>
+              ))}
+            </select>
+          )}
           {missing.length > 0 && (
             <select
               value=""
@@ -812,6 +909,57 @@ function EnvEditor({ projectId, onRestart }: { projectId: string; onRestart?: ()
         </div>
       }
     >
+      {diffQuery.data &&
+        diffQuery.data.has_env &&
+        diffQuery.data.has_example &&
+        (diffQuery.data.missing_in_env.length > 0 || diffQuery.data.extra_in_env.length > 0) && (
+          <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-amber-300">
+                .env vs .env.example drift detected
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {diffQuery.data.missing_in_env.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={syncing}
+                    onClick={() => syncDiff("from_example")}
+                  >
+                    Sync {diffQuery.data.missing_in_env.length} missing to .env
+                  </Button>
+                )}
+                {diffQuery.data.extra_in_env.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={syncing}
+                    onClick={() => syncDiff("to_example")}
+                    title="Adds missing keys to .env.example; secret-looking values are blanked"
+                  >
+                    Add {diffQuery.data.extra_in_env.length} key{diffQuery.data.extra_in_env.length === 1 ? "" : "s"} to .env.example
+                  </Button>
+                )}
+              </div>
+            </div>
+            {diffQuery.data.missing_in_env.length > 0 && (
+              <p className="text-[var(--muted-foreground)]">
+                Missing from <code className="font-mono">.env</code>:{" "}
+                <span className="font-mono text-[var(--foreground)]">
+                  {diffQuery.data.missing_in_env.map((x) => x.key).join(", ")}
+                </span>
+              </p>
+            )}
+            {diffQuery.data.extra_in_env.length > 0 && (
+              <p className="text-[var(--muted-foreground)]">
+                Not in <code className="font-mono">.env.example</code>:{" "}
+                <span className="font-mono text-[var(--foreground)]">
+                  {diffQuery.data.extra_in_env.join(", ")}
+                </span>
+              </p>
+            )}
+          </div>
+        )}
       {files.length === 0 ? (
         <p className="text-sm text-[var(--muted-foreground)]">No .env files in this project. Create one with “New file…”.</p>
       ) : (

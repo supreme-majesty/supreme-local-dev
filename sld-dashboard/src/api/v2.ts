@@ -200,6 +200,13 @@ export interface EnvFileView {
   mod_time: string;
 }
 
+export interface EnvDiffInfo {
+  has_env: boolean;
+  has_example: boolean;
+  missing_in_env: { key: string; example_value?: string }[];
+  extra_in_env: string[];
+}
+
 export interface TaskView {
   name: string;
   command: string;
@@ -348,10 +355,40 @@ export interface AppRuntimeView {
   runtime: string;
   version?: string;
   xdebug: boolean;
+  memory?: string;
+  cpus?: number;
   supports_version: boolean;
   supports_xdebug: boolean;
+  supports_limits?: boolean;
   versions?: string[];
   host_path?: string;
+}
+
+export interface Blueprint {
+  id: string;
+  name: string;
+  description?: string;
+  source?: string;
+  config_yaml: string;
+  env_example?: string;
+  plugins?: string[];
+  created_at: string;
+}
+
+export interface ProjectChecklistItem {
+  id: string;
+  title: string;
+  status: "pass" | "warn" | "info";
+  detail: string;
+}
+
+export interface ProjectChecklist {
+  project: string;
+  ready_count: number;
+  total_count: number;
+  required_plugins: string[];
+  items: ProjectChecklistItem[];
+  markdown: string;
 }
 
 export interface ProjectRuntimeInfo {
@@ -534,6 +571,17 @@ export const v2 = {
       method: "PUT",
       body: JSON.stringify({ name, variables }),
     }),
+  envDiff: (id: string) => request<EnvDiffInfo>(`/projects/${encodeURIComponent(id)}/env/diff`),
+  envSync: (id: string, direction: "from_example" | "to_example") =>
+    request<{ target: string; added: number }>(`/projects/${encodeURIComponent(id)}/env/sync`, {
+      method: "POST",
+      body: JSON.stringify({ direction }),
+    }),
+  envInjectPlugin: (id: string, plugin_id: string, name = ".env") =>
+    request<{ target: string; plugin: string; keys: string[] }>(
+      `/projects/${encodeURIComponent(id)}/env/inject-plugin`,
+      { method: "POST", body: JSON.stringify({ plugin_id, name }) },
+    ),
   envBackups: (id: string, name: string) =>
     request<EnvBackup[]>(`/projects/${encodeURIComponent(id)}/env/backups?name=${encodeURIComponent(name)}`),
   restoreEnv: (id: string, backupId: string) =>
@@ -584,6 +632,8 @@ export const v2 = {
       method: "POST",
       body: JSON.stringify({ container, database }),
     }),
+  dbCheckpointDownloadUrl: (id: string, checkpoint: string) =>
+    `/api/v2/projects/${encodeURIComponent(id)}/db/checkpoints/${encodeURIComponent(checkpoint)}/download`,
   dbDeleteCheckpoint: (id: string, checkpoint: string) =>
     request<{ deleted: string }>(
       `/projects/${encodeURIComponent(id)}/db/checkpoints/${encodeURIComponent(checkpoint)}`,
@@ -657,11 +707,22 @@ export const v2 = {
 
   projectRuntime: (id: string) =>
     request<ProjectRuntimeInfo>(`/projects/${encodeURIComponent(id)}/runtime`),
-  setProjectRuntime: (id: string, body: { app: string; version?: string; xdebug?: boolean }) =>
+  setProjectRuntime: (
+    id: string,
+    body: { app: string; version?: string; xdebug?: boolean; memory?: string; cpus?: number },
+  ) =>
     request<{ apps: AppRuntimeView[]; job?: JobView }>(`/projects/${encodeURIComponent(id)}/runtime`, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
+
+  blueprints: () => request<Blueprint[]>("/blueprints"),
+  createBlueprint: (body: { project_id: string; name?: string; description?: string }) =>
+    request<Blueprint>("/blueprints", { method: "POST", body: JSON.stringify(body) }),
+  deleteBlueprint: (id: string) =>
+    request<{ deleted: string }>(`/blueprints/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  checklist: (id: string) =>
+    request<ProjectChecklist>(`/projects/${encodeURIComponent(id)}/checklist`),
 
   projectWorkers: (id: string) =>
     request<ProjectWorkersInfo>(`/projects/${encodeURIComponent(id)}/workers`),

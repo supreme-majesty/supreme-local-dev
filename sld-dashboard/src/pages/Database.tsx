@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from "react";
 import {
   Database as DatabaseIcon,
   Table as TableIcon,
@@ -47,19 +47,38 @@ import { SqlDriverContext, quoteIdent, quoteIdents, quoteLiteral } from "@/lib/s
 import { useAppStore } from "@/stores/useAppStore";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
-import { SQLConsole } from "@/components/database/SQLConsole";
 import { DatabaseTree } from "@/components/database/DatabaseTree";
 import { DataForm } from "@/components/database/DataForm";
 import { DatabaseStructure } from "@/components/database/DatabaseStructure";
-import { AlterTableDesigner } from "@/components/database/AlterTableDesigner";
-import { TableCreator } from "@/components/database/TableCreator";
-import { SmartImporter } from "@/components/database/SmartImporter";
-import { SQLImporter } from "@/components/database/SQLImporter";
 import { CloneDatabaseModal } from "@/components/database/CloneDatabaseModal";
 import { CreateDatabaseModal } from "@/components/database/CreateDatabaseModal";
-import { SchemaCanvas } from "@/components/database/SchemaCanvas";
-import { DatabaseOperations } from "@/components/database/DatabaseOperations";
 import { Modal } from "@/components/ui/Modal";
+
+const SQLConsole = lazy(() =>
+  import("@/components/database/SQLConsole").then((m) => ({ default: m.SQLConsole })),
+);
+const AlterTableDesigner = lazy(() =>
+  import("@/components/database/AlterTableDesigner").then((m) => ({ default: m.AlterTableDesigner })),
+);
+const TableCreator = lazy(() =>
+  import("@/components/database/TableCreator").then((m) => ({ default: m.TableCreator })),
+);
+const SmartImporter = lazy(() =>
+  import("@/components/database/SmartImporter").then((m) => ({ default: m.SmartImporter })),
+);
+const SQLImporter = lazy(() =>
+  import("@/components/database/SQLImporter").then((m) => ({ default: m.SQLImporter })),
+);
+const SchemaCanvas = lazy(() =>
+  import("@/components/database/SchemaCanvas").then((m) => ({ default: m.SchemaCanvas })),
+);
+const DatabaseOperations = lazy(() =>
+  import("@/components/database/DatabaseOperations").then((m) => ({ default: m.DatabaseOperations })),
+);
+
+const LazyFallback = (
+  <div className="p-8 text-center text-sm text-[var(--muted-foreground)]">Loading…</div>
+);
 import {
   useTableData,
   useTableColumns,
@@ -2422,7 +2441,9 @@ $mysqli->close();
           {/* Context: All, Tab: SQL */}
           {activeTab === "sql" && (
             <div className="flex-1 overflow-hidden">
-              <SQLConsole database={selectedDB || ""} />
+              <Suspense fallback={LazyFallback}>
+                <SQLConsole database={selectedDB || ""} />
+              </Suspense>
             </div>
           )}
 
@@ -2539,22 +2560,24 @@ $mysqli->close();
           {alteringTable && selectedDB && (
             <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
               <div className="w-full max-w-6xl max-h-[90vh] overflow-y-auto rounded-lg shadow-2xl">
-                <AlterTableDesigner
-                  database={selectedDB}
-                  table={alteringTable}
-                  onCancel={() => setAlteringTable(null)}
-                  onSave={(sql) => {
-                    executeQueryMutation.mutate(
-                      { database: selectedDB, query: sql },
-                      {
-                        onSuccess: () => {
-                          setAlteringTable(null);
-                        },
-                      }
-                    );
-                  }}
-                  isLoading={executeQueryMutation.isPending}
-                />
+                <Suspense fallback={LazyFallback}>
+                  <AlterTableDesigner
+                    database={selectedDB}
+                    table={alteringTable}
+                    onCancel={() => setAlteringTable(null)}
+                    onSave={(sql) => {
+                      executeQueryMutation.mutate(
+                        { database: selectedDB, query: sql },
+                        {
+                          onSuccess: () => {
+                            setAlteringTable(null);
+                          },
+                        }
+                      );
+                    }}
+                    isLoading={executeQueryMutation.isPending}
+                  />
+                </Suspense>
               </div>
             </div>
           )}
@@ -2604,39 +2627,45 @@ $mysqli->close();
                 </div>
               </div>
 
-              {importMode === "sql" ? (
-                <SQLImporter
-                  database={selectedDB}
-                  serverLabel={activeSource?.name || dbStatus?.host}
-                  onSuccessViewTables={() => {
-                    setSelectedTable(null);
-                    setActiveTab("structure");
-                  }}
-                />
-              ) : (
-                <SmartImporter database={selectedDB} />
-              )}
+              <Suspense fallback={LazyFallback}>
+                {importMode === "sql" ? (
+                  <SQLImporter
+                    database={selectedDB}
+                    serverLabel={activeSource?.name || dbStatus?.host}
+                    onSuccessViewTables={() => {
+                      setSelectedTable(null);
+                      setActiveTab("structure");
+                    }}
+                  />
+                ) : (
+                  <SmartImporter database={selectedDB} />
+                )}
+              </Suspense>
             </div>
           )}
 
           {/* Context: DB, Tab: Architect */}
           {activeTab === "architect" && selectedDB && (
             <div className="h-full min-h-[700px]">
-              <SchemaCanvas database={selectedDB} />
+              <Suspense fallback={LazyFallback}>
+                <SchemaCanvas database={selectedDB} />
+              </Suspense>
             </div>
           )}
 
           {/* Operations Context: Database */}
           {activeTab === "operations" && selectedDB && !selectedTable && (
-            <DatabaseOperations
-              database={selectedDB}
-              onSelectDb={handleSelectDb}
-              onSelectTable={setSelectedTable}
-              onNavigateToRecord={handleNavigateToRecord}
-              onCreateTable={() => setActiveTab("create-table")}
-              onOpenSnapshots={() => setActiveTab("snapshots")}
-              onOpenSchemaMap={() => setActiveTab("architect")}
-            />
+            <Suspense fallback={LazyFallback}>
+              <DatabaseOperations
+                database={selectedDB}
+                onSelectDb={handleSelectDb}
+                onSelectTable={setSelectedTable}
+                onNavigateToRecord={handleNavigateToRecord}
+                onCreateTable={() => setActiveTab("create-table")}
+                onOpenSnapshots={() => setActiveTab("snapshots")}
+                onOpenSchemaMap={() => setActiveTab("architect")}
+              />
+            </Suspense>
           )}
 
           {/* Operations Context: Table */}
@@ -2765,12 +2794,14 @@ $mysqli->close();
           {/* SQL Console - Server Level */}
           {activeTab === "create-table" && selectedDB && (
             <div className="p-6">
-              <TableCreator
-                database={selectedDB}
-                onCancel={() => setActiveTab("structure")}
-                onSave={handleCreateTable}
-                isLoading={executeQueryMutation.isPending}
-              />
+              <Suspense fallback={LazyFallback}>
+                <TableCreator
+                  database={selectedDB}
+                  onCancel={() => setActiveTab("structure")}
+                  onSave={handleCreateTable}
+                  isLoading={executeQueryMutation.isPending}
+                />
+              </Suspense>
             </div>
           )}
 

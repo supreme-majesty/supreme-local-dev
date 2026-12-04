@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
+    "test:e2e": "npx --yes @playwright/test test",
     "tauri": "tauri"
   },
   "dependencies": {

@@ -617,6 +617,15 @@ function ProjectRow({
               )}
             </h2>
             <span className={cn("text-[11px] px-2 py-0.5 rounded-full border", style.className)}>{style.label}</span>
+            {usage && usage.problems > 0 && (
+              <Link
+                to={p.id ? `/projects/${encodeURIComponent(p.id)}` : "/projects"}
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border border-red-500/40 bg-red-500/15 text-red-400 hover:bg-red-500/25"
+                title="A container is OOM-killed, crash-looping, or unhealthy — click to inspect"
+              >
+                <AlertTriangle size={11} /> {usage.problems} issue{usage.problems === 1 ? "" : "s"}
+              </Link>
+            )}
             {p.ghost && (
               <span
                 className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-300"

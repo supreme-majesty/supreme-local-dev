@@ -25,12 +25,18 @@ export function RuntimeCard({ project, onChanged }: Props) {
     enabled: project.configured,
   });
 
-  const configurableApps = (data?.apps ?? []).filter((a) => a.supports_version || a.supports_xdebug);
+  const configurableApps = (data?.apps ?? []).filter(
+    (a) => a.supports_version || a.supports_xdebug || a.supports_limits,
+  );
   if (!project.configured || configurableApps.length === 0) {
     return null;
   }
 
-  const updateApp = async (app: AppRuntimeView, patch: { version?: string; xdebug?: boolean }, label: string) => {
+  const updateApp = async (
+    app: AppRuntimeView,
+    patch: { version?: string; xdebug?: boolean; memory?: string; cpus?: number },
+    label: string,
+  ) => {
     setBusyApp(app.name);
     try {
       const res = await v2.setProjectRuntime(project.id, { app: app.name, ...patch });
@@ -130,6 +136,58 @@ export function RuntimeCard({ project, onChanged }: Props) {
                         }
                       />
                     </div>
+                  )}
+
+                  {app.supports_limits && (
+                    <>
+                      <label className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+                        <span>Memory</span>
+                        <select
+                          value={app.memory || ""}
+                          disabled={isBusy}
+                          onChange={(e) =>
+                            updateApp(
+                              app,
+                              { memory: e.target.value },
+                              e.target.value ? `Memory limit ${e.target.value}` : "Memory unlimited",
+                            )
+                          }
+                          className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+                        >
+                          <option value="">Unlimited</option>
+                          {["256m", "512m", "1g", "2g", "4g"].map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                          {app.memory && !["256m", "512m", "1g", "2g", "4g"].includes(app.memory) && (
+                            <option value={app.memory}>{app.memory}</option>
+                          )}
+                        </select>
+                      </label>
+                      <label className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+                        <span>CPUs</span>
+                        <select
+                          value={app.cpus ? String(app.cpus) : "0"}
+                          disabled={isBusy}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            updateApp(app, { cpus: val }, val > 0 ? `CPU limit ${val}` : "CPUs unlimited");
+                          }}
+                          className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+                        >
+                          <option value="0">Unlimited</option>
+                          {[0.5, 1, 2, 4].map((c) => (
+                            <option key={c} value={String(c)}>
+                              {c} vCPU
+                            </option>
+                          ))}
+                          {app.cpus && ![0.5, 1, 2, 4].includes(app.cpus) ? (
+                            <option value={String(app.cpus)}>{app.cpus} vCPU</option>
+                          ) : null}
+                        </select>
+                      </label>
+                    </>
                   )}
                 </div>
               </div>

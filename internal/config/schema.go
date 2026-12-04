@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -81,7 +83,52 @@ type App struct {
 	Service        string            `yaml:"service,omitempty"`         // compose: the service that serves HTTP for this app
 	ComposeFiles   []string          `yaml:"compose_files,omitempty"`   // compose: files to use (default: compose.yaml + its override, like docker compose)
 	KeepPorts      bool              `yaml:"keep_ports,omitempty"`      // compose: keep the stack's published host ports (default: removed to avoid clashes)
+	Memory         string            `yaml:"memory,omitempty"`          // optional container memory cap (e.g. "512m", "1g")
+	CPUs           float64           `yaml:"cpus,omitempty"`            // optional container CPU cap (e.g. 0.5, 1, 2)
 	Environment    map[string]string `yaml:"environment,omitempty"`     // app-specific variables (merged over project environment)
+}
+
+// ParseMemoryLimit parses a human memory limit like "256m", "1g", "1.5g", or
+// "512mb" into bytes. Empty string returns 0 (unlimited). Minimum is 16 MiB.
+func ParseMemoryLimit(spec string) (int64, error) {
+	s := strings.ToLower(strings.TrimSpace(spec))
+	if s == "" {
+		return 0, nil
+	}
+	var mult float64 = 1
+	switch {
+	case strings.HasSuffix(s, "gb"):
+		mult, s = 1<<30, strings.TrimSuffix(s, "gb")
+	case strings.HasSuffix(s, "g"):
+		mult, s = 1<<30, strings.TrimSuffix(s, "g")
+	case strings.HasSuffix(s, "mb"):
+		mult, s = 1<<20, strings.TrimSuffix(s, "mb")
+	case strings.HasSuffix(s, "m"):
+		mult, s = 1<<20, strings.TrimSuffix(s, "m")
+	case strings.HasSuffix(s, "kb"):
+		mult, s = 1<<10, strings.TrimSuffix(s, "kb")
+	case strings.HasSuffix(s, "k"):
+		mult, s = 1<<10, strings.TrimSuffix(s, "k")
+	case strings.HasSuffix(s, "b"):
+		mult, s = 1, strings.TrimSuffix(s, "b")
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0, fmt.Errorf("invalid memory limit %q (use e.g. 256m, 512m, 1g, 2g)", spec)
+	}
+	bytes := int64(v * mult)
+	if bytes < 16<<20 {
+		return 0, fmt.Errorf("memory limit %q is too small (minimum 16m)", spec)
+	}
+	return bytes, nil
+}
+
+// CPUsToNano converts a CPU limit (e.g. 1.5) to Docker NanoCPUs.
+func CPUsToNano(cpus float64) int64 {
+	if cpus <= 0 {
+		return 0
+	}
+	return int64(math.Round(cpus * 1e9))
 }
 
 // appFields is the set of YAML keys an app may use, derived from App's tags.

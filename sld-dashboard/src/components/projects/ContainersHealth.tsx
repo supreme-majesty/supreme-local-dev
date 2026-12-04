@@ -50,8 +50,28 @@ export function ContainersHealth({ project, onChanged }: Props) {
     data?.containers ??
     (project.services ?? []).map((s) => ({ ...s, restart_count: 0, exit_code: 0 }));
 
+  const problems = containers.filter((c) => c.oom_killed || c.crash_loop || c.problem);
+
   return (
     <div className="space-y-2">
+      {problems.length > 0 && (
+        <div className="rounded-md border border-red-500/40 bg-red-500/10 p-3 text-xs text-red-300 space-y-1">
+          <div className="font-semibold flex items-center gap-1.5 text-red-400">
+            <AlertTriangle size={14} />
+            {problems.some((c) => c.oom_killed)
+              ? "Out-of-memory (OOM) kill detected"
+              : problems.some((c) => c.crash_loop)
+                ? "Container crash loop detected"
+                : `${problems.length} container issue${problems.length === 1 ? "" : "s"} detected`}
+          </div>
+          {problems.map((c) => (
+            <p key={c.name} className="text-red-200/90">
+              <code className="font-mono">{c.name}</code>: {c.problem || (c.oom_killed ? "killed for running out of memory" : "unhealthy")}
+              {c.oom_killed && " — raise its Memory cap in Runtime & Debugging below."}
+            </p>
+          ))}
+        </div>
+      )}
       {data && <UsageText usage={data.total} />}
       <ul className="divide-y divide-[var(--border)]">
         {containers.map((c) => (

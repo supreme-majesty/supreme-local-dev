@@ -525,6 +525,16 @@ func (o *Orchestrator) planProject(spec *ProjectSpec) (*projectPlan, error) {
 		if err != nil {
 			return nil, err
 		}
+		memBytes, _ := config.ParseMemoryLimit(cfg.Apps[i].Memory)
+		nanoCPUs := config.CPUsToNano(cfg.Apps[i].CPUs)
+		if memBytes > 0 || nanoCPUs > 0 {
+			for _, c := range appPlan.Containers {
+				if c.Service != docker.ServiceNginx {
+					c.MemoryBytes = memBytes
+					c.NanoCPUs = nanoCPUs
+				}
+			}
+		}
 		plan.containers = append(plan.containers, appPlan.Containers...)
 		plan.volumes = append(plan.volumes, appPlan.Volumes...)
 		if appPlan.Build != nil {
@@ -641,6 +651,8 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 			nets = []string{spec.Identity.NetworkName()}
 		}
 
+		wkMem, _ := config.ParseMemoryLimit(wk.Memory)
+		wkCPUs := config.CPUsToNano(wk.CPUs)
 		out = append(out, &reconcile.DesiredContainer{
 			Name:           spec.Identity.WorkerContainerName(wk.Name),
 			Service:        serviceName,
@@ -653,6 +665,8 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 			Networks:       nets,
 			Mounts:         append([]reconcile.Mount(nil), base.Mounts...),
 			Volumes:        append([]string(nil), base.Volumes...),
+			MemoryBytes:    wkMem,
+			NanoCPUs:       wkCPUs,
 			ExtraHosts:     append([]string(nil), base.ExtraHosts...),
 			RestartPolicy:  "on-failure:5",
 			SkipHealthWait: true,

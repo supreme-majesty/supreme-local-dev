@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,8 +34,11 @@ type appRuntimeView struct {
 	Runtime         string   `json:"runtime"`
 	Version         string   `json:"version,omitempty"`
 	Xdebug          bool     `json:"xdebug"`
+	Memory          string   `json:"memory,omitempty"`
+	CPUs            float64  `json:"cpus,omitempty"`
 	SupportsVersion bool     `json:"supports_version"`
 	SupportsXdebug  bool     `json:"supports_xdebug"`
+	SupportsLimits  bool     `json:"supports_limits"`
 	Versions        []string `json:"versions,omitempty"`
 	HostPath        string   `json:"host_path,omitempty"`
 }
@@ -91,13 +95,17 @@ func (s *Server) buildRuntimeViews(root string, cfg *config.Config) []appRuntime
 				effectiveVersion = def
 			}
 		}
+		supportsLimits := app.Runtime != config.RuntimeProxy && app.Runtime != config.RuntimeCompose
 		out = append(out, appRuntimeView{
 			Name:            app.Name,
 			Runtime:         app.Runtime,
 			Version:         effectiveVersion,
 			Xdebug:          app.Xdebug,
+			Memory:          app.Memory,
+			CPUs:            app.CPUs,
 			SupportsVersion: len(versions) > 0,
 			SupportsXdebug:  app.Runtime == config.RuntimePHP,
+			SupportsLimits:  supportsLimits,
 			Versions:        versions,
 			HostPath:        hostPath,
 		})
@@ -126,7 +134,7 @@ func (s *Server) handleGetRuntime(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *bool) ([]byte, error) {
+func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *bool, memory *string, cpus *float64) ([]byte, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("invalid YAML configuration: %w", err)
@@ -194,6 +202,21 @@ func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *boo
 			delKey("xdebug")
 		}
 	}
+	if memory != nil {
+		m := strings.TrimSpace(*memory)
+		if m == "" {
+			delKey("memory")
+		} else {
+			setScalar("memory", "!!str", m)
+		}
+	}
+	if cpus != nil {
+		if *cpus <= 0 {
+			delKey("cpus")
+		} else {
+			setScalar("cpus", "!!float", strconv.FormatFloat(*cpus, 'f', -1, 64))
+		}
+	}
 
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -213,9 +236,11 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		App     string  `json:"app"`
-		Version *string `json:"version"`
-		Xdebug  *bool   `json:"xdebug"`
+		App     string   `json:"app"`
+		Version *string  `json:"version"`
+		Xdebug  *bool    `json:"xdebug"`
+		Memory  *string  `json:"memory"`
+		CPUs    *float64 `json:"cpus"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -226,8 +251,8 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "app is required")
 		return
 	}
-	if req.Version == nil && req.Xdebug == nil {
-		writeError(w, http.StatusBadRequest, "version or xdebug must be provided")
+	if req.Version == nil && req.Xdebug == nil && req.Memory == nil && req.CPUs == nil {
+		writeError(w, http.StatusBadRequest, "version, xdebug, memory, or cpus must be provided")
 		return
 	}
 
@@ -264,7 +289,7 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := setAppRuntimeYAML(old, req.App, req.Version, req.Xdebug)
+	updated, err := setAppRuntimeYAML(old, req.App, req.Version, req.Xdebug, req.Memory, req.CPUs)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return

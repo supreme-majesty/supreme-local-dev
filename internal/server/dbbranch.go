@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -116,6 +117,7 @@ func (s *Server) registerDBBranches(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v2/projects/{id}/db/branch", s.handleDBBranch)
 	mux.HandleFunc("POST /api/v2/projects/{id}/db/drop", s.handleDBDropBranch)
 	mux.HandleFunc("POST /api/v2/projects/{id}/db/use", s.handleDBUse)
+	mux.HandleFunc("GET /api/v2/projects/{id}/db/checkpoints/{cp}/download", s.handleDBDownloadCheckpoint)
 	mux.HandleFunc("DELETE /api/v2/projects/{id}/db/checkpoints/{cp}", s.handleDBDeleteCheckpoint)
 }
 
@@ -944,6 +946,30 @@ func (s *Server) handleDBUse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"env_file": pc.envFile, "database": body.Database})
+}
+
+func (s *Server) handleDBDownloadCheckpoint(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, ok := s.lookup(id); !ok {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	cp, file, err := s.checkpointByID(id, r.PathValue("cp"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	safeDB := regexp.MustCompile(`[^a-zA-Z0-9._-]+`).ReplaceAllString(cp.Database, "_")
+	if safeDB == "" {
+		safeDB = "database"
+	}
+	filename := fmt.Sprintf("%s-%s.sql.gz", safeDB, cp.ID)
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if disp := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); disp != "" {
+		w.Header().Set("Content-Disposition", disp)
+	}
+	http.ServeFile(w, r, file)
 }
 
 func (s *Server) handleDBDeleteCheckpoint(w http.ResponseWriter, r *http.Request) {

@@ -268,6 +268,12 @@ func (e *DockerEngine) CreateContainer(ctx context.Context, desired *reconcile.D
 		ExtraHosts:    desired.ExtraHosts,
 		RestartPolicy: parseRestartPolicy(desired.RestartPolicy),
 	}
+	if desired.MemoryBytes > 0 {
+		hostConfig.Memory = desired.MemoryBytes
+	}
+	if desired.NanoCPUs > 0 {
+		hostConfig.NanoCPUs = desired.NanoCPUs
+	}
 	if len(desired.LogOptions) > 0 {
 		hostConfig.LogConfig = container.LogConfig{Type: "json-file", Config: desired.LogOptions}
 	}

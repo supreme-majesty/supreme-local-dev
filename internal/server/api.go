@@ -124,6 +124,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerMail(mux)
 	s.registerRuntimeSettings(mux)
 	s.registerWorkers(mux)
+	s.registerBlueprints(mux)
+	s.registerChecklist(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own

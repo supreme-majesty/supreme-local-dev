@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, Database, GitBranch, History, Trash2, Undo2 } from "lucide-react";
+import { Camera, Database, Download, GitBranch, History, Trash2, Undo2 } from "lucide-react";
 import {
   ApiError,
   v2,
@@ -127,6 +127,7 @@ export function DatabaseBranches({ project, onRestart }: Props) {
       {servers.map((srv) => (
         <ServerCard
           key={srv.container}
+          projectId={project.id}
           server={srv}
           envFile={data?.env_file}
           checkpoints={checkpoints.filter((c) => c.container === srv.container)}
@@ -263,11 +264,13 @@ export function DatabaseBranches({ project, onRestart }: Props) {
 }
 
 function ServerCard({
+  projectId,
   server: srv,
   envFile,
   checkpoints,
   onDialog,
 }: {
+  projectId: string;
   server: DBServer;
   envFile?: string;
   checkpoints: DBCheckpoint[];
@@ -388,6 +391,14 @@ function ServerCard({
                 <span className="text-xs text-[var(--muted-foreground)]">{formatBytes(c.size)}</span>
               </span>
               <span className="flex gap-1.5">
+                <a
+                  href={v2.dbCheckpointDownloadUrl(projectId, c.id)}
+                  download
+                  title="Download compressed SQL dump (.sql.gz)"
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--border)] px-2.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                >
+                  <Download size={13} /> Export
+                </a>
                 <Button size="sm" variant="secondary" disabled={!running} onClick={() => onDialog({ kind: "restore", checkpoint: c })}>
                   <Undo2 size={14} /> Restore
                 </Button>

@@ -67,7 +67,17 @@ var templates = []template{
 }
 
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, templates)
+	all := make([]template, 0, len(templates)+4)
+	all = append(all, templates...)
+	for _, bp := range s.loadBlueprints() {
+		all = append(all, template{
+			ID:          "blueprint:" + bp.ID,
+			Name:        bp.Name,
+			Description: bp.Description,
+			Icon:        "blueprint",
+		})
+	}
+	writeJSON(w, http.StatusOK, all)
 }
 
 var projectNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
@@ -100,6 +110,16 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	for _, t := range templates {
 		known = known || t.ID == req.Type
 	}
+	var bp *Blueprint
+	if !known && strings.HasPrefix(req.Type, "blueprint:") {
+		loaded, err := s.getBlueprint(strings.TrimPrefix(req.Type, "blueprint:"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, "blueprint not found: "+req.Type)
+			return
+		}
+		bp = loaded
+		known = true
+	}
 	if !known {
 		writeError(w, http.StatusBadRequest, "unsupported project type: "+req.Type)
 		return
@@ -122,7 +142,20 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	job, err := s.jobs.Start("create", "", func(ctx context.Context, job *Job) error {
 		defer s.invalidateScan()
 		fmt.Fprintf(job, "[SLD] Creating %s project %s in %s\n", req.Type, req.Name, base)
-		if err := s.scaffold(ctx, job, req.Type, base, req.Name, req.Repository); err != nil {
+		if bp != nil {
+			files := map[string]string{
+				".sld/config.yaml": renderBlueprintConfig(bp, req.Name, config.DefaultTLD()),
+				"README.md":        fmt.Sprintf("# %s\n\nCreated from SLD blueprint **%s**.\n", req.Name, bp.Name),
+			}
+			if bp.EnvExample != "" {
+				files[".env.example"] = bp.EnvExample
+				files[".env"] = bp.EnvExample
+			}
+			if err := s.writeScaffoldFiles(ctx, job, base, req.Name, files); err != nil {
+				s.cleanupIncompleteScaffold(job, base, req.Name, target)
+				return err
+			}
+		} else if err := s.scaffold(ctx, job, req.Type, base, req.Name, req.Repository); err != nil {
 			s.cleanupIncompleteScaffold(job, base, req.Name, target)
 			return err
 		}

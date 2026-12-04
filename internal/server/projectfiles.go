@@ -42,6 +42,9 @@ func (s *Server) registerProjectFiles(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v2/projects/{id}/file", s.handleWriteFile)
 	mux.HandleFunc("GET /api/v2/projects/{id}/env", s.handleListEnv)
 	mux.HandleFunc("PUT /api/v2/projects/{id}/env", s.handleWriteEnv)
+	mux.HandleFunc("GET /api/v2/projects/{id}/env/diff", s.handleEnvDiff)
+	mux.HandleFunc("POST /api/v2/projects/{id}/env/sync", s.handleEnvSync)
+	mux.HandleFunc("POST /api/v2/projects/{id}/env/inject-plugin", s.handleEnvInjectPlugin)
 	mux.HandleFunc("GET /api/v2/projects/{id}/env/backups", s.handleEnvBackups)
 	mux.HandleFunc("POST /api/v2/projects/{id}/env/restore", s.handleEnvRestore)
 }

@@ -247,6 +247,14 @@ func Validate(cfg *Config) error {
 			fail("%s: app names must be lowercase letters, digits or '-', start with a letter, max 20 chars", path)
 		}
 		validateApp(path, &app, fail)
+		if app.Memory != "" {
+			if _, err := ParseMemoryLimit(app.Memory); err != nil {
+				fail("%s.memory: %v", path, err)
+			}
+		}
+		if app.CPUs < 0 || app.CPUs > 64 {
+			fail("%s.cpus: must be between 0 and 64", path)
+		}
 		if app.Domain != "" {
 			if !hostnamePattern.MatchString(app.Domain) {
 				fail("%s.domain: %q is not a valid host name", path, app.Domain)

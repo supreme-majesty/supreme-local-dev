@@ -8,7 +8,10 @@ import {
   LayoutGrid,
   HardDrive,
   Search,
+  Trash2,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { v2 } from "@/api/v2";
 import {
   useDirectories,
   useSldState,
@@ -56,6 +59,7 @@ export function CreateProjectModal({
   const [repository, setRepository] = useState("");
   const [startAfter, setStartAfter] = useState(true);
 
+  const queryClient = useQueryClient();
   const { data: templates = [] } = useTemplates();
 
   // Location Management
@@ -395,35 +399,71 @@ export function CreateProjectModal({
             Project Type
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {templates.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setType(t.id);
-                  setStartAfter(t.id !== "custom");
-                }}
-                className={`flex items-center px-3 py-2.5 rounded-lg border text-sm transition-all text-left ${
-                  type === t.id
-                    ? "border-[var(--primary)] bg-[var(--primary)]/5 ring-1 ring-[var(--primary)]"
-                    : "border-[var(--border)] hover:border-[var(--primary)]/50 hover:bg-[var(--muted)]/50"
-                }`}
-              >
+            {templates.map((t) => {
+              const isBlueprint = t.id.startsWith("blueprint:");
+              const bpId = isBlueprint ? t.id.slice("blueprint:".length) : "";
+              return (
                 <div
-                  className={`w-2 h-2 rounded-full mr-2 ${
+                  key={t.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    setType(t.id);
+                    setStartAfter(t.id !== "custom");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setType(t.id);
+                      setStartAfter(t.id !== "custom");
+                    }
+                  }}
+                  className={`flex items-center justify-between px-3 py-2.5 rounded-lg border text-sm transition-all text-left cursor-pointer ${
                     type === t.id
-                      ? "bg-[var(--primary)]"
-                      : "bg-[var(--muted-foreground)]/30"
+                      ? "border-[var(--primary)] bg-[var(--primary)]/5 ring-1 ring-[var(--primary)]"
+                      : "border-[var(--border)] hover:border-[var(--primary)]/50 hover:bg-[var(--muted)]/50"
                   }`}
-                />
-                <div className="flex flex-col">
-                  <span>{t.name}</span>
-                  <span className="text-[10px] text-[var(--muted-foreground)] line-clamp-1">
-                    {t.description}
-                  </span>
+                >
+                  <div className="flex items-center min-w-0">
+                    <div
+                      className={`w-2 h-2 rounded-full mr-2 shrink-0 ${
+                        type === t.id
+                          ? "bg-[var(--primary)]"
+                          : "bg-[var(--muted-foreground)]/30"
+                      }`}
+                    />
+                    <div className="flex flex-col min-w-0">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <span className="truncate">{t.name}</span>
+                        {isBlueprint && (
+                          <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 shrink-0">
+                            Blueprint
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-[10px] text-[var(--muted-foreground)] line-clamp-1">
+                        {t.description}
+                      </span>
+                    </div>
+                  </div>
+                  {isBlueprint && (
+                    <button
+                      type="button"
+                      title="Delete blueprint"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        await v2.deleteBlueprint(bpId).catch(() => undefined);
+                        if (type === t.id) setType("laravel");
+                        queryClient.invalidateQueries({ queryKey: ["templates"] });
+                      }}
+                      className="p-1 rounded text-[var(--muted-foreground)] hover:text-red-400 hover:bg-red-500/10 shrink-0 ml-1"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
                 </div>
-              </button>
-            ))}
+              );
+            })}
           </div>
         </div>
 

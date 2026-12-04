@@ -68,6 +68,9 @@ type DesiredContainer struct {
 	// for containers that log a lot (the router's access log). Empty: Docker's
 	// defaults.
 	LogOptions map[string]string
+	// MemoryBytes and NanoCPUs apply optional Docker cgroup resource limits (0 = unlimited).
+	MemoryBytes int64
+	NanoCPUs    int64
 }
 
 // ActualContainer represents the current state of a container in Docker.
