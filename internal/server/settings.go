@@ -30,6 +30,15 @@ type Settings struct {
 	// without Docker files: a project folder itself (linked) or a folder of
 	// projects (parked).
 	Parked []string `json:"parked,omitempty"`
+	// AutoSleepMinutes stops a running project after this many minutes
+	// without a request through the router (0 = off).
+	AutoSleepMinutes int `json:"auto_sleep_minutes,omitempty"`
+	// SleepExempt lists projects (by id) auto-sleep never stops, e.g. ones
+	// that only run queue workers and get no HTTP traffic.
+	SleepExempt map[string]bool `json:"sleep_exempt,omitempty"`
+	// DefaultEditor is the preferred editor ID (e.g. "vscode", "cursor") for
+	// one-click "Open in editor" on the Projects page ("" = ask every time).
+	DefaultEditor string `json:"default_editor,omitempty"`
 }
 
 // SiteMeta is how a project is labelled on the Sites page.
@@ -88,6 +97,10 @@ func (st *settingsStore) copyLocked() Settings {
 	for k, v := range st.s.Running {
 		c.Running[k] = v
 	}
+	c.SleepExempt = make(map[string]bool, len(st.s.SleepExempt))
+	for k, v := range st.s.SleepExempt {
+		c.SleepExempt[k] = v
+	}
 	c.Parked = append([]string(nil), st.s.Parked...)
 	c.SiteMeta = make(map[string]SiteMeta, len(st.s.SiteMeta))
 	for k, v := range st.s.SiteMeta {
@@ -109,6 +122,11 @@ func (st *settingsStore) Update(fn func(*Settings)) (Settings, error) {
 	for id, on := range st.s.Running {
 		if !on {
 			delete(st.s.Running, id)
+		}
+	}
+	for id, on := range st.s.SleepExempt {
+		if !on {
+			delete(st.s.SleepExempt, id)
 		}
 	}
 	data, err := json.MarshalIndent(st.s, "", "  ")

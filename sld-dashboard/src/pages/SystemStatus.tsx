@@ -1,15 +1,71 @@
 import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
-import { Activity, Play, Square, RotateCw, Server } from "lucide-react";
+import { Activity, Play, Square, RotateCw, Server, HardDrive, ShieldCheck, Trash2, Loader2 } from "lucide-react";
 import { api } from "@/api/daemon";
 import type { ServiceStatus, HealthCheck } from "@/api/daemon";
+import { v2, type DiskCategory } from "@/api/v2";
+import { useToast } from "@/hooks/useToast";
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let val = bytes;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i++;
+  }
+  return `${val >= 100 || i === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[i]}`;
+}
 
 export default function SystemStatus() {
+  const queryClient = useQueryClient();
+  const { success, error: toastError } = useToast();
   const [services, setServices] = useState<ServiceStatus[]>([]);
   const [health, setHealth] = useState<HealthCheck[]>([]);
   const [loading, setLoading] = useState(false);
+
+  const [pruneDangling, setPruneDangling] = useState(true);
+  const [pruneBuildCache, setPruneBuildCache] = useState(true);
+  const [pruneStopped, setPruneStopped] = useState(false);
+  const [pruning, setPruning] = useState(false);
+
+  const diskQuery = useQuery({
+    queryKey: ["v2", "system", "disk"],
+    queryFn: v2.diskUsage,
+    staleTime: 30000,
+  });
+
+  const handlePrune = async () => {
+    if (!pruneDangling && !pruneBuildCache && !pruneStopped) return;
+    setPruning(true);
+    try {
+      const res = await v2.pruneDisk({
+        dangling_images: pruneDangling,
+        build_cache: pruneBuildCache,
+        stopped_containers: pruneStopped,
+      });
+      const r = res.result;
+      const parts: string[] = [];
+      if (r.images_deleted > 0) parts.push(`${r.images_deleted} dangling image${r.images_deleted === 1 ? "" : "s"}`);
+      if (r.build_cache_deleted > 0) parts.push(`${r.build_cache_deleted} cache entr${r.build_cache_deleted === 1 ? "y" : "ies"}`);
+      if (r.containers_deleted > 0) parts.push(`${r.containers_deleted} stopped container${r.containers_deleted === 1 ? "" : "s"}`);
+      const detail =
+        r.total_reclaimed_bytes > 0
+          ? `Reclaimed ${formatBytes(r.total_reclaimed_bytes)}${parts.length ? ` (${parts.join(", ")})` : ""}`
+          : "Docker is already clean — nothing to reclaim";
+      success("Docker cleanup complete", detail);
+      queryClient.invalidateQueries({ queryKey: ["v2", "system", "disk"] });
+      await fetchData();
+    } catch (e) {
+      toastError("Cleanup failed", (e as Error).message);
+    } finally {
+      setPruning(false);
+    }
+  };
 
   const fetchData = async () => {
     try {
@@ -56,7 +112,7 @@ export default function SystemStatus() {
             Monitor and control core system services.
           </p>
         </div>
-        <Button onClick={() => fetchData()} variant="outline" size="sm">
+        <Button onClick={() => { fetchData(); diskQuery.refetch(); }} variant="outline" size="sm">
           <RotateCw className="w-4 h-4 mr-2" />
           Refresh
         </Button>
@@ -182,6 +238,129 @@ export default function SystemStatus() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Docker Disk & Safe Cleanup */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center text-[var(--foreground)]">
+              <HardDrive className="w-5 h-5 mr-2 text-blue-400" />
+              Docker Disk Usage &amp; Safe Cleanup
+            </CardTitle>
+            {diskQuery.data?.supported && (
+              <div className="flex items-center gap-3 text-xs text-[var(--muted-foreground)]">
+                <span>
+                  Total: <strong className="text-[var(--foreground)] font-mono">{formatBytes(diskQuery.data.total_bytes ?? 0)}</strong>
+                </span>
+                <span>
+                  Reclaimable: <strong className="text-amber-400 font-mono">{formatBytes(diskQuery.data.reclaimable_bytes ?? 0)}</strong>
+                </span>
+              </div>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {diskQuery.isLoading ? (
+            <div className="flex items-center gap-2 py-4 text-sm text-[var(--muted-foreground)]">
+              <Loader2 className="w-4 h-4 animate-spin" /> Inspecting Docker storage…
+            </div>
+          ) : diskQuery.error ? (
+            <p className="text-sm text-red-400">
+              Could not inspect Docker disk usage: {(diskQuery.error as Error).message}
+            </p>
+          ) : !diskQuery.data?.supported ? (
+            <p className="text-sm text-[var(--muted-foreground)]">
+              Docker disk inspection is not available in this environment.
+            </p>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(
+                  [
+                    { label: "Images", cat: diskQuery.data.images, note: "dangling reclaimable" },
+                    { label: "Build Cache", cat: diskQuery.data.build_cache, note: "unused cache" },
+                    { label: "Containers", cat: diskQuery.data.containers, note: "stopped writable layers" },
+                    { label: "Volumes", cat: diskQuery.data.volumes, protected: true, note: "protected (DB data)" },
+                  ] as { label: string; cat?: DiskCategory; protected?: boolean; note: string }[]
+                ).map((item) => (
+                  <div
+                    key={item.label}
+                    className="p-3.5 rounded-lg bg-[var(--card-hover)] border border-[var(--border)] space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-sm font-medium text-[var(--foreground)]">{item.label}</span>
+                      <span className="text-xs font-mono text-[var(--muted-foreground)]">
+                        {item.cat?.active_count ?? 0}/{item.cat?.total_count ?? 0} active
+                      </span>
+                    </div>
+                    <div className="text-lg font-bold font-mono text-[var(--foreground)]">
+                      {formatBytes(item.cat?.total_bytes ?? 0)}
+                    </div>
+                    {item.protected ? (
+                      <div className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
+                        <ShieldCheck className="w-3.5 h-3.5" /> Protected — never auto-pruned
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-[var(--muted-foreground)]">
+                        <span className={item.cat?.reclaimable_bytes ? "text-amber-400 font-mono" : "font-mono"}>
+                          {formatBytes(item.cat?.reclaimable_bytes ?? 0)}
+                        </span>{" "}
+                        {item.note}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-[var(--border)]">
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--foreground)]">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pruneDangling}
+                      onChange={(e) => setPruneDangling(e.target.checked)}
+                    />
+                    Dangling images
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pruneBuildCache}
+                      onChange={(e) => setPruneBuildCache(e.target.checked)}
+                    />
+                    Build cache
+                  </label>
+                  <label
+                    className="flex items-center gap-2 cursor-pointer"
+                    title="Removes stopped containers only; project databases live in named volumes and stay intact"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={pruneStopped}
+                      onChange={(e) => setPruneStopped(e.target.checked)}
+                    />
+                    Stopped containers
+                  </label>
+                </div>
+
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={pruning || (!pruneDangling && !pruneBuildCache && !pruneStopped)}
+                  onClick={handlePrune}
+                >
+                  {pruning ? (
+                    <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-4 h-4 mr-1.5" />
+                  )}
+                  {pruning ? "Cleaning…" : "Clean Up Selected"}
+                </Button>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }

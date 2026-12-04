@@ -14,15 +14,30 @@ import {
   Stethoscope,
   RefreshCw,
   ExternalLink,
+  Play,
+  Square,
+  RotateCw,
+  ScrollText,
+  TerminalSquare,
+  Code2,
+  Mail,
+  Database,
+  Activity,
+  Wrench,
+  FileText,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
+import { v2, type ProjectView, type ProjectAction } from "@/api/v2";
+import { useEditors, useOpenInEditorMutation } from "@/hooks/use-daemon";
+import { useToast } from "@/hooks/useToast";
 
 interface CommandItem {
   id: string;
   label: string;
   description?: string;
   icon: React.ElementType;
-  category: "navigation" | "php" | "services" | "sites" | "actions";
+  category: "navigation" | "php" | "services" | "projects" | "sites" | "actions";
   action: () => void | Promise<void>;
   keywords?: string[];
 }
@@ -42,16 +57,41 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const [projects, setProjects] = useState<ProjectView[]>([]);
+  const [defaultEditorId, setDefaultEditorId] = useState<string>("");
+  const { data: editors = [] } = useEditors();
+  const openEditor = useOpenInEditorMutation();
 
-  // Fetch sites for dynamic commands
+  // Fetch sites and projects for dynamic commands
   useEffect(() => {
     if (isOpen) {
       fetch("/api/sites")
         .then((res) => res.json())
         .then((data) => setSites(data || []))
         .catch(console.error);
+      v2.projects()
+        .then((data) => setProjects(data || []))
+        .catch(console.error);
+      v2.settings()
+        .then((s) => setDefaultEditorId(s.default_editor || ""))
+        .catch(() => undefined);
     }
   }, [isOpen]);
+
+  const runProjectAction = async (project: ProjectView, action: ProjectAction) => {
+    const verb = { setup: "Setting up", start: "Starting", stop: "Stopping", restart: "Restarting", destroy: "Removing" }[action];
+    try {
+      await v2.action(project.id, action);
+      toast("info", `${verb} ${project.name}…`, "Progress is shown on the project page.");
+    } catch (e) {
+      toast("error", `Could not ${action} ${project.name}`, (e as Error).message);
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+      queryClient.invalidateQueries({ queryKey: ["v2", "project", project.id] });
+    }
+  };
 
   // Define static commands
   const staticCommands: CommandItem[] = [
@@ -122,6 +162,47 @@ export function CommandPalette() {
       category: "navigation",
       action: () => navigate("/doctor"),
       keywords: ["health", "diagnostics"],
+    },
+    {
+      id: "nav-database",
+      label: "Go to Database",
+      icon: Database,
+      category: "navigation",
+      action: () => navigate("/database"),
+      keywords: ["db", "mysql", "postgres", "sql", "studio"],
+    },
+    {
+      id: "nav-mail",
+      label: "Go to Mail",
+      description: "Caught outgoing email",
+      icon: Mail,
+      category: "navigation",
+      action: () => navigate("/mail"),
+      keywords: ["inbox", "mailpit", "email", "smtp"],
+    },
+    {
+      id: "nav-logs",
+      label: "Go to Logs",
+      icon: FileText,
+      category: "navigation",
+      action: () => navigate("/logs"),
+      keywords: ["output", "errors"],
+    },
+    {
+      id: "nav-system",
+      label: "Go to System Status",
+      icon: Activity,
+      category: "navigation",
+      action: () => navigate("/system"),
+      keywords: ["cpu", "memory", "docker", "resources"],
+    },
+    {
+      id: "nav-setup",
+      label: "Go to Setup",
+      icon: Wrench,
+      category: "navigation",
+      action: () => navigate("/setup"),
+      keywords: ["dns", "https", "certificate", "router", "install"],
     },
 
     // Services
@@ -200,17 +281,111 @@ export function CommandPalette() {
     },
   ]);
 
-  const allCommands = [...staticCommands, ...siteCommands];
+  // Build per-project lifecycle, logs, shell and editor commands (V2 projects)
+  const projectCommands: CommandItem[] = projects
+    .filter((p) => p.status !== "undetected" && p.status !== "invalid")
+    .flatMap((p) => {
+      const where = p.apps?.[0]?.domain || p.folder;
+      const live = p.status === "running" || p.status === "partial";
+      const cmds: CommandItem[] = [
+        {
+          id: `project-${p.id}`,
+          label: `${p.name}: open project`,
+          description: where,
+          icon: FolderOpen,
+          category: "projects",
+          action: () => navigate(`/projects/${encodeURIComponent(p.id)}`),
+          keywords: ["details", "overview", p.folder],
+        },
+      ];
+      if (!p.configured) {
+        cmds.push({
+          id: `setup-${p.id}`,
+          label: `Set up ${p.name}`,
+          description: "Write .sld/config.yaml",
+          icon: Wrench,
+          category: "projects",
+          action: () => runProjectAction(p, "setup"),
+          keywords: ["configure", "init", p.folder],
+        });
+      } else if (live) {
+        cmds.push(
+          {
+            id: `stop-${p.id}`,
+            label: `Stop ${p.name}`,
+            description: `${p.running}/${p.containers} containers running`,
+            icon: Square,
+            category: "projects",
+            action: () => runProjectAction(p, "stop"),
+            keywords: ["down", "halt", "free memory", p.folder],
+          },
+          {
+            id: `restart-${p.id}`,
+            label: `Restart ${p.name}`,
+            icon: RotateCw,
+            category: "projects",
+            action: () => runProjectAction(p, "restart"),
+            keywords: ["reload", "reboot", p.folder],
+          },
+        );
+      } else {
+        cmds.push({
+          id: `start-${p.id}`,
+          label: `Start ${p.name}`,
+          description: where,
+          icon: Play,
+          category: "projects",
+          action: () => runProjectAction(p, "start"),
+          keywords: ["up", "run", "boot", p.folder],
+        });
+      }
+      cmds.push(
+        {
+          id: `logs-${p.id}`,
+          label: `${p.name}: logs`,
+          icon: ScrollText,
+          category: "projects",
+          action: () => navigate(`/projects/${encodeURIComponent(p.id)}?tab=logs`),
+          keywords: ["output", "errors", "tail", p.folder],
+        },
+        {
+          id: `shell-${p.id}`,
+          label: `${p.name}: shell`,
+          description: "Interactive terminal in the app container",
+          icon: TerminalSquare,
+          category: "projects",
+          action: () => navigate(`/projects/${encodeURIComponent(p.id)}?tab=shell`),
+          keywords: ["terminal", "console", "exec", "tinker", p.folder],
+        },
+      );
+      if (p.path) {
+        const orderedEditors = defaultEditorId
+          ? [...editors].sort((a, b) => Number(b.id === defaultEditorId) - Number(a.id === defaultEditorId))
+          : editors;
+        for (const ed of orderedEditors) {
+          cmds.push({
+            id: `editor-${ed.id}-${p.id}`,
+            label: `Open ${p.name} in ${ed.name}`,
+            description: ed.id === defaultEditorId ? `${p.path} (default)` : p.path,
+            icon: Code2,
+            category: "projects",
+            action: () => openEditor.mutate({ path: p.path!, editor: ed.id }),
+            keywords: ["editor", "code", "ide", ed.id, p.folder],
+          });
+        }
+      }
+      return cmds;
+    });
 
-  // Filter commands based on search
+  const allCommands = [...staticCommands, ...projectCommands, ...siteCommands];
+
+  // Filter commands: every word typed must match the label, description or a keyword,
+  // so "stop insight" or "logs api" narrow to one command.
+  const terms = search.toLowerCase().split(/\s+/).filter(Boolean);
   const filteredCommands = allCommands.filter((cmd) => {
-    if (!search) return true;
-    const searchLower = search.toLowerCase();
-    return (
-      cmd.label.toLowerCase().includes(searchLower) ||
-      cmd.description?.toLowerCase().includes(searchLower) ||
-      cmd.keywords?.some((k) => k.includes(searchLower))
-    );
+    if (terms.length === 0) return true;
+    const haystack = [cmd.label, cmd.description ?? "", ...(cmd.keywords ?? [])].join(" ").toLowerCase();
+    return terms.every((t) => haystack.includes(t));
   });
 
   // Group by category
@@ -220,10 +395,14 @@ export function CommandPalette() {
     return acc;
   }, {} as Record<string, CommandItem[]>);
 
+  // Keyboard selection follows the on-screen (grouped) order.
+  const orderedCommands = Object.values(groupedCommands).flat();
+
   const categoryLabels: Record<string, string> = {
     navigation: "Navigation",
     php: "PHP",
     services: "Services",
+    projects: "Projects",
     sites: "Sites",
     actions: "Actions",
   };
@@ -257,17 +436,17 @@ export function CommandPalette() {
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         setSelectedIndex((prev) =>
-          Math.min(prev + 1, filteredCommands.length - 1)
+          Math.min(prev + 1, orderedCommands.length - 1)
         );
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setSelectedIndex((prev) => Math.max(prev - 1, 0));
-      } else if (e.key === "Enter" && filteredCommands[selectedIndex]) {
+      } else if (e.key === "Enter" && orderedCommands[selectedIndex]) {
         e.preventDefault();
-        executeCommand(filteredCommands[selectedIndex]);
+        executeCommand(orderedCommands[selectedIndex]);
       }
     },
-    [filteredCommands, selectedIndex]
+    [orderedCommands, selectedIndex]
   );
 
   // Execute command

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -28,20 +29,54 @@ func (s *Server) recordRunning(projectID, action string) {
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, publicSettings(s.settings.Get()))
+	writeJSON(w, http.StatusOK, s.settingsView(s.settings.Get()))
+}
+
+// settingsView adds live state to the public settings: whether router
+// traffic is being watched (auto-sleep does nothing without it).
+func (s *Server) settingsView(st Settings) map[string]any {
+	m := publicSettings(st)
+	m["traffic_watch"] = s.activity.watching()
+	return m
+}
+
+func isValidEditorID(id string) bool {
+	if id == "" {
+		return true
+	}
+	for _, ed := range editorSchemes {
+		if ed.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // handlePutSettings updates the global automation switches. Fields that are
 // omitted keep their value.
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		AutoSetup      *bool `json:"auto_setup"`
-		RestoreRunning *bool `json:"restore_running"`
-		AutostartAll   *bool `json:"autostart_all"`
+		AutoSetup      *bool   `json:"auto_setup"`
+		RestoreRunning *bool   `json:"restore_running"`
+		AutostartAll   *bool   `json:"autostart_all"`
+		AutoSleep      *int    `json:"auto_sleep_minutes"`
+		DefaultEditor  *string `json:"default_editor"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
+	}
+	if req.AutoSleep != nil && *req.AutoSleep != 0 && (*req.AutoSleep < minAutoSleepMinutes || *req.AutoSleep > maxAutoSleepMinutes) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("auto_sleep_minutes must be 0 (off) or %d–%d", minAutoSleepMinutes, maxAutoSleepMinutes))
+		return
+	}
+	if req.DefaultEditor != nil {
+		ed := strings.TrimSpace(*req.DefaultEditor)
+		if !isValidEditorID(ed) {
+			writeError(w, http.StatusBadRequest, "unknown editor id: "+ed)
+			return
+		}
+		*req.DefaultEditor = ed
 	}
 	updated, err := s.settings.Update(func(st *Settings) {
 		if req.AutoSetup != nil {
@@ -53,6 +88,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if req.AutostartAll != nil {
 			st.AutostartAll = *req.AutostartAll
 		}
+		if req.AutoSleep != nil {
+			st.AutoSleepMinutes = *req.AutoSleep
+		}
+		if req.DefaultEditor != nil {
+			st.DefaultEditor = *req.DefaultEditor
+		}
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -61,7 +102,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if req.AutoSetup != nil && *req.AutoSetup {
 		s.invalidateScan() // set up newly found projects on the next listing
 	}
-	writeJSON(w, http.StatusOK, publicSettings(updated))
+	writeJSON(w, http.StatusOK, s.settingsView(updated))
 }
 
 // handleAutostart turns "start with SLD" on or off for one project.
@@ -92,6 +133,9 @@ func publicSettings(st Settings) map[string]any {
 		"auto_setup":      st.AutoSetup,
 		"restore_running": st.RestoreRunning,
 		"autostart_all":   st.AutostartAll,
+		// Auto-sleep needs X-Ray's view of router traffic; without it nothing sleeps.
+		"auto_sleep_minutes": st.AutoSleepMinutes,
+		"default_editor":     st.DefaultEditor,
 	}
 }
 

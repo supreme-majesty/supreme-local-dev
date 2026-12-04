@@ -45,6 +45,8 @@ type Server struct {
 	usage         *usageCache // recent container stats samples
 	xrayReplayURL string      // optional test override for X-Ray replay target
 	mailpitURL    string      // optional test override for Mailpit API base URL
+	activity      *activityTracker // router traffic per host, for auto-sleep
+	captures      *captureStore    // requests captured on Share tunnels (memory only)
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
@@ -66,7 +68,7 @@ func New(opts Options) *Server {
 	if tld, ok := opts.Env.SavedTLD(); ok {
 		config.SetActiveTLD(tld)
 	}
-	return &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, projects: map[string]v2.ScanResult{}}
+	return &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, projects: map[string]v2.ScanResult{}}
 }
 
 // Register adds the /api/v2 routes to mux.
@@ -80,6 +82,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/system/ca.crt", s.handleCACert)
 	s.registerRouterPorts(mux)
 	s.registerTLD(mux)
+	s.registerDisk(mux)
 
 	mux.HandleFunc("GET /api/v2/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/v2/projects/{id}", s.handleProject)
@@ -97,6 +100,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/system/open-editor", s.handleOpenEditor)
 
 	mux.HandleFunc("POST /api/v2/projects/{id}/autostart", s.handleAutostart)
+	mux.HandleFunc("POST /api/v2/projects/{id}/sleep-exempt", s.handleSleepExempt)
+	mux.HandleFunc("POST /api/v2/projects/bulk", s.handleBulkAction)
 	mux.HandleFunc("GET /api/v2/settings", s.handleGetSettings)
 	mux.HandleFunc("PUT /api/v2/settings", s.handlePutSettings)
 
@@ -153,6 +158,10 @@ type ProjectView struct {
 	Tags       []string     `json:"tags,omitempty"`
 	Category   string       `json:"category,omitempty"`
 	Ghost      bool         `json:"ghost,omitempty"`
+	// SleepExempt: auto-sleep never stops this project.
+	SleepExempt bool `json:"sleep_exempt,omitempty"`
+	// AutoSlept: auto-sleep stopped it (no requests for a while) and it has not run since.
+	AutoSlept bool `json:"auto_slept,omitempty"`
 }
 
 // AppView is one app of a project with its URL.
@@ -207,6 +216,8 @@ func (s *Server) view(ctx context.Context, r v2.ScanResult) ProjectView {
 		v.ID = id.ID
 		v.JobID = s.jobs.Running(id.ID)
 		v.Autostart = st.Autostart[id.ID]
+		v.SleepExempt = st.SleepExempt[id.ID]
+		v.AutoSlept = s.activity.sleptAt(id.ID) != (time.Time{})
 	}
 	if _, err := os.Stat(filepath.Join(r.Root, ghostMarker)); err == nil {
 		v.Ghost = true
@@ -335,6 +346,44 @@ func (s *Server) handleProjectAction(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 
+	fn := s.projectActionFunc(p, action, body.RemoveVolumes)
+	if fn == nil {
+		writeError(w, http.StatusNotFound, "unknown action "+action)
+		return
+	}
+	job, err := s.startProjectJob(id, action, fn)
+	var busy ErrBusy
+	if errors.As(err, &busy) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "job_id": busy.JobID})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	view, _ := job.Snapshot(0)
+	writeJSON(w, http.StatusAccepted, view)
+}
+
+// startProjectJob runs a lifecycle action as the project's job, remembering
+// the running state and forcing a rescan when it finishes.
+func (s *Server) startProjectJob(id, action string, fn func(ctx context.Context, job *Job) error) (*Job, error) {
+	return s.jobs.Start(action, id, func(ctx context.Context, job *Job) error {
+		err := fn(ctx, job)
+		if err == nil {
+			s.recordRunning(id, action)
+			if action == "start" || action == "restart" {
+				s.activity.clearSlept(id)
+			}
+		}
+		s.invalidateScan() // status/config changed: rescan on next list
+		return err
+	})
+}
+
+// projectActionFunc returns the job body for a lifecycle action, or nil for
+// an unknown action.
+func (s *Server) projectActionFunc(p v2.ScanResult, action string, removeVolumes bool) func(ctx context.Context, job *Job) error {
 	var fn func(ctx context.Context, job *Job) error
 	switch action {
 	case "setup":
@@ -367,34 +416,10 @@ func (s *Server) handleProjectAction(w http.ResponseWriter, r *http.Request) {
 		}
 	case "destroy":
 		fn = func(ctx context.Context, job *Job) error {
-			return s.newRunner(job).Destroy(ctx, p.Root, body.RemoveVolumes, true)
+			return s.newRunner(job).Destroy(ctx, p.Root, removeVolumes, true)
 		}
-	default:
-		writeError(w, http.StatusNotFound, "unknown action "+action)
-		return
 	}
-
-	job, err := s.jobs.Start(action, id, func(ctx context.Context, job *Job) error {
-		err := fn(ctx, job)
-		if err == nil {
-			s.recordRunning(id, action)
-		}
-		s.mu.Lock()
-		s.scannedAt = time.Time{} // status/config changed: rescan on next list
-		s.mu.Unlock()
-		return err
-	})
-	var busy ErrBusy
-	if errors.As(err, &busy) {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "job_id": busy.JobID})
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	view, _ := job.Snapshot(0)
-	writeJSON(w, http.StatusAccepted, view)
+	return fn
 }
 
 // handleLogs returns (or with follow=1 streams) the logs of a project container.
@@ -552,6 +577,17 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	}
+	if dnsState == "running" {
+		// Running is not enough: the OS resolver needs UDP answers on the host port.
+		orch := orchestrate.NewOrchestrator(s.opts.Engine)
+		orch.SetEnv(env)
+		probeCtx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		if err := orch.CheckDNS(probeCtx); err != nil {
+			dnsState = "unreachable"
+			info["dns_error"] = err.Error()
+		}
+		cancel()
 	}
 	info["router"] = routerState
 	info["dns"] = dnsState

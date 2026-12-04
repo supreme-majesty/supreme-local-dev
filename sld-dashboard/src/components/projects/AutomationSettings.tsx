@@ -3,7 +3,18 @@ import { Zap } from "lucide-react";
 import { v2, type AutomationSettings as Settings } from "@/api/v2";
 import { useToast } from "@/hooks/useToast";
 
-const options: { key: keyof Settings; title: string; description: string; warn?: string }[] = [
+type ToggleKey = "auto_setup" | "restore_running" | "autostart_all";
+
+const sleepChoices = [
+  { value: 0, label: "Off" },
+  { value: 15, label: "15 minutes" },
+  { value: 30, label: "30 minutes" },
+  { value: 60, label: "1 hour" },
+  { value: 120, label: "2 hours" },
+  { value: 240, label: "4 hours" },
+];
+
+const options: { key: ToggleKey; title: string; description: string; warn?: string }[] = [
   {
     key: "auto_setup",
     title: "Set up new projects automatically",
@@ -28,15 +39,28 @@ export function AutomationSettings() {
   const { error: toastError } = useToast();
   const { data } = useQuery({ queryKey: ["v2", "settings"], queryFn: v2.settings });
 
-  const toggle = async (key: keyof Settings, value: boolean) => {
+  const save = async (patch: Partial<Settings>) => {
     try {
-      const updated = await v2.updateSettings({ [key]: value });
+      const updated = await v2.updateSettings(patch);
       queryClient.setQueryData(["v2", "settings"], updated);
-      if (key === "auto_setup" && value) queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+      return true;
     } catch (e) {
       toastError("Could not save setting", (e as Error).message);
+      return false;
     }
   };
+
+  const toggle = async (key: ToggleKey, value: boolean) => {
+    if ((await save({ [key]: value })) && key === "auto_setup" && value) {
+      queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+    }
+  };
+
+  const sleepMinutes = data?.auto_sleep_minutes ?? 0;
+  // Keep a custom value (set through the API) selectable.
+  const choices = sleepChoices.some((c) => c.value === sleepMinutes)
+    ? sleepChoices
+    : [...sleepChoices, { value: sleepMinutes, label: `${sleepMinutes} minutes` }];
 
   return (
     <div className="rounded-lg border border-[var(--border)] bg-[var(--card)]">
@@ -61,6 +85,34 @@ export function AutomationSettings() {
             />
           </label>
         ))}
+        <div className="flex items-start justify-between gap-4 px-4 py-3">
+          <label htmlFor="auto-sleep" className="cursor-pointer">
+            <span className="block text-sm font-medium text-[var(--foreground)]">Auto-sleep idle projects</span>
+            <span className="block text-xs text-[var(--muted-foreground)]">
+              Stops a running project when none of its domains got a request through the router for this long, to
+              free memory. Start it again from Projects. Mark projects that only run workers as{" "}
+              <span className="text-[var(--foreground)]">Never sleep</span>.
+            </span>
+            {sleepMinutes > 0 && data && !data.traffic_watch && (
+              <span className="block text-xs text-amber-400 mt-0.5">
+                Router traffic is not being followed right now (X-Ray unavailable), so nothing will be put to sleep.
+              </span>
+            )}
+          </label>
+          <select
+            id="auto-sleep"
+            value={sleepMinutes}
+            disabled={!data}
+            onChange={(e) => save({ auto_sleep_minutes: Number(e.target.value) })}
+            className="h-8 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 text-sm text-[var(--foreground)]"
+          >
+            {choices.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </div>
         <p className="px-4 py-3 text-xs text-[var(--muted-foreground)]">
           To start only some projects with SLD, use <span className="text-[var(--foreground)]">Auto start</span> on the
           Projects page. Projects start one at a time; each appears there as a normal start with its output.

@@ -47,6 +47,10 @@ export interface ProjectView {
   category?: string;
   /** Created by Ghost Mode and safe to discard. */
   ghost?: boolean;
+  /** Auto-sleep never stops this project. */
+  sleep_exempt?: boolean;
+  /** Auto-sleep stopped it (no requests for a while) and it has not run since. */
+  auto_slept?: boolean;
 }
 
 /** A workspace project SLD does not detect yet (no Docker files, not parked or linked). */
@@ -68,6 +72,67 @@ export interface AutomationSettings {
   auto_setup: boolean;
   restore_running: boolean;
   autostart_all: boolean;
+  /** Stop projects after this many minutes without a request (0 = off). */
+  auto_sleep_minutes?: number;
+  /** Read-only: SLD is following router traffic (auto-sleep needs it). */
+  traffic_watch?: boolean;
+  /** Preferred code editor ID (empty = ask every time). */
+  default_editor?: string;
+}
+
+export interface DiskCategory {
+  total_count: number;
+  active_count: number;
+  total_bytes: number;
+  reclaimable_bytes: number;
+}
+
+export interface DiskUsageInfo {
+  supported: boolean;
+  images?: DiskCategory;
+  containers?: DiskCategory;
+  volumes?: DiskCategory;
+  build_cache?: DiskCategory;
+  total_bytes?: number;
+  reclaimable_bytes?: number;
+}
+
+export interface DiskPruneOptions {
+  dangling_images: boolean;
+  build_cache: boolean;
+  stopped_containers: boolean;
+}
+
+export interface DiskPruneResult {
+  images_deleted: number;
+  images_reclaimed_bytes: number;
+  build_cache_deleted: number;
+  build_cache_reclaimed_bytes: number;
+  containers_deleted: number;
+  containers_reclaimed_bytes: number;
+  total_reclaimed_bytes: number;
+}
+
+export type BulkAction = "start" | "stop" | "restart";
+
+/** One request captured on a Share tunnel (webhook body capture). */
+export interface ShareCapture {
+  id: string;
+  site: string;
+  domain: string;
+  time: string;
+  method: string;
+  uri: string;
+  status: number;
+  duration_ms: number;
+  public_host: string;
+  content_type?: string;
+  user_agent?: string;
+  body: string;
+  body_bytes: number;
+  /** Too large for the proxy to buffer, so the body was not captured. */
+  body_truncated?: boolean;
+  headers?: Record<string, string>;
 }
 
 export interface JobView {
@@ -98,7 +163,8 @@ export interface SystemInfo {
   http_port: number;
   https_port: number;
   tld: string;
-  dns?: string; // running | exited | missing | disabled | not-needed
+  dns?: string; // running | unreachable | exited | missing | disabled | not-needed
+  dns_error?: string; // why the UDP probe of sld-dns failed (dns === "unreachable")
   dns_port?: number;
   dns_guides?: DNSGuide[];
   workspaces: string[] | null;
@@ -315,6 +381,8 @@ export interface ProjectWorkersInfo {
   apps: string[];
   workers: WorkerView[];
   suggested: WorkerSuggestion[];
+  /** Set when the config is version 1, which cannot hold workers. */
+  needs_upgrade?: string;
 }
 
 export class ApiError extends Error {
@@ -365,6 +433,12 @@ export const v2 = {
       method: "POST",
       body: JSON.stringify({ tld, update_projects, restart_running }),
     }),
+  diskUsage: () => request<DiskUsageInfo>("/system/disk"),
+  pruneDisk: (opts: DiskPruneOptions) =>
+    request<{ result: DiskPruneResult; disk?: DiskUsageInfo }>("/system/disk/prune", {
+      method: "POST",
+      body: JSON.stringify(opts),
+    }),
   caCertUrl: "/api/v2/system/ca.crt",
 
   projects: (refresh = false) => request<ProjectView[]>(`/projects${refresh ? "?refresh=1" : ""}`),
@@ -375,6 +449,15 @@ export const v2 = {
       body: JSON.stringify(body || {}),
     }),
   job: (id: string) => request<JobView>(`/jobs/${encodeURIComponent(id)}`),
+
+  /** Starts, stops or restarts several projects one after another (one job). */
+  bulkAction: (ids: string[], action: BulkAction) =>
+    request<JobView>("/projects/bulk", { method: "POST", body: JSON.stringify({ ids, action }) }),
+  setSleepExempt: (id: string, exempt: boolean) =>
+    request<{ id: string; sleep_exempt: boolean }>(`/projects/${encodeURIComponent(id)}/sleep-exempt`, {
+      method: "POST",
+      body: JSON.stringify({ exempt }),
+    }),
 
   settings: () => request<AutomationSettings>("/settings"),
   updateSettings: (patch: Partial<AutomationSettings>) =>
@@ -534,6 +617,14 @@ export const v2 = {
       truncated?: boolean;
     }>("/xray/replay", { method: "POST", body: JSON.stringify(req) }),
 
+  /** Requests captured on Share tunnels with capture on (newest first, memory only). */
+  xrayCaptures: (site?: string) =>
+    request<ShareCapture[]>(`/xray/captures${site ? `?site=${encodeURIComponent(site)}` : ""}`),
+  clearXrayCaptures: (site?: string) =>
+    request<{ success: boolean }>(`/xray/captures${site ? `?site=${encodeURIComponent(site)}` : ""}`, {
+      method: "DELETE",
+    }),
+
   mailSummary: () => request<MailSummary>("/mail/summary"),
   mailMessages: (opts?: { limit?: number; start?: number; query?: string }) => {
     const params = new URLSearchParams();
@@ -551,15 +642,17 @@ export const v2 = {
   },
   mailAttachmentUrl: (id: string, partId: string) =>
     `/api/v2/mail/messages/${encodeURIComponent(id)}/attachment/${encodeURIComponent(partId)}`,
+  /** Without ids, marks every message (the server needs an explicit "all"). */
   mailSetRead: (read: boolean, ids?: string[]) =>
     request<{ success: boolean }>("/mail/read", {
       method: "PUT",
-      body: JSON.stringify({ ids: ids ?? [], read }),
+      body: JSON.stringify(ids ? { ids, read } : { all: true, read }),
     }),
+  /** Without ids, clears the whole inbox (the server needs an explicit "all"). */
   mailDelete: (ids?: string[]) =>
     request<{ success: boolean }>("/mail/messages", {
       method: "DELETE",
-      body: JSON.stringify({ ids: ids ?? [] }),
+      body: JSON.stringify(ids ? { ids } : { all: true }),
     }),
 
   projectRuntime: (id: string) =>

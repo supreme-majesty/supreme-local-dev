@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Editor from "@monaco-editor/react";
 import {
@@ -50,6 +50,8 @@ import { cn } from "@/lib/utils";
 const WebShell = lazy(() => import("@/components/projects/WebShell"));
 
 type Tab = "overview" | "tasks" | "workers" | "shell" | "database" | "config" | "files" | "env" | "logs";
+const TABS: readonly Tab[] = ["overview", "tasks", "workers", "shell", "database", "config", "files", "env", "logs"];
+const isTab = (v: string | null): v is Tab => !!v && (TABS as readonly string[]).includes(v);
 
 const actionLabels: Record<ProjectAction, string> = {
   setup: "Setting up",
@@ -63,7 +65,17 @@ export default function ProjectDetail() {
   const { id = "" } = useParams();
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
-  const [tab, setTab] = useState<Tab>("overview");
+  const [searchParams] = useSearchParams();
+  const locationKey = useLocation().key;
+  const tabParam = searchParams.get("tab");
+  const [tab, setTab] = useState<Tab>(isTab(tabParam) ? tabParam : "overview");
+  // Deep links (?tab=logs from the command palette) also switch tabs when already
+  // on the page: every navigation has a new location key.
+  const [syncedLocation, setSyncedLocation] = useState(locationKey);
+  if (syncedLocation !== locationKey) {
+    setSyncedLocation(locationKey);
+    if (isTab(tabParam)) setTab(tabParam);
+  }
   const [job, setJob] = useState<{ id: string; title: string } | null>(null);
 
   const { data, isLoading, error } = useQuery({

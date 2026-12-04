@@ -16,6 +16,7 @@ import (
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
+	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
 	"github.com/supreme-majesty/supreme-local-dev/internal/server"
 	"github.com/supreme-majesty/supreme-local-dev/pkg/daemon"
 	"github.com/supreme-majesty/supreme-local-dev/pkg/daemon/api"
@@ -73,6 +74,20 @@ the SLD image, or the current folder on a host).`,
 			time.Sleep(3 * time.Second) // let the listener come up first
 			controlPlane.RunStartupTasks(context.Background())
 		}()
+
+		// DNS watchdog: Docker Desktop can drop sld-dns's UDP port forward
+		// (after sleep or a network change) while the container keeps running,
+		// which breaks every *.<tld> lookup. Probe it and restart it if needed.
+		dnsWatch := orchestrate.NewOrchestrator(engine)
+		dnsWatch.SetEnv(env)
+		go dnsWatch.WatchDNS(context.Background(), time.Minute)
+
+		// Auto-sleep: stop projects idle longer than the configured time
+		// (off unless set in Settings; needs the router access log above).
+		go controlPlane.RunAutoSleep(context.Background())
+
+		// Webhook capture: follow share proxies that have capture turned on.
+		go controlPlane.RunShareCaptures(context.Background())
 
 		listen := serveListen
 		if listen == "" {

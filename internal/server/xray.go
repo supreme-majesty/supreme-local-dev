@@ -27,6 +27,8 @@ import (
 
 func (s *Server) registerXRay(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v2/xray/replay", s.handleXRayReplay)
+	mux.HandleFunc("GET /api/v2/xray/captures", s.handleCaptures)
+	mux.HandleFunc("DELETE /api/v2/xray/captures", s.handleClearCaptures)
 }
 
 // accessLogLine is the part of Traefik's JSON access log X-Ray shows.
@@ -126,10 +128,14 @@ func (s *Server) followAccessLog(ctx context.Context, bus *events.Bus, since tim
 		pw.CloseWithError(err)
 	}()
 	defer pr.Close()
+	// While the log is followed, auto-sleep can trust "no requests seen".
+	s.activity.setWatching(true, time.Now())
+	defer s.activity.setWatching(false, time.Time{})
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		if entry, ok := parseAccessLog(sc.Bytes()); ok {
+			s.activity.touch(entry.Host, time.Now())
 			bus.Publish(events.Event{Type: events.XRayLog, Payload: entry})
 		}
 	}

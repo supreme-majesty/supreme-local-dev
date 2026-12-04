@@ -16,6 +16,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
+	sldns "github.com/supreme-majesty/supreme-local-dev/internal/dns"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/project"
@@ -71,6 +72,12 @@ type Orchestrator struct {
 	buildLog           io.Writer // image build output (nil = discard)
 	healthTimeout      time.Duration
 	healthPollInterval time.Duration
+
+	// dnsProbe sends a UDP DNS query to addr for name (sldns.ProbeUDP; swapped in tests).
+	dnsProbe func(ctx context.Context, addr, name string) error
+	// dnsProbeAttempts / dnsProbeWait bound how long a fresh sld-dns may take to answer.
+	dnsProbeAttempts int
+	dnsProbeWait     time.Duration
 }
 
 // NewOrchestrator creates an Orchestrator backed by the given Docker engine.
@@ -82,6 +89,9 @@ func NewOrchestrator(engine docker.EngineClient) *Orchestrator {
 		env:                hostenv.Host(""),
 		healthTimeout:      30 * time.Second,
 		healthPollInterval: 500 * time.Millisecond,
+		dnsProbe:           sldns.ProbeUDP,
+		dnsProbeAttempts:   5,
+		dnsProbeWait:       500 * time.Millisecond,
 	}
 }
 
@@ -588,9 +598,16 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 		for k, v := range base.Environment {
 			env[k] = v
 		}
+		// The app container installs dependencies into the volume the worker
+		// shares; on a first start the worker must wait for that to finish, or
+		// it crashes on an empty node_modules / venv and exhausts its restarts.
+		waitForDeps := base.Environment["SLD_INSTALL"] != "" && base.Environment["SLD_DEPS_HASH"] != "" && base.Environment["SLD_DEPS_DIR"] != ""
 		// Strip dev-server bootstrap variables so the worker only executes its own command.
 		for _, k := range []string{"SLD_COMMAND", "SLD_RUN", "SLD_INSTALL", "SLD_PRELUDE", "SLD_DEPS_HASH", "SLD_WORKSPACE_DEPS"} {
 			delete(env, k)
+		}
+		if waitForDeps {
+			env["SLD_DEPS_HASH"] = base.Environment["SLD_DEPS_HASH"] // compared with the app's marker only
 		}
 		// Workers don't need Xdebug slowing down queue processing unless explicitly set.
 		if targetApp.Runtime == config.RuntimePHP && !targetApp.Xdebug {
@@ -602,9 +619,16 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 		// sld-php's entrypoint syncs www-data to WWWUSER:WWWGROUP and uses gosu.
 		workerUser := base.User
 		cmd := []string{"sh", "-c", wk.Command}
+		prelude := ""
+		if waitForDeps {
+			prelude = workerDepsWait
+		}
 		if base.User == "0:0" {
 			env["SLD_WORKER_CMD"] = wk.Command
-			cmd = []string{"sh", "-c", `set -e; if [ -n "$HOME" ]; then mkdir -p "$HOME"; if [ "$SLD_UID" != "" ] && [ "$SLD_UID" != "0" ]; then chown "$SLD_UID:$SLD_GID" "$HOME" 2>/dev/null || true; fi; fi; if [ -n "$SLD_UID" ] && [ "$SLD_UID" != "0" ] && command -v setpriv >/dev/null 2>&1; then exec setpriv --reuid="$SLD_UID" --regid="$SLD_GID" --clear-groups -- sh -c "$SLD_WORKER_CMD"; fi; exec sh -c "$SLD_WORKER_CMD"`}
+			cmd = []string{"sh", "-c", prelude + `set -e; if [ -n "$HOME" ]; then mkdir -p "$HOME"; if [ "$SLD_UID" != "" ] && [ "$SLD_UID" != "0" ]; then chown "$SLD_UID:$SLD_GID" "$HOME" 2>/dev/null || true; fi; fi; if [ -n "$SLD_UID" ] && [ "$SLD_UID" != "0" ] && command -v setpriv >/dev/null 2>&1; then exec setpriv --reuid="$SLD_UID" --regid="$SLD_GID" --clear-groups -- sh -c "$SLD_WORKER_CMD"; fi; exec sh -c "$SLD_WORKER_CMD"`}
+		} else if waitForDeps {
+			env["SLD_WORKER_CMD"] = wk.Command
+			cmd = []string{"sh", "-c", prelude + `exec sh -c "$SLD_WORKER_CMD"`}
 		}
 
 		var nets []string
@@ -618,7 +642,7 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 		}
 
 		out = append(out, &reconcile.DesiredContainer{
-			Name:           spec.Identity.AppContainerName("worker", wk.Name),
+			Name:           spec.Identity.WorkerContainerName(wk.Name),
 			Service:        serviceName,
 			Image:          base.Image,
 			Cmd:            cmd,
@@ -636,6 +660,14 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 	}
 	return out, nil
 }
+
+// workerDepsWait is a shell prelude that blocks a worker until the app
+// container has installed dependencies (its marker in the shared deps volume
+// matches SLD_DEPS_HASH), for at most 15 minutes.
+const workerDepsWait = `waited=0; while [ "$(cat "$SLD_DEPS_DIR/.sld-deps-hash" 2>/dev/null)" != "$SLD_DEPS_HASH" ]; do ` +
+	`if [ "$waited" -ge 900 ]; then echo "[sld] dependencies still not installed after 15 minutes; starting the worker anyway"; break; fi; ` +
+	`if [ $((waited % 30)) -eq 0 ]; then echo "[sld] worker waiting for the app container to install dependencies..."; fi; ` +
+	`sleep 2; waited=$((waited + 2)); done; `
 
 // findWorkerBaseContainer returns the execution container for appName
 // (preferring the PHP-FPM/CLI container over an nginx sidecar).

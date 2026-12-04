@@ -124,3 +124,56 @@ func TestWorkersSuggestionsCRUDAndPlanning(t *testing.T) {
 	}
 }
 
+
+func TestWorkersRejectedOnV1Config(t *testing.T) {
+	ws := t.TempDir()
+	v1 := "version: 1\nname: legacy\nruntime:\n  php: \"8.3\"\n  web_root: public\n"
+	writeTree(t, ws, map[string]string{
+		"legacy/.git/HEAD":          "x",
+		"legacy/Dockerfile":         "FROM php:8.3-fpm\n",
+		"legacy/artisan":            "#!/usr/bin/env php\n",
+		"legacy/composer.json":      `{"require":{"laravel/framework":"^11.0"}}`,
+		"legacy/.sld/config.yaml":   v1,
+	})
+	env := hostenv.Host(t.TempDir())
+	projRoot := filepath.Join(ws, "legacy")
+	projID, err := env.ProjectIdentity(projRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, token := newAuth(t)
+	srv := New(Options{Engine: &fakeEngine{}, Env: env, Auth: auth, Workspaces: []string{ws}, Version: "test"})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	h := auth.Middleware(mux)
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:2025"
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := call("GET", "/api/v2/projects/"+projID.ID+"/workers", "")
+	var got struct {
+		Suggested    []workerSuggestion `json:"suggested"`
+		NeedsUpgrade string             `json:"needs_upgrade"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("GET workers = %d: %s", rec.Code, rec.Body)
+	}
+	if len(got.Suggested) != 0 || got.NeedsUpgrade == "" {
+		t.Errorf("v1 config: want no suggestions and needs_upgrade, got %+v", got)
+	}
+
+	rec = call("PUT", "/api/v2/projects/"+projID.ID+"/workers", `{"name":"queue","command":"php artisan queue:work"}`)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("PUT worker on v1 = %d, want 422: %s", rec.Code, rec.Body)
+	}
+	raw, _ := os.ReadFile(filepath.Join(projRoot, ".sld", "config.yaml"))
+	if string(raw) != v1 {
+		t.Errorf("v1 config must be left untouched, got:\n%s", raw)
+	}
+}

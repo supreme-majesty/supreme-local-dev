@@ -192,6 +192,14 @@ func (i *Identity) AppContainerName(app, role string) string {
 	return fmt.Sprintf("sld-%s-%s-%s", i.ID, app, role)
 }
 
+// WorkerContainerName names a background worker's container:
+// sld-<id>--worker-<name>. App names start with a letter, so the double dash
+// keeps workers apart from app containers (an app named "worker" with a
+// "php" container would otherwise clash with a worker named "php").
+func (i *Identity) WorkerContainerName(worker string) string {
+	return fmt.Sprintf("sld-%s--worker-%s", i.ID, worker)
+}
+
 // AppDepsVolumeName names the dependency cache volume of an app
 // (node_modules, Python venv, Ruby gems, Go module cache).
 func (i *Identity) AppDepsVolumeName(app string) string {

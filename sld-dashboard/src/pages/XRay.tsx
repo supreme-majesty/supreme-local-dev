@@ -16,8 +16,11 @@ import {
   RotateCw,
   Loader2,
   ChevronDown,
+  Radar,
 } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { v2 } from "@/api/v2";
+import { CaptureInspector } from "@/components/xray/CaptureInspector";
 import { cn } from "@/lib/utils";
 
 interface XRayLog {
@@ -67,7 +70,11 @@ const STATUS_TEXT: Record<number, string> = {
 };
 
 export default function XRay() {
-  const [mode, setMode] = useState<"http" | "database">("http");
+  const [searchParams] = useSearchParams();
+  const captureSite = searchParams.get("site") || undefined;
+  const [mode, setMode] = useState<"http" | "database" | "captures">(
+    searchParams.get("mode") === "captures" ? "captures" : "http",
+  );
   const [logs, setLogs] = useState<XRayLog[]>([]);
   const [dbLogs, setDbLogs] = useState<DBQueryLog[]>([]);
   const [isPaused, setIsPaused] = useState(false);
@@ -212,7 +219,11 @@ export default function XRay() {
           <div>
             <h1 className="text-xl font-bold">X-Ray Profiler</h1>
             <p className="text-sm text-[var(--muted-foreground)]">
-              {mode === "http" ? "Real-time HTTP traffic monitoring" : "Real-time Database Query Watcher"}
+              {mode === "http"
+                ? "Real-time HTTP traffic monitoring"
+                : mode === "captures"
+                  ? "Webhook payloads captured on Share tunnels"
+                  : "Real-time Database Query Watcher"}
             </p>
           </div>
         </div>
@@ -238,6 +249,16 @@ export default function XRay() {
             >
               <Database size={14} /> Queries
             </button>
+            <button
+              onClick={() => setMode("captures")}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
+                mode === "captures" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
+              )}
+              title="Full request bodies and webhook headers captured on Share tunnels"
+            >
+              <Radar size={14} /> Captures
+            </button>
           </div>
 
           {/* Search */}
@@ -255,6 +276,8 @@ export default function XRay() {
             />
           </div>
 
+          {mode !== "captures" && (
+          <>
           <div className="h-6 w-px bg-[var(--border)] mx-1" />
 
           {/* Controls */}
@@ -282,6 +305,8 @@ export default function XRay() {
           >
             <Trash2 size={20} />
           </button>
+          </>
+          )}
         </div>
       </div>
 
@@ -341,7 +366,9 @@ export default function XRay() {
       )}
 
       <div className="flex-1 flex gap-4 overflow-hidden">
-        {mode === "http" ? (
+        {mode === "captures" ? (
+          <CaptureInspector site={captureSite} search={search} />
+        ) : mode === "http" ? (
           <>
             {/* Main Log List */}
             <div className="flex-1 bg-[var(--card)] rounded-xl border border-[var(--border)] shadow-sm overflow-hidden flex flex-col">

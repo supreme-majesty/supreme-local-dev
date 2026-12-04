@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Square,
   Wifi,
+  Radar,
 } from "lucide-react";
 import { v2, type AppView, type ProjectView } from "@/api/v2";
 import { useToast } from "@/hooks/useToast";
@@ -37,6 +38,7 @@ interface ShareConfig {
   public_url?: string;
   has_token: boolean;
   service_url: string;
+  capture?: boolean; // request bodies/webhook headers recorded for X-Ray
 }
 
 function appShareKey(projectName: string, appIndex: number, appName: string): string {
@@ -54,6 +56,62 @@ async function shareRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const isUp = (p: ProjectView) => p.status === "running" || p.status === "partial";
+
+/** Turns webhook body capture on/off for one share, with a link to the captures. */
+function CaptureToggle({
+  site,
+  enabled,
+  onToggle,
+  compact,
+}: {
+  site: string;
+  enabled: boolean;
+  onToggle: (enabled: boolean) => void | Promise<void>;
+  compact?: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const size = compact ? 13 : 15;
+  return (
+    <span className="flex items-center gap-1">
+      <button
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await onToggle(!enabled);
+          } finally {
+            setBusy(false);
+          }
+        }}
+        disabled={busy}
+        aria-pressed={enabled}
+        className={cn(
+          "flex items-center gap-1.5 rounded-lg border transition-colors",
+          compact ? "px-2.5 py-1.5 text-xs" : "px-3 py-2 text-sm",
+          enabled
+            ? "border-amber-500/50 bg-amber-500/10 text-amber-400"
+            : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+        )}
+        title={
+          enabled
+            ? "Capturing request bodies and webhook signature headers (memory only) — click to stop"
+            : "Capture request bodies and webhook signature headers sent through this tunnel, to inspect and replay them in X-Ray"
+        }
+      >
+        {busy ? <Loader2 size={size} className="animate-spin" /> : <Radar size={size} />}
+        <span className={compact ? "" : "hidden sm:inline"}>{enabled ? "Capturing" : "Capture"}</span>
+      </button>
+      {enabled && (
+        <Link
+          to={`/xray?mode=captures&site=${encodeURIComponent(site)}`}
+          className="text-xs text-amber-400 hover:underline px-1"
+          title="Open the captured requests in X-Ray"
+        >
+          View
+        </Link>
+      )}
+    </span>
+  );
+}
 
 function defaultServiceUrl(name: string): string {
   const slug = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "site";
@@ -160,6 +218,27 @@ export default function Share() {
     }
   };
 
+  const setCapture = async (name: string, enabled: boolean) => {
+    try {
+      const res = await shareRequest<{ proxy_restarted: boolean }>("capture", {
+        method: "PUT",
+        body: JSON.stringify({ site: name, enabled }),
+      });
+      success(
+        enabled ? `Capturing requests to ${name}` : `Stopped capturing ${name}`,
+        enabled
+          ? "POST/PUT/PATCH/DELETE bodies and webhook signature headers appear in X-Ray → Captures (kept in memory only)."
+          : res.proxy_restarted
+            ? "Captured requests already in X-Ray are kept until you clear them."
+            : undefined,
+      );
+    } catch (e) {
+      toastError(`Could not change capture for ${name}`, (e as Error).message);
+    } finally {
+      queryClient.invalidateQueries({ queryKey: ["share", "configs"] });
+    }
+  };
+
   const copy = async (text: string, key: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -243,6 +322,7 @@ export default function Share() {
               openConfig={openConfig}
               onToggleConfig={(key) => setOpenConfig((cur) => (cur === key ? null : key))}
               onSaveConfig={saveConfig}
+              onCapture={setCapture}
               onStart={start}
               onStop={stop}
               onCopy={copy}
@@ -267,6 +347,7 @@ export default function Share() {
               configOpen={openConfig === p.name}
               onToggleConfig={() => setOpenConfig((cur) => (cur === p.name ? null : p.name))}
               onSaveConfig={(payload, restart) => saveConfig(p.name, payload, restart)}
+              onCapture={(enabled) => setCapture(p.name, enabled)}
               onStart={() => start(p.name)}
               onStop={() => stop(p.name)}
               onCopy={copy}
@@ -286,6 +367,7 @@ export default function Share() {
             configOpen={false}
             onToggleConfig={() => undefined}
             onSaveConfig={async () => undefined}
+            onCapture={() => undefined}
             onStart={() => undefined}
             onStop={() => stop(t.site_name)}
             onCopy={copy}
@@ -319,6 +401,7 @@ function ShareCard({
   configOpen,
   onToggleConfig,
   onSaveConfig,
+  onCapture,
   onStart,
   onStop,
   onCopy,
@@ -334,6 +417,7 @@ function ShareCard({
   copiedKey: string | null;
   configOpen: boolean;
   onToggleConfig: () => void;
+  onCapture: (enabled: boolean) => void | Promise<void>;
   onSaveConfig: (
     payload: { mode: "quick" | "named"; public_url: string; token: string; clear_token?: boolean },
     restartActive: boolean,
@@ -425,6 +509,8 @@ function ShareCard({
             </div>
           )}
 
+          {config && <CaptureToggle site={name} enabled={Boolean(config.capture)} onToggle={onCapture} />}
+
           {config && (
             <button
               onClick={onToggleConfig}
@@ -503,6 +589,7 @@ function MultiAppShareCard({
   openConfig,
   onToggleConfig,
   onSaveConfig,
+  onCapture,
   onStart,
   onStop,
   onCopy,
@@ -517,6 +604,7 @@ function MultiAppShareCard({
   copiedKey: string | null;
   openConfig: string | null;
   onToggleConfig: (key: string) => void;
+  onCapture: (key: string, enabled: boolean) => void | Promise<void>;
   onSaveConfig: (
     key: string,
     payload: { mode: "quick" | "named"; public_url: string; token: string; clear_token?: boolean },
@@ -655,6 +743,13 @@ function MultiAppShareCard({
                       </a>
                     </div>
                   )}
+
+                  <CaptureToggle
+                    site={key}
+                    enabled={Boolean(cfg.capture)}
+                    onToggle={(enabled) => onCapture(key, enabled)}
+                    compact
+                  />
 
                   <button
                     onClick={() => onToggleConfig(key)}

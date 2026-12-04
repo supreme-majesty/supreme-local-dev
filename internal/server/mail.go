@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -248,16 +249,16 @@ func (s *Server) handleMailAttachment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return
 	}
+	// Attachments come from whatever the apps send, and are served on the
+	// dashboard's origin: always download them (never render inline), and
+	// sandbox the response so an HTML/SVG part cannot run script here.
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
-	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
-		w.Header().Set("Content-Disposition", cd)
-	} else {
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="attachment-%s"`, partID))
-	}
+	w.Header().Set("Content-Disposition", attachmentDisposition(resp.Header.Get("Content-Disposition"), partID))
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 64<<20))
@@ -267,10 +268,19 @@ func (s *Server) handleMailSetRead(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs  []string `json:"ids"`
 		Read bool     `json:"read"`
+		All  bool     `json:"all"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
+	}
+	// Mailpit treats an empty ID list as "every message"; only do that when asked.
+	if len(req.IDs) == 0 && !req.All {
+		writeError(w, http.StatusBadRequest, `give message "ids", or "all": true for every message`)
+		return
+	}
+	if req.All {
+		req.IDs = nil
 	}
 	payload, _ := json.Marshal(map[string]any{"IDs": req.IDs, "Read": req.Read})
 	resp, err := s.mailpitDo(r.Context(), http.MethodPut, "/api/v1/messages", payload)
@@ -289,11 +299,20 @@ func (s *Server) handleMailSetRead(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMailDelete(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDs []string `json:"ids"`
+		All bool     `json:"all"`
 	}
-	// Empty body deletes all messages (standard Mailpit behavior).
-	_ = json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req)
+	// Mailpit deletes every message when given no IDs, so a missing, empty or
+	// malformed body must never get that far: clearing needs "all": true.
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if len(req.IDs) == 0 && !req.All {
+		writeError(w, http.StatusBadRequest, `give message "ids", or "all": true to clear the inbox`)
+		return
+	}
 	var body []byte
-	if len(req.IDs) > 0 {
+	if !req.All {
 		body, _ = json.Marshal(map[string]any{"IDs": req.IDs})
 	}
 	resp, err := s.mailpitDo(r.Context(), http.MethodDelete, "/api/v1/messages", body)
@@ -309,3 +328,19 @@ func (s *Server) handleMailDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
+
+// attachmentDisposition turns Mailpit's Content-Disposition (which may be
+// "inline") into "attachment", keeping the original file name when it has one.
+func attachmentDisposition(upstream, partID string) string {
+	name := ""
+	if _, params, err := mime.ParseMediaType(upstream); err == nil {
+		name = strings.TrimSpace(params["filename"])
+	}
+	if name == "" {
+		name = "attachment-" + partID
+	}
+	if d := mime.FormatMediaType("attachment", map[string]string{"filename": name}); d != "" {
+		return d
+	}
+	return fmt.Sprintf(`attachment; filename="attachment-%s"`, partID)
+}

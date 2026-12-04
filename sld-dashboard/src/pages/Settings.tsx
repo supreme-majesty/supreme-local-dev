@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Settings as SettingsIcon,
+  Code,
   Terminal,
   Server,
   Palette,
-  Save,
   Globe,
 } from "lucide-react";
 import {
@@ -20,11 +19,12 @@ import { useAppStore } from "@/stores/useAppStore";
 import {
   useSldState,
   usePHPVersions,
+  useEditors,
 } from "@/hooks/use-daemon";
 import { v2 } from "@/api/v2";
 import { JobConsole } from "@/components/projects/JobConsole";
+import { AutomationSettings } from "@/components/projects/AutomationSettings";
 import { cn } from "@/lib/utils";
-import { Switch } from "@/components/ui/Switch";
 import { ThemeSwitcher } from "@/components/ui/ThemeSwitcher";
 import { useToast } from "@/hooks/useToast";
 
@@ -86,11 +86,12 @@ export default function Settings() {
   const { themePreference, setTheme } = useAppStore();
   const { data: state, isLoading: isStateLoading } = useSldState();
   const { data: sys } = useQuery({ queryKey: ["v2", "system"], queryFn: v2.system });
+  const { data: settings } = useQuery({ queryKey: ["v2", "settings"], queryFn: v2.settings });
   const { data: phpVersions, isLoading: isVersionsLoading } = usePHPVersions();
-  const { toast } = useToast();
+  const { data: editors = [] } = useEditors();
+  const { success, error: toastError } = useToast();
 
-  const [autostart, setAutostart] = useState(true);
-  const [notifications, setNotifications] = useState(true);
+  const [savingEditor, setSavingEditor] = useState(false);
 
   const activeTld = sys?.tld || state?.tld || "localhost";
   const [tldInput, setTldInput] = useState(activeTld);
@@ -126,12 +127,18 @@ export default function Settings() {
     }
   };
 
-  const handleSave = () => {
-    // Just a mock save for now since general settings aren't persisted in daemon yet
-    toast({
-      title: "Settings Saved",
-      description: "Preferences updated locally",
-    });
+  const handleDefaultEditorChange = async (editorId: string) => {
+    setSavingEditor(true);
+    try {
+      const updated = await v2.updateSettings({ default_editor: editorId });
+      queryClient.setQueryData(["v2", "settings"], updated);
+      const label = editors.find((e) => e.id === editorId)?.name || "Ask every time";
+      success("Default editor updated", label);
+    } catch (e) {
+      toastError("Could not save default editor", (e as Error).message);
+    } finally {
+      setSavingEditor(false);
+    }
   };
 
   if (isStateLoading) {
@@ -145,38 +152,41 @@ export default function Settings() {
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold gradient-text">Settings</h1>
-          <p className="text-[var(--muted-foreground)]">
-            Configure Supreme Local Dev
-          </p>
-        </div>
-        <Button variant="primary" onClick={handleSave}>
-          <Save size={16} />
-          Save Changes
-        </Button>
+      <div>
+        <h1 className="text-2xl font-bold gradient-text">Settings</h1>
+        <p className="text-[var(--muted-foreground)]">
+          Configure Supreme Local Dev — changes save automatically
+        </p>
       </div>
 
-      {/* General */}
+      {/* Editor & Workflow */}
       <SettingsSection
-        title="General"
-        description="Basic application settings"
-        icon={<SettingsIcon size={20} />}
+        title="Editor & Workflow"
+        description="Default code editor for one-click opening from Projects and the Command Palette"
+        icon={<Code size={20} />}
       >
         <SettingsRow
-          label="Auto-start on login"
-          description="Start SLD when you log in"
+          label="Default Code Editor"
+          description="Choose an editor to open projects in one click (hold Shift on the Projects page to pick a different editor)"
         >
-          <Switch checked={autostart} onCheckedChange={setAutostart} />
-        </SettingsRow>
-        <SettingsRow
-          label="Notifications"
-          description="Show desktop notifications"
-        >
-          <Switch checked={notifications} onCheckedChange={setNotifications} />
+          <select
+            value={settings?.default_editor ?? ""}
+            disabled={savingEditor || !settings}
+            onChange={(e) => handleDefaultEditorChange(e.target.value)}
+            className="h-9 min-w-[200px] rounded-lg border border-[var(--border)] bg-[var(--input)] px-3 text-sm text-[var(--foreground)] focus:outline-none focus:border-[var(--ring)]"
+          >
+            <option value="">Ask every time</option>
+            {editors.map((ed) => (
+              <option key={ed.id} value={ed.id}>
+                {ed.name}
+              </option>
+            ))}
+          </select>
         </SettingsRow>
       </SettingsSection>
+
+      {/* Persisted Automation & Auto-Sleep */}
+      <AutomationSettings />
 
       {/* PHP Settings */}
       <SettingsSection

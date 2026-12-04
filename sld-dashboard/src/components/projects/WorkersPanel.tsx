@@ -164,6 +164,15 @@ export function WorkersPanel({ project, onChanged, onOpenLogs }: Props) {
     return <p className="text-sm text-[var(--muted-foreground)]">Loading workers…</p>;
   }
 
+  if (data?.needs_upgrade) {
+    return (
+      <div className="rounded-lg border border-dashed border-amber-500/40 bg-amber-500/5 p-6 text-sm text-amber-300">
+        Background workers need a version 2 config. This project's <code className="font-mono">.sld/config.yaml</code>{" "}
+        is version 1: open the Config tab and save it as version 2 first.
+      </div>
+    );
+  }
+
   if (eligibleApps.length === 0) {
     return (
       <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--card)] p-6 text-sm text-[var(--muted-foreground)]">

@@ -1,6 +1,13 @@
 package server
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
+)
 
 func TestEditorLink(t *testing.T) {
 	byID := map[string]editorScheme{}
@@ -23,5 +30,41 @@ func TestEditorLink(t *testing.T) {
 		if got := editorLink(byID[c.editor], c.hostPath); got != c.want {
 			t.Errorf("editorLink(%s, %q) = %q, want %q", c.editor, c.hostPath, got, c.want)
 		}
+	}
+}
+
+func TestDefaultEditorSettingPersistence(t *testing.T) {
+	auth, token := newAuth(t)
+	srv := New(Options{Engine: &fakeEngine{}, Env: hostenv.Host(t.TempDir()), Auth: auth, Workspaces: []string{t.TempDir()}, Version: "test"})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	h := auth.Middleware(mux)
+
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:2025"
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Reject unknown editor ID.
+	if rec := call("PUT", "/api/v2/settings", `{"default_editor":"not-an-editor"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown editor = %d, want 400", rec.Code)
+	}
+
+	// Save valid default editor and verify GET returns it.
+	if rec := call("PUT", "/api/v2/settings", `{"default_editor":"cursor"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"default_editor":"cursor"`) {
+		t.Fatalf("PUT default_editor = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := call("GET", "/api/v2/settings", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"default_editor":"cursor"`) {
+		t.Fatalf("GET default_editor = %d: %s", rec.Code, rec.Body)
+	}
+
+	// Clearing default_editor resets to "ask every time" ("").
+	if rec := call("PUT", "/api/v2/settings", `{"default_editor":""}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"default_editor":""`) {
+		t.Fatalf("clear default_editor = %d: %s", rec.Code, rec.Body)
 	}
 }

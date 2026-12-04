@@ -405,13 +405,22 @@ export default function Setup() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
-                    <span>
-                      The wildcard DNS container (<code className={code}>sld-dns</code>) is {sys.dns || "not started"}. Start it so{" "}
-                      <code className={code}>*.{sys.tld}</code> resolves automatically.
-                    </span>
+                    {sys.dns === "unreachable" ? (
+                      <span>
+                        <code className={code}>sld-dns</code> is running but not answering UDP lookups on {sys.bind_host}:{sys.dns_port ?? 53}, so{" "}
+                        <code className={code}>*.{sys.tld}</code> will not resolve (Docker can drop the port forward after sleep or a network change).
+                        SLD restarts it automatically within a minute, or restart it now.
+                        {sys.dns_error && <span className="block text-xs opacity-70 mt-1">{sys.dns_error}</span>}
+                      </span>
+                    ) : (
+                      <span>
+                        The wildcard DNS container (<code className={code}>sld-dns</code>) is {sys.dns || "not started"}. Start it so{" "}
+                        <code className={code}>*.{sys.tld}</code> resolves automatically.
+                      </span>
+                    )}
                     <span>
                       <Button size="sm" onClick={initRouter}>
-                        <Globe size={14} /> Start wildcard DNS
+                        <Globe size={14} /> {sys.dns === "unreachable" ? "Restart wildcard DNS" : "Start wildcard DNS"}
                       </Button>
                     </span>
                   </div>

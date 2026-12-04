@@ -210,19 +210,39 @@ func (s *Server) handleGetWorkers(w http.ResponseWriter, r *http.Request) {
 		workers = append(workers, wv)
 	}
 
-	suggested := suggestWorkers(p.Root, cfg)
-	if suggested == nil {
-		suggested = []workerSuggestion{}
+	// Version-1 configs cannot hold workers: offer nothing to add until upgraded.
+	needsUpgrade := cfg.SourceVersion < config.CurrentVersion
+	suggested := []workerSuggestion{}
+	if !needsUpgrade {
+		if sug := suggestWorkers(p.Root, cfg); sug != nil {
+			suggested = sug
+		}
 	}
 	if apps == nil {
 		apps = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"configured": true,
 		"apps":       apps,
 		"workers":    workers,
 		"suggested":  suggested,
-	})
+	}
+	if needsUpgrade {
+		resp["needs_upgrade"] = workersNeedV2
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// workersNeedV2 explains why a worker cannot be added to a version-1 config.
+const workersNeedV2 = "this project's .sld/config.yaml is version 1, which has no workers: save it as version 2 first (Config tab)"
+
+func hasWorker(cfg *config.Config, name string) bool {
+	for _, wk := range cfg.Workers {
+		if wk.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func upsertWorkerYAML(data []byte, wk config.Worker) ([]byte, error) {
@@ -390,8 +410,15 @@ func (s *Server) handlePutWorker(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	if _, err := config.LoadFromBytes(updated, filepath.Base(p.Root)); err != nil {
+	parsed, err := config.LoadFromBytes(updated, filepath.Base(p.Root))
+	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	// A version-1 file parses without error but drops the workers key, so the
+	// worker would be "saved" and never run.
+	if parsed.SourceVersion < config.CurrentVersion || !hasWorker(parsed, wk.Name) {
+		writeError(w, http.StatusUnprocessableEntity, workersNeedV2)
 		return
 	}
 

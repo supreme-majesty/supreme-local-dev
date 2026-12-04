@@ -18,6 +18,7 @@ type ScanResult struct {
 	Root     string
 	Name     string
 	Domains  []string
+	Hosts    []string // every host the router serves for it (app domains, aliases, mail.<domain>)
 	Apps     string // summary, e.g. "web (php 8.3), api (python 3.13)"
 	AppList  []AppInfo
 	TLS      bool
@@ -126,6 +127,7 @@ func (r *ScanResult) fill(cfg *config.Config) {
 	r.Name = cfg.Name
 	r.Apps = cfg.Describe()
 	r.TLS = cfg.Domain.TLS
+	r.Hosts = cfg.Hostnames()
 	for _, app := range cfg.Apps {
 		r.Domains = append(r.Domains, app.Domain)
 		r.AppList = append(r.AppList, AppInfo{Name: app.Name, Runtime: app.Runtime, Version: app.Version, Domain: app.Domain, Path: app.Path, Service: app.Service})

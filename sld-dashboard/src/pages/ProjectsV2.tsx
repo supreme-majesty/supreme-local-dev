@@ -9,6 +9,7 @@ import {
   Folder,
   Ghost,
   Link2,
+  Moon,
   Play,
   Plus,
   Power,
@@ -27,6 +28,7 @@ import {
   ApiError,
   v2,
   type Candidate,
+  type BulkAction,
   type JobView,
   type ProjectAction,
   type ProjectUsage,
@@ -77,6 +79,7 @@ export default function ProjectsV2() {
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [taggingProject, setTaggingProject] = useState<ProjectView | null>(null);
   const [editorProject, setEditorProject] = useState<ProjectView | null>(null);
+  const [rememberEditor, setRememberEditor] = useState(false);
   const [ghostSource, setGhostSource] = useState<ProjectView | null>(null);
   const [ghostDiscard, setGhostDiscard] = useState<ProjectView | null>(null);
 
@@ -91,6 +94,13 @@ export default function ProjectsV2() {
     queryFn: () => v2.projects(),
     refetchInterval: job ? 3000 : 15000,
   });
+
+  const settings = useQuery({ queryKey: ["v2", "settings"], queryFn: v2.settings });
+  const autoSleepOn = (settings.data?.auto_sleep_minutes ?? 0) > 0;
+  const defaultEditor = useMemo(
+    () => editors.find((e) => e.id === settings.data?.default_editor),
+    [editors, settings.data?.default_editor],
+  );
 
   // CPU, memory and problems per project (sampled by SLD every few seconds).
   const usage = useQuery({ queryKey: ["v2", "usage"], queryFn: () => v2.usage(), refetchInterval: 10000 });
@@ -161,6 +171,32 @@ export default function ProjectsV2() {
         return;
       }
       toastError(`Could not ${action} ${project.name}`, (e as Error).message);
+    }
+  };
+
+  // Bulk controls act on the projects currently shown (filter, label and search applied).
+  const isLive = (p: ProjectView) => p.status === "running" || p.status === "partial";
+  const narrowed = filter !== "all" || Boolean(selectedTag) || search.trim() !== "";
+  const bulkStart = visible.filter((p) => p.id && p.configured && !isLive(p) && !p.job_id);
+  const bulkStop = visible.filter((p) => p.id && isLive(p) && !p.job_id);
+  const allRunning = base.filter((p) => p.id && isLive(p) && !p.job_id);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  const runBulk = async (targets: ProjectView[], action: BulkAction, title: string) => {
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const started = await v2.bulkAction(
+        targets.map((p) => p.id),
+        action,
+      );
+      setLogsFor(null);
+      setJob({ id: started.id, title });
+      queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+    } catch (e) {
+      toastError(`Could not ${action} projects`, (e as Error).message);
+    } finally {
+      setBulkBusy(false);
     }
   };
 
@@ -294,6 +330,50 @@ export default function ProjectsV2() {
         </div>
       )}
 
+      {(bulkStart.length > 0 || bulkStop.length > 0 || allRunning.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2">
+          <span className="text-xs text-[var(--muted-foreground)] mr-1">
+            {narrowed ? `${visible.length} shown:` : "All projects:"}
+          </span>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={bulkBusy || bulkStart.length === 0}
+            onClick={() => runBulk(bulkStart, "start", `Starting ${bulkStart.length} project${bulkStart.length === 1 ? "" : "s"}`)}
+            title="Start the stopped projects in this list, one after another"
+          >
+            <Play size={14} /> Start {narrowed ? "shown" : "all"} ({bulkStart.length})
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={bulkBusy || bulkStop.length === 0}
+            onClick={() => runBulk(bulkStop, "stop", `Stopping ${bulkStop.length} project${bulkStop.length === 1 ? "" : "s"}`)}
+          >
+            <Square size={14} /> Stop {narrowed ? "shown" : "all"} ({bulkStop.length})
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={bulkBusy || bulkStop.length === 0}
+            onClick={() => runBulk(bulkStop, "restart", `Restarting ${bulkStop.length} project${bulkStop.length === 1 ? "" : "s"}`)}
+          >
+            <RotateCw size={14} /> Restart {narrowed ? "shown" : "all"} ({bulkStop.length})
+          </Button>
+          {narrowed && allRunning.length > bulkStop.length && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={bulkBusy}
+              onClick={() => runBulk(allRunning, "stop", `Stopping all ${allRunning.length} running projects`)}
+              title="Stop every running project to free memory, ignoring the filter"
+            >
+              <Square size={14} /> Stop every running project ({allRunning.length})
+            </Button>
+          )}
+        </div>
+      )}
+
       {job && (
         <JobConsole
           key={job.id}
@@ -329,9 +409,26 @@ export default function ProjectsV2() {
             }}
             onShowJob={() => p.job_id && setJob({ id: p.job_id, title: `${p.name} (in progress)` })}
             hasEditors={editors.length > 0 && Boolean(p.path)}
-            onOpenEditor={() => setEditorProject(p)}
+            defaultEditorName={defaultEditor?.name}
+            onOpenEditor={(forcePicker) => {
+              if (!forcePicker && defaultEditor && p.path) {
+                openEditorMutation.mutate({ path: p.path, editor: defaultEditor.id });
+              } else {
+                setRememberEditor(false);
+                setEditorProject(p);
+              }
+            }}
             onTag={() => setTaggingProject(p)}
             onGhost={() => (p.ghost ? setGhostDiscard(p) : setGhostSource(p))}
+            autoSleepOn={autoSleepOn}
+            onSleepExempt={async (exempt) => {
+              try {
+                await v2.setSleepExempt(p.id, exempt);
+                queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+              } catch (e) {
+                toastError("Could not change auto-sleep", (e as Error).message);
+              }
+            }}
             onAutostart={async (enabled) => {
               try {
                 await v2.setAutostart(p.id, enabled);
@@ -378,6 +475,14 @@ export default function ProjectsV2() {
           <p className="text-sm text-[var(--muted-foreground)] mb-3">
             Choose an editor to open <code className="font-mono text-xs">{editorProject?.folder}</code>:
           </p>
+          <label className="flex items-center gap-2 text-xs text-[var(--foreground)] pb-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rememberEditor}
+              onChange={(e) => setRememberEditor(e.target.checked)}
+            />
+            Remember as my default editor (skip this picker next time)
+          </label>
           <div className="grid grid-cols-1 gap-2">
             {editors.map((editor) => (
               <button
@@ -386,6 +491,11 @@ export default function ProjectsV2() {
                 onClick={() => {
                   if (editorProject?.path) {
                     openEditorMutation.mutate({ path: editorProject.path, editor: editor.id });
+                    if (rememberEditor) {
+                      v2.updateSettings({ default_editor: editor.id })
+                        .then((updated) => queryClient.setQueryData(["v2", "settings"], updated))
+                        .catch(() => undefined);
+                    }
                     setEditorProject(null);
                   }
                 }}
@@ -462,10 +572,13 @@ function ProjectRow({
   onLogs,
   onShowJob,
   hasEditors,
+  defaultEditorName,
   onOpenEditor,
   onTag,
   onGhost,
   onAutostart,
+  autoSleepOn,
+  onSleepExempt,
   onUnlink,
 }: {
   project: ProjectView;
@@ -475,10 +588,13 @@ function ProjectRow({
   onLogs: () => void;
   onShowJob: () => void;
   hasEditors: boolean;
-  onOpenEditor: () => void;
+  defaultEditorName?: string;
+  onOpenEditor: (forcePicker?: boolean) => void;
   onTag: () => void;
   onGhost: () => void;
   onAutostart: (enabled: boolean) => void;
+  autoSleepOn: boolean;
+  onSleepExempt: (exempt: boolean) => void;
   onUnlink: () => void;
 }) {
   const navigate = useNavigate();
@@ -534,6 +650,32 @@ function ProjectRow({
                 )}
               >
                 <Power size={11} /> Auto start {p.autostart ? "on" : "off"}
+              </button>
+            )}
+            {p.auto_slept && !isUp && (
+              <span
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300"
+                title="Auto-sleep stopped it after a while without requests. Start it to wake it up."
+              >
+                <Moon size={11} /> Asleep
+              </span>
+            )}
+            {p.configured && autoSleepOn && (
+              <button
+                onClick={() => onSleepExempt(!p.sleep_exempt)}
+                title={
+                  p.sleep_exempt
+                    ? "Auto-sleep never stops this project — click to allow it"
+                    : "Auto-sleep may stop this project when idle — click to keep it running (e.g. queue workers)"
+                }
+                className={cn(
+                  "inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border transition-colors",
+                  p.sleep_exempt
+                    ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                    : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                )}
+              >
+                <Moon size={11} /> {p.sleep_exempt ? "Never sleep" : "Can sleep"}
               </button>
             )}
             {p.parked_in && (
@@ -596,7 +738,16 @@ function ProjectRow({
             </Button>
           )}
           {hasEditors && (
-            <Button size="sm" variant="ghost" title="Open in editor" onClick={onOpenEditor}>
+            <Button
+              size="sm"
+              variant="ghost"
+              title={
+                defaultEditorName
+                  ? `Open in ${defaultEditorName} (Shift+click to choose another editor)`
+                  : "Open in editor"
+              }
+              onClick={(e) => onOpenEditor(e.shiftKey)}
+            >
               <Code size={14} />
             </Button>
           )}

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/mem"
@@ -516,7 +517,17 @@ func (s *Server) doctor(ctx context.Context) []healthCheck {
 				}
 			}
 		}
+		var probeErr error
 		if dnsState == "running" {
+			orch := orchestrate.NewOrchestrator(s.opts.Engine)
+			orch.SetEnv(env)
+			probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			probeErr = orch.CheckDNS(probeCtx)
+			cancel()
+		}
+		if dnsState == "running" && probeErr != nil {
+			add("Domains", "fail", fmt.Sprintf("%s is running but not answering UDP DNS (%v): *.%s will not resolve. SLD restarts it automatically within a minute, or run Setup to restart it now", orchestrate.DNSContainer, probeErr, tld))
+		} else if dnsState == "running" {
 			add("Domains", "pass", fmt.Sprintf("%s is running on %s:%d for *.%s (make sure your OS split-DNS rule is added — see Setup)", orchestrate.DNSContainer, env.BindHost(), env.DNSPort(), tld))
 		} else {
 			add("Domains", "warn", fmt.Sprintf("%s is %s: run Setup to start wildcard DNS for *.%s", orchestrate.DNSContainer, dnsState, tld))

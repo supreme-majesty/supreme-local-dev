@@ -87,6 +87,10 @@ export interface Plugin {
   version: string;
   installed: boolean;
   status: "running" | "stopped" | "installing" | "not_installed";
+  host?: string; // container name projects connect to (sld-plugin-<id>)
+  ui_url?: string; // routed web UI, e.g. http://minio.sld.test
+  ui_label?: string; // what the UI is ("Console", "Management UI", ...)
+  env?: string; // ready-to-paste .env snippet
 }
 
 export interface DatabaseInfo {

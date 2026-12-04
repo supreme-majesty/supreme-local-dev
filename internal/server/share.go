@@ -45,6 +45,7 @@ const (
 	shareConfigHashLabel = "com.supreme.sld.share-config-hash"
 	shareProxyLabel      = "com.supreme.sld.share-proxy"
 	shareProxyHashLabel  = "com.supreme.sld.share-proxy-hash"
+	shareCaptureLabel    = "com.supreme.sld.share-capture"
 
 	cloudflaredImage = "cloudflare/cloudflared:2024.12.2"
 	shareProxyImage  = "nginx:1.27-alpine"
@@ -74,6 +75,7 @@ func (s *Server) registerShare(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/share/status", s.handleShareStatus)
 	mux.HandleFunc("GET /api/share/configs", s.handleShareConfigs)
 	mux.HandleFunc("PUT /api/share/config", s.handleShareSaveConfig)
+	mux.HandleFunc("PUT /api/share/capture", s.handleShareCapture)
 }
 
 type tunnelView struct {
@@ -90,6 +92,9 @@ type shareTunnelConfig struct {
 	Mode      string `json:"mode"`
 	PublicURL string `json:"public_url,omitempty"`
 	Token     string `json:"token,omitempty"`
+	// Capture records request bodies and webhook headers passing through the
+	// share proxy (in memory only) for X-Ray replay.
+	Capture bool `json:"capture,omitempty"`
 }
 
 // shareConfigView is the safe API view of a project's Share configuration.
@@ -101,6 +106,7 @@ type shareConfigView struct {
 	PublicURL  string `json:"public_url,omitempty"`
 	HasToken   bool   `json:"has_token"`
 	ServiceURL string `json:"service_url"`
+	Capture    bool   `json:"capture"`
 }
 
 type shareTunnelStore struct {
@@ -165,7 +171,7 @@ func (st *shareTunnelStore) Save(site string, cfg shareTunnelConfig) error {
 	if cfg.Mode == "" {
 		cfg.Mode = shareModeQuick
 	}
-	if cfg.Mode == shareModeQuick && cfg.PublicURL == "" && cfg.Token == "" {
+	if cfg.Mode == shareModeQuick && cfg.PublicURL == "" && cfg.Token == "" && !cfg.Capture {
 		delete(st.items, site)
 	} else {
 		st.items[site] = cfg
@@ -361,6 +367,7 @@ func (s *Server) handleShareConfigs(w http.ResponseWriter, r *http.Request) {
 			Mode:       mode,
 			PublicURL:  cfg.PublicURL,
 			HasToken:   cfg.Token != "",
+			Capture:    cfg.Capture,
 			ServiceURL: svcURL,
 		})
 	}
@@ -406,6 +413,7 @@ func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 		Mode:      mode,
 		PublicURL: existing.PublicURL,
 		Token:     existing.Token,
+		Capture:   existing.Capture,
 	}
 
 	if req.ClearToken {
@@ -453,6 +461,7 @@ func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 		Mode:       next.Mode,
 		PublicURL:  next.PublicURL,
 		HasToken:   next.Token != "",
+		Capture:    next.Capture,
 		ServiceURL: svcURL,
 	})
 }
@@ -478,7 +487,7 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxyConf := shareProxyConfig(domain, s.opts.Env.HTTPPort(), s.opts.Env.HTTPSPort())
+	proxyConf := shareProxyConfigWithCapture(domain, s.opts.Env.HTTPPort(), s.opts.Env.HTTPSPort(), cfg.Capture)
 	proxyHash := shortHash(proxyConf)
 	tunnelCfgHash := shortHash(cfg.Mode, cfg.PublicURL, cfg.Token)
 
@@ -529,17 +538,7 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 
 	// The proxy gives the router the project's Host, preserves forwarded headers
 	// for backend callback URLs, and rewrites local URLs to the public host.
-	proxyID, err := s.startShareContainer(ctx, &reconcile.DesiredContainer{
-		Name:     proxyName,
-		Image:    shareProxyImage,
-		Cmd:      []string{"sh", "-c", "cat > /etc/nginx/conf.d/default.conf <<'SLD_EOF'\n" + proxyConf + "SLD_EOF\nexec nginx -g 'daemon off;'"},
-		Networks: []string{orchestrate.GlobalNetwork},
-		Labels: map[string]string{
-			docker.LabelSLD:     "true",
-			shareProxyLabel:     site,
-			shareProxyHashLabel: proxyHash,
-		},
-	})
+	proxyID, err := s.startShareProxy(ctx, site, proxyName, proxyConf, cfg.Capture)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -595,6 +594,27 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": u, "mode": shareModeQuick})
 }
 
+// startShareProxy creates and starts the nginx proxy between the tunnel and
+// the router. With capture, its JSON access log carries request bodies that
+// followShareCaptures reads.
+func (s *Server) startShareProxy(ctx context.Context, site, proxyName, proxyConf string, capture bool) (string, error) {
+	labels := map[string]string{
+		docker.LabelSLD:     "true",
+		shareProxyLabel:     site,
+		shareProxyHashLabel: shortHash(proxyConf),
+	}
+	if capture {
+		labels[shareCaptureLabel] = "true"
+	}
+	return s.startShareContainer(ctx, &reconcile.DesiredContainer{
+		Name:     proxyName,
+		Image:    shareProxyImage,
+		Cmd:      []string{"sh", "-c", "cat > /etc/nginx/conf.d/default.conf <<'SLD_EOF'\n" + proxyConf + "SLD_EOF\nexec nginx -g 'daemon off;'"},
+		Networks: []string{orchestrate.GlobalNetwork},
+		Labels:   labels,
+	})
+}
+
 func (s *Server) startShareContainer(ctx context.Context, desired *reconcile.DesiredContainer) (string, error) {
 	id, err := s.opts.Engine.CreateContainer(ctx, desired)
 	if err != nil {
@@ -617,6 +637,48 @@ func (s *Server) startShareContainer(ctx context.Context, desired *reconcile.Des
 // and rewrites local URLs, redirects and cookie domains to the public https
 // host. Upstream compression is turned off so bodies can be rewritten.
 func shareProxyConfig(domain string, httpPort, httpsPort int) string {
+	return shareProxyConfigWithCapture(domain, httpPort, httpsPort, false)
+}
+
+// shareCaptureHeaders are the webhook signature / delivery headers the
+// capture log records (nginx variable suffix -> header name). Authorization
+// and cookies are deliberately left out.
+var shareCaptureHeaders = []string{
+	"stripe-signature",
+	"x-paystack-signature",
+	"x-hub-signature-256", "x-hub-signature", "x-github-event", "x-github-delivery",
+	"x-shopify-hmac-sha256", "x-shopify-topic", "x-shopify-shop-domain",
+	"x-twilio-signature",
+	"x-slack-signature", "x-slack-request-timestamp",
+	"svix-id", "svix-timestamp", "svix-signature",
+	"webhook-id", "webhook-timestamp", "webhook-signature",
+	"x-razorpay-signature",
+	"verif-hash",
+	"paypal-transmission-id", "paypal-transmission-time", "paypal-transmission-sig", "paypal-cert-url", "paypal-auth-algo",
+	"x-signature", "x-webhook-signature", "x-event-type", "x-request-id",
+}
+
+// shareCaptureLogFormat is an nginx log_format (escape=json) that writes one
+// JSON object per captured request. Bodies are only available when nginx
+// buffered them in memory (client_body_buffer_size), so larger ones show as
+// empty with a non-zero content length.
+func shareCaptureLogFormat() string {
+	var h strings.Builder
+	for i, name := range shareCaptureHeaders {
+		if i > 0 {
+			h.WriteString(",")
+		}
+		fmt.Fprintf(&h, `"%s":"$http_%s"`, name, strings.ReplaceAll(name, "-", "_"))
+	}
+	return `log_format sld_capture escape=json '{"sld_capture":1,"time":"$time_iso8601","method":"$request_method",` +
+		`"uri":"$request_uri","status":"$status","duration":"$request_time","public_host":"$host",` +
+		`"content_type":"$content_type","content_length":"$content_length","user_agent":"$http_user_agent",` +
+		`"body":"$request_body","headers":{` + h.String() + `}}';`
+}
+
+// shareProxyConfigWithCapture is shareProxyConfig, optionally logging every
+// non-GET/HEAD/OPTIONS request (webhooks, form posts) with its body to stdout.
+func shareProxyConfigWithCapture(domain string, httpPort, httpsPort int, capture bool) string {
 	d := strings.ReplaceAll(domain, ".", `\.`)
 	var subs strings.Builder
 	type portRule struct {
@@ -649,10 +711,17 @@ func shareProxyConfig(domain string, httpPort, httpsPort int) string {
 		fmt.Fprintf(&subs, "        sub_filter '%s:\\\\/\\\\/%s' 'https:\\\\/\\\\/$host';\n", scheme, domain)
 	}
 	fmt.Fprintf(&subs, "        sub_filter '//%s' '//$host';\n", domain)
-	return fmt.Sprintf(`server {
+	head, inServer := "", ""
+	if capture {
+		head = "map $request_method $sld_capture {\n    default 1;\n    GET 0;\n    HEAD 0;\n    OPTIONS 0;\n}\n" +
+			shareCaptureLogFormat() + "\n"
+		inServer = "    client_body_buffer_size 1m;\n    client_body_in_single_buffer on;\n" +
+			"    access_log /dev/stdout sld_capture if=$sld_capture;\n"
+	}
+	return head + fmt.Sprintf(`server {
     listen 8080;
     client_max_body_size 100m;
-    location / {
+%s    location / {
         proxy_pass http://%s:80;
         proxy_http_version 1.1;
         proxy_set_header Host %s;
@@ -670,7 +739,7 @@ func shareProxyConfig(domain string, httpPort, httpsPort int) string {
         sub_filter_once off;
 %s    }
 }
-`, orchestrate.RouterContainer, domain, d, domain, subs.String())
+`, inServer, orchestrate.RouterContainer, domain, d, domain, subs.String())
 }
 
 // tunnelURLOf reads the public URL cloudflared prints when the tunnel is up.
