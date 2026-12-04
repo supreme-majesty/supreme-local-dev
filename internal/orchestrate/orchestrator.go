@@ -1173,6 +1173,9 @@ func specHash(d *reconcile.DesiredContainer) string {
 	if d.Healthcheck != nil {
 		fmt.Fprintf(h, "|%+v", *d.Healthcheck)
 	}
+	if d.MemoryBytes > 0 || d.NanoCPUs > 0 {
+		fmt.Fprintf(h, "|mem=%d|cpu=%d", d.MemoryBytes, d.NanoCPUs)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 

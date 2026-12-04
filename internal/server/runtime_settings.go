@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -255,6 +256,10 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "version, xdebug, memory, or cpus must be provided")
 		return
 	}
+	if req.CPUs != nil && (math.IsNaN(*req.CPUs) || math.IsInf(*req.CPUs, 0) || *req.CPUs < 0 || *req.CPUs > 64) {
+		writeError(w, http.StatusBadRequest, "cpus must be between 0 (unlimited) and 64")
+		return
+	}
 
 	path := filepath.Join(p.Root, ".sld", "config.yaml")
 	old, err := os.ReadFile(path)
@@ -286,6 +291,10 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Xdebug != nil && foundApp.Runtime != config.RuntimePHP {
 		writeError(w, http.StatusBadRequest, "Xdebug is only supported for PHP apps")
+		return
+	}
+	if (req.Memory != nil || req.CPUs != nil) && (foundApp.Runtime == config.RuntimeProxy || foundApp.Runtime == config.RuntimeCompose) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("resource limits are not supported for %s apps", foundApp.Runtime))
 		return
 	}
 

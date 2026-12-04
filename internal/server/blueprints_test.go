@@ -22,11 +22,11 @@ func TestBlueprintsSaveListInstantiateAndDelete(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(proj, "Dockerfile"), []byte("FROM php:8.3\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfgYAML := "version: 2\nname: shop\ndomain:\n  name: shop.test\napps:\n  web:\n    runtime: php\n    version: \"8.3\"\n    memory: 512m\n    cpus: 1.5\n"
+	cfgYAML := "version: 2\nname: \"shop\"\ndomain:\n  name: shop.test\napps:\n  web:\n    runtime: php\n    version: \"8.3\"\n    memory: 512m\n    cpus: 1.5\n"
 	if err := os.WriteFile(filepath.Join(proj, ".sld", "config.yaml"), []byte(cfgYAML), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("APP_NAME=Shop\nREDIS_HOST=sld-plugin-redis\nDB_PASSWORD=supersecret\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("APP_NAME=Shop\nAPP_KEY=base64:secretappkey\nREDIS_HOST=host.docker.internal\nMAIL_HOST=host.docker.internal\nMAIL_PORT=1025\nDB_PASSWORD=supersecret\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,11 +66,11 @@ func TestBlueprintsSaveListInstantiateAndDelete(t *testing.T) {
 	if !strings.Contains(bp.ConfigYAML, "{{domain}}") || !strings.Contains(bp.ConfigYAML, "{{name}}") {
 		t.Errorf("ConfigYAML not parameterized:\n%s", bp.ConfigYAML)
 	}
-	if strings.Contains(bp.EnvExample, "supersecret") {
+	if strings.Contains(bp.EnvExample, "supersecret") || strings.Contains(bp.EnvExample, "secretappkey") {
 		t.Errorf("blueprint leaked secret into env_example:\n%s", bp.EnvExample)
 	}
-	if len(bp.Plugins) != 1 || bp.Plugins[0] != "redis" {
-		t.Errorf("bp.Plugins = %v, want [redis]", bp.Plugins)
+	if len(bp.Plugins) != 2 || bp.Plugins[0] != "redis" || bp.Plugins[1] != "mailpit" {
+		t.Errorf("bp.Plugins = %v, want [redis mailpit]", bp.Plugins)
 	}
 
 	// Templates endpoint should include the saved blueprint.

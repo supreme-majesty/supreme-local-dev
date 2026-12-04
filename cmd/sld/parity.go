@@ -341,8 +341,8 @@ var sleepCmd = &cobra.Command{
 		mins := 0
 		if arg != "off" && arg != "0" {
 			n, err := strconv.Atoi(arg)
-			if err != nil || n < 5 {
-				return errors.New("pass 'off' or a number of minutes >= 5 (e.g. `sld sleep 30`)")
+			if err != nil || n < 5 || n > 1440 {
+				return errors.New("pass 'off' or a number of minutes between 5 and 1440 (e.g. `sld sleep 30`)")
 			}
 			mins = n
 		}

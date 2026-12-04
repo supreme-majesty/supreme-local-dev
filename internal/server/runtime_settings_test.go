@@ -99,5 +99,11 @@ apps:
 	if rec := call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"web","version":"5.6"}`); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("unsupported php version = %d, want 422", rec.Code)
 	}
+	if rec := call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"web","cpus":-2}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("negative cpus = %d, want 400", rec.Code)
+	}
+	if rec := call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"web","memory":"512m","cpus":1.5}`); rec.Code != http.StatusOK {
+		t.Errorf("valid resource limits = %d: %s", rec.Code, rec.Body)
+	}
 }
 

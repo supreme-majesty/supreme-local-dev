@@ -24,7 +24,7 @@ func TestEnvDiffSyncAndPluginInjection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(proj, ".sld", "config.yaml"), []byte("version: 2\nname: demo\napps:\n  web:\n    runtime: php\n    domain: demo.test\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("# app\nAPP_NAME=Demo\nSTRIPE_SECRET=sk_live_123\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(proj, ".env"), []byte("# app\nAPP_NAME=Demo\nAPP_KEY=base64:realkey123\nDATABASE_URL=postgres://sld:topsecret@db:5432/demo\nSTRIPE_SECRET=sk_live_123\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(proj, ".env.example"), []byte("APP_NAME=App\nAPP_DEBUG=true\n"), 0o644); err != nil {
@@ -64,8 +64,8 @@ func TestEnvDiffSyncAndPluginInjection(t *testing.T) {
 	if len(diff.MissingInEnv) != 1 || diff.MissingInEnv[0].Key != "APP_DEBUG" {
 		t.Errorf("MissingInEnv = %+v, want [APP_DEBUG]", diff.MissingInEnv)
 	}
-	if len(diff.ExtraInEnv) != 1 || diff.ExtraInEnv[0] != "STRIPE_SECRET" {
-		t.Errorf("ExtraInEnv = %+v, want [STRIPE_SECRET]", diff.ExtraInEnv)
+	if len(diff.ExtraInEnv) != 3 {
+		t.Errorf("ExtraInEnv = %+v, want 3 keys (APP_KEY, DATABASE_URL, STRIPE_SECRET)", diff.ExtraInEnv)
 	}
 
 	// 2. Sync from_example adds APP_DEBUG to .env and keeps comment.
@@ -78,14 +78,19 @@ func TestEnvDiffSyncAndPluginInjection(t *testing.T) {
 		t.Errorf("unexpected .env after sync:\n%s", rawEnv)
 	}
 
-	// 3. Sync to_example adds STRIPE_SECRET to .env.example with blank value (secret redacted).
+	// 3. Sync to_example adds secret keys blanked and strips URL passwords.
 	rec = call("POST", "/api/v2/projects/"+id.ID+"/env/sync", `{"direction":"to_example"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST env/sync to_example = %d: %s", rec.Code, rec.Body)
 	}
 	rawEx, _ := os.ReadFile(filepath.Join(proj, ".env.example"))
-	if !strings.Contains(string(rawEx), "STRIPE_SECRET=\n") || strings.Contains(string(rawEx), "sk_live_123") {
-		t.Errorf("secret leaked or missing in .env.example:\n%s", rawEx)
+	for _, leaked := range []string{"sk_live_123", "realkey123", "topsecret"} {
+		if strings.Contains(string(rawEx), leaked) {
+			t.Errorf("secret %q leaked into .env.example:\n%s", leaked, rawEx)
+		}
+	}
+	if !strings.Contains(string(rawEx), "APP_KEY=\n") || !strings.Contains(string(rawEx), "DATABASE_URL=postgres://sld@db:5432/demo\n") {
+		t.Errorf("expected redacted APP_KEY and password-stripped DATABASE_URL in .env.example:\n%s", rawEx)
 	}
 
 	// 4. Inject plugin .env (minio) updates .env cleanly.

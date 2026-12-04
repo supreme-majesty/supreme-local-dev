@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -12,7 +13,29 @@ import (
 	"github.com/supreme-majesty/supreme-local-dev/internal/tls"
 )
 
-var secretEnvKeyRe = regexp.MustCompile(`(?i)(secret|password|passwd|pwd|token|api_?key|private_?key|access_key|credential|auth|cert|webhook|dsn|salt)`)
+var secretEnvKeyRe = regexp.MustCompile(`(?i)(secret|password|passwd|pass|pwd|token|key|private|credential|auth|cert|webhook|dsn|salt)`)
+
+// sanitizeEnvValue redacts secret values and strips embedded passwords from
+// connection URLs (e.g. DATABASE_URL, REDIS_URL) before writing .env.example
+// or saved blueprints.
+func sanitizeEnvValue(key, val string) string {
+	if secretEnvKeyRe.MatchString(key) {
+		return ""
+	}
+	if strings.Contains(val, "://") {
+		if u, err := url.Parse(val); err == nil && u.User != nil {
+			if _, hasPass := u.User.Password(); hasPass {
+				if user := u.User.Username(); user != "" {
+					u.User = url.User(user)
+				} else {
+					u.User = nil
+				}
+				return u.String()
+			}
+		}
+	}
+	return val
+}
 
 type envDiffItem struct {
 	Key          string `json:"key"`
@@ -154,11 +177,7 @@ func (s *Server) handleEnvSync(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, v := range envVars {
 			if !have[v.Key] {
-				val := v.Value
-				if secretEnvKeyRe.MatchString(v.Key) {
-					val = ""
-				}
-				merged = append(merged, envVar{Key: v.Key, Value: val})
+				merged = append(merged, envVar{Key: v.Key, Value: sanitizeEnvValue(v.Key, v.Value)})
 				added++
 			}
 		}

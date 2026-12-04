@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { v2 } from "@/api/v2";
+import { useToast } from "@/hooks/useToast";
 import {
   useDirectories,
   useSldState,
@@ -60,6 +61,8 @@ export function CreateProjectModal({
   const [startAfter, setStartAfter] = useState(true);
 
   const queryClient = useQueryClient();
+  const { success, error: toastError } = useToast();
+  const [confirmDeleteBp, setConfirmDeleteBp] = useState<string | null>(null);
   const { data: templates = [] } = useTemplates();
 
   // Location Management
@@ -447,19 +450,48 @@ export function CreateProjectModal({
                     </div>
                   </div>
                   {isBlueprint && (
-                    <button
-                      type="button"
-                      title="Delete blueprint"
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        await v2.deleteBlueprint(bpId).catch(() => undefined);
-                        if (type === t.id) setType("laravel");
-                        queryClient.invalidateQueries({ queryKey: ["templates"] });
-                      }}
-                      className="p-1 rounded text-[var(--muted-foreground)] hover:text-red-400 hover:bg-red-500/10 shrink-0 ml-1"
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    confirmDeleteBp === bpId ? (
+                      <span className="flex items-center gap-1 ml-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await v2.deleteBlueprint(bpId);
+                              if (type === t.id) setType("laravel");
+                              queryClient.invalidateQueries({ queryKey: ["templates"] });
+                              queryClient.invalidateQueries({ queryKey: ["v2", "blueprints"] });
+                              success("Blueprint deleted", t.name);
+                            } catch (e) {
+                              toastError("Could not delete blueprint", (e as Error).message);
+                            } finally {
+                              setConfirmDeleteBp(null);
+                            }
+                          }}
+                          className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-red-500/20 text-red-400 hover:bg-red-500/30"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteBp(null)}
+                          className="px-1 py-0.5 rounded text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        title="Delete blueprint"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteBp(bpId);
+                        }}
+                        className="p-1 rounded text-[var(--muted-foreground)] hover:text-red-400 hover:bg-red-500/10 shrink-0 ml-1"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )
                   )}
                 </div>
               );

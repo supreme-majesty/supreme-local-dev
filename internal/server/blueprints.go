@@ -84,11 +84,24 @@ func (s *Server) getBlueprint(id string) (*Blueprint, error) {
 func detectPluginRefs(texts ...string) []string {
 	joined := strings.ToLower(strings.Join(texts, "\n"))
 	var found []string
-	for _, p := range pluginDefs {
-		needle := "sld-plugin-" + p.ID
-		if strings.Contains(joined, needle) {
-			found = append(found, p.ID)
+	seen := map[string]bool{}
+	add := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			found = append(found, id)
 		}
+	}
+	for _, p := range pluginDefs {
+		if strings.Contains(joined, "sld-plugin-"+p.ID) {
+			add(p.ID)
+		}
+	}
+	// Compose-backed shared Redis and Mailpit use host.docker.internal.
+	if strings.Contains(joined, "redis_host=host.docker.internal") || strings.Contains(joined, "redis://host.docker.internal") {
+		add("redis")
+	}
+	if strings.Contains(joined, "mail_host=host.docker.internal") && strings.Contains(joined, "mail_port=1025") {
+		add("mailpit")
 	}
 	return found
 }
@@ -102,8 +115,8 @@ func parameterizeBlueprintYAML(raw string, cfg *config.Config) string {
 		out = strings.ReplaceAll(out, cfg.Domain.Name, "{{domain}}")
 	}
 	if cfg.Name != "" {
-		// Replace top-level "name: <old>" line.
-		re := regexp.MustCompile(`(?m)^(\s*name:\s*)` + regexp.QuoteMeta(cfg.Name) + `(\s*)$`)
+		// Replace top-level "name: <old>" (quoted or unquoted).
+		re := regexp.MustCompile(`(?m)^(\s*name:\s*)["']?` + regexp.QuoteMeta(cfg.Name) + `["']?(\s*)$`)
 		out = re.ReplaceAllString(out, "${1}{{name}}${2}")
 	}
 	return out
@@ -180,11 +193,7 @@ func (s *Server) handleCreateBlueprint(w http.ResponseWriter, r *http.Request) {
 	} else if envVars, _, hasEnv, err := readProjectEnvVars(p.Root, ".env"); err == nil && hasEnv {
 		redacted := make([]envVar, 0, len(envVars))
 		for _, v := range envVars {
-			val := v.Value
-			if secretEnvKeyRe.MatchString(v.Key) {
-				val = ""
-			}
-			redacted = append(redacted, envVar{Key: v.Key, Value: val})
+			redacted = append(redacted, envVar{Key: v.Key, Value: sanitizeEnvValue(v.Key, v.Value)})
 		}
 		envExample = string(updateEnv(nil, redacted))
 	}

@@ -228,14 +228,18 @@ func (s *Server) handleProjectChecklist(w http.ResponseWriter, r *http.Request) 
 func buildTeamChecklistMarkdown(projectName string, cfg *config.Config, plugins []string, hasExample bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Local Development Setup — %s (SLD)\n\n", projectName)
-	b.WriteString("1. Install Docker Desktop and start **Supreme Local Dev (SLD)**.\n")
+	step := 1
+	fmt.Fprintf(&b, "%d. Install Docker Desktop and start **Supreme Local Dev (SLD)**.\n", step)
+	step++
 	if len(plugins) > 0 {
-		fmt.Fprintf(&b, "2. Enable required shared plugins on the SLD **Plugins** page: `%s`.\n", strings.Join(plugins, "`, `"))
+		fmt.Fprintf(&b, "%d. Enable required shared plugins on the SLD **Plugins** page: `%s`.\n", step, strings.Join(plugins, "`, `"))
+		step++
 	}
 	if hasExample {
-		b.WriteString("- Copy `.env.example` to `.env` (or click **New file → .env (from .env.example)** in SLD).\n")
+		fmt.Fprintf(&b, "%d. Copy `.env.example` to `.env` (or click **New file → .env (from .env.example)** in SLD).\n", step)
+		step++
 	}
-	b.WriteString("- Start the project from SLD Dashboard (**Projects → Start**) or run `sld start` in the project directory.\n")
+	fmt.Fprintf(&b, "%d. Start the project from SLD Dashboard (**Projects → Start**) or run `sld start` in the project directory.\n", step)
 	if cfg != nil {
 		if len(cfg.Apps) > 0 {
 			b.WriteString("\n### Apps & URLs\n")

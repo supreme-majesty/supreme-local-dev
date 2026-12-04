@@ -33,6 +33,7 @@ import {
   type ProjectView,
 } from "@/api/v2";
 import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/Tabs";
 import { JobConsole } from "@/components/projects/JobConsole";
 import { LogViewer } from "@/components/projects/LogViewer";
@@ -79,6 +80,9 @@ export default function ProjectDetail() {
     if (isTab(tabParam)) setTab(tabParam);
   }
   const [job, setJob] = useState<{ id: string; title: string } | null>(null);
+  const [blueprintOpen, setBlueprintOpen] = useState(false);
+  const [blueprintName, setBlueprintName] = useState("");
+  const [blueprintDesc, setBlueprintDesc] = useState("");
   const [savingBlueprint, setSavingBlueprint] = useState(false);
 
   const { data, isLoading, error } = useQuery({
@@ -161,20 +165,10 @@ export default function ProjectDetail() {
               variant="ghost"
               disabled={savingBlueprint}
               title="Save this project's .sld/config.yaml & sanitized .env.example as a reusable starter blueprint in New Project"
-              onClick={async () => {
-                const bpName = window.prompt("Blueprint name:", `${project.name} Starter`);
-                if (!bpName || !bpName.trim()) return;
-                setSavingBlueprint(true);
-                try {
-                  const bp = await v2.createBlueprint({ project_id: project.id, name: bpName.trim() });
-                  queryClient.invalidateQueries({ queryKey: ["templates"] });
-                  queryClient.invalidateQueries({ queryKey: ["v2", "blueprints"] });
-                  success("Blueprint saved", `“${bp.name}” is now available in New Project.`);
-                } catch (e) {
-                  toastError("Could not save blueprint", (e as Error).message);
-                } finally {
-                  setSavingBlueprint(false);
-                }
+              onClick={() => {
+                setBlueprintName(`${project.name} Starter`);
+                setBlueprintDesc("");
+                setBlueprintOpen(true);
               }}
             >
               <FilePlus size={14} /> Save Blueprint
@@ -262,6 +256,71 @@ export default function ProjectDetail() {
           <LogViewer project={project} onClose={() => setTab("overview")} />
         </TabsContent>
       </Tabs>
+
+      <Modal
+        isOpen={blueprintOpen}
+        onClose={() => !savingBlueprint && setBlueprintOpen(false)}
+        title="Save Project Blueprint"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" disabled={savingBlueprint} onClick={() => setBlueprintOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              loading={savingBlueprint}
+              disabled={!blueprintName.trim()}
+              onClick={async () => {
+                setSavingBlueprint(true);
+                try {
+                  const bp = await v2.createBlueprint({
+                    project_id: project.id,
+                    name: blueprintName.trim(),
+                    description: blueprintDesc.trim() || undefined,
+                  });
+                  queryClient.invalidateQueries({ queryKey: ["templates"] });
+                  queryClient.invalidateQueries({ queryKey: ["v2", "blueprints"] });
+                  success("Blueprint saved", `“${bp.name}” is now available in New Project.`);
+                  setBlueprintOpen(false);
+                } catch (e) {
+                  toastError("Could not save blueprint", (e as Error).message);
+                } finally {
+                  setSavingBlueprint(false);
+                }
+              }}
+            >
+              Save Blueprint
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-sm">
+          <p className="text-xs text-[var(--muted-foreground)]">
+            Captures <code className="font-mono">.sld/config.yaml</code> (name &amp; domain parameterized) and a sanitized{" "}
+            <code className="font-mono">.env.example</code> (secrets &amp; URL passwords stripped) so you can reuse this stack in{" "}
+            <strong>New Project</strong>.
+          </p>
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-[var(--foreground)]">Blueprint name</span>
+            <input
+              value={blueprintName}
+              onChange={(e) => setBlueprintName(e.target.value)}
+              placeholder="Laravel SaaS Starter"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+              autoFocus
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-[var(--foreground)]">Description (optional)</span>
+            <input
+              value={blueprintDesc}
+              onChange={(e) => setBlueprintDesc(e.target.value)}
+              placeholder="PHP 8.3 + Redis + Queue worker"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-sm text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+            />
+          </label>
+        </div>
+      </Modal>
     </div>
   );
 }
