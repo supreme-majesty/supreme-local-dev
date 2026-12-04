@@ -245,7 +245,7 @@ func (a *Auth) hostAllowed(hostport string) bool {
 	}
 	host = strings.Trim(host, "[]")
 	switch {
-	case host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+	case host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "host.docker.internal" ||
 		strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".test"):
 		return true
 	}
@@ -264,7 +264,7 @@ func publicPath(path string) bool {
 		return true
 	}
 	switch path {
-	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status":
+	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status", "/api/dumps":
 		return true
 	}
 	return false

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
+	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 	"github.com/supreme-majesty/supreme-local-dev/internal/tls"
 	v2 "github.com/supreme-majesty/supreme-local-dev/internal/v2"
 )
@@ -47,6 +49,7 @@ type Server struct {
 	mailpitURL    string      // optional test override for Mailpit API base URL
 	activity      *activityTracker // router traffic per host, for auto-sleep
 	captures      *captureStore    // requests captured on Share tunnels (memory only)
+	dumps         *dumpStore       // live debug dumps from local apps (memory only)
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
@@ -68,7 +71,7 @@ func New(opts Options) *Server {
 	if tld, ok := opts.Env.SavedTLD(); ok {
 		config.SetActiveTLD(tld)
 	}
-	return &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, projects: map[string]v2.ScanResult{}}
+	return &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, projects: map[string]v2.ScanResult{}}
 }
 
 // Register adds the /api/v2 routes to mux.
@@ -83,6 +86,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerRouterPorts(mux)
 	s.registerTLD(mux)
 	s.registerDisk(mux)
+	s.registerPorts(mux)
 
 	mux.HandleFunc("GET /api/v2/projects", s.handleProjects)
 	mux.HandleFunc("GET /api/v2/projects/{id}", s.handleProject)
@@ -126,6 +130,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerWorkers(mux)
 	s.registerBlueprints(mux)
 	s.registerChecklist(mux)
+	s.registerDumps(mux)
+	s.registerRedisBrowser(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own
@@ -164,6 +170,9 @@ type ProjectView struct {
 	SleepExempt bool `json:"sleep_exempt,omitempty"`
 	// AutoSlept: auto-sleep stopped it (no requests for a while) and it has not run since.
 	AutoSlept bool `json:"auto_slept,omitempty"`
+	// GitBranch is the checked-out Git branch (or short commit SHA when GitDetached).
+	GitBranch   string `json:"git_branch,omitempty"`
+	GitDetached bool   `json:"git_detached,omitempty"`
 }
 
 // AppView is one app of a project with its URL.
@@ -224,6 +233,7 @@ func (s *Server) view(ctx context.Context, r v2.ScanResult) ProjectView {
 	if _, err := os.Stat(filepath.Join(r.Root, ghostMarker)); err == nil {
 		v.Ghost = true
 	}
+	v.GitBranch, v.GitDetached = readGitBranch(r.Root)
 	// "written" means auto setup created the config during this scan.
 	v.Configured = r.Status == "configured" || r.Status == "written"
 	for _, a := range r.AppList {
@@ -441,6 +451,23 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	tail := r.URL.Query().Get("tail")
+	if n, err := strconv.Atoi(tail); err != nil || n <= 0 || n > 5000 {
+		tail = "200"
+	}
+	follow := r.URL.Query().Get("follow") == "1"
+
+	// Merged multi-container logs: stream every container in the project with
+	// [service] prefixes so requests and background workers can be correlated.
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("target")), "all") {
+		if len(containers) == 0 {
+			writeError(w, http.StatusNotFound, "project has no containers")
+			return
+		}
+		s.handleMergedLogs(w, r, containers, tail, follow)
+		return
+	}
+
 	cfg, _, _ := v2.LoadProjectConfig(p.Root)
 	target, err := v2.ResolveContainer(containers, cfg, r.URL.Query().Get("target"), true)
 	if err != nil {
@@ -448,11 +475,6 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tail := r.URL.Query().Get("tail")
-	if n, err := strconv.Atoi(tail); err != nil || n <= 0 || n > 5000 {
-		tail = "200"
-	}
-	follow := r.URL.Query().Get("follow") == "1"
 	reader, err := s.opts.Engine.ContainerLogs(r.Context(), target.ID, container.LogsOptions{
 		ShowStdout: true, ShowStderr: true, Follow: follow, Tail: tail, Timestamps: r.URL.Query().Get("timestamps") == "1",
 	})
@@ -481,6 +503,122 @@ func (fw flushWriter) Write(p []byte) (int, error) {
 	n, err := fw.w.Write(p)
 	fw.f.Flush()
 	return n, err
+}
+
+func containerLogTag(c *reconcile.ActualContainer) string {
+	if wk := c.Labels[docker.LabelWorker]; wk != "" {
+		return "worker:" + wk
+	}
+	if app := c.Labels[docker.LabelApp]; app != "" && c.Service != docker.ServiceNginx {
+		return app
+	}
+	if c.Service != "" {
+		return c.Service
+	}
+	return c.Name
+}
+
+func (s *Server) containerLogStream(ctx context.Context, containerID string, rc io.ReadCloser) (io.Reader, func()) {
+	isTTY := false
+	if info, err := s.opts.Engine.InspectContainer(ctx, containerID); err == nil && info.Config != nil && info.Config.Tty {
+		isTTY = true
+	}
+	if isTTY {
+		return rc, func() {}
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		_, err := stdcopy.StdCopy(pw, pw, rc)
+		pw.CloseWithError(err)
+	}()
+	return pr, func() { _ = pr.Close() }
+}
+
+func (s *Server) handleMergedLogs(w http.ResponseWriter, r *http.Request, containers []*reconcile.ActualContainer, tail string, follow bool) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-SLD-Container", fmt.Sprintf("all (%d containers)", len(containers)))
+
+	perTail := tail
+	if n, err := strconv.Atoi(tail); err == nil && len(containers) > 1 {
+		perTail = strconv.Itoa(max(40, n/len(containers)))
+	}
+
+	flusher, canFlush := w.(http.Flusher)
+	if !follow {
+		type tsLine struct {
+			ts   string
+			text string
+		}
+		var mu sync.Mutex
+		var all []tsLine
+		var wg sync.WaitGroup
+		for _, c := range containers {
+			wg.Add(1)
+			go func(c *reconcile.ActualContainer) {
+				defer wg.Done()
+				rc, err := s.opts.Engine.ContainerLogs(r.Context(), c.ID, container.LogsOptions{
+					ShowStdout: true, ShowStderr: true, Follow: false, Tail: perTail, Timestamps: true,
+				})
+				if err != nil {
+					return
+				}
+				defer rc.Close()
+				stream, closeStream := s.containerLogStream(r.Context(), c.ID, rc)
+				defer closeStream()
+				tag := containerLogTag(c)
+				sc := bufio.NewScanner(stream)
+				sc.Buffer(make([]byte, 64<<10), 1<<20)
+				for sc.Scan() {
+					line := strings.TrimRight(sc.Text(), "\r")
+					ts, body, ok := strings.Cut(line, " ")
+					if !ok {
+						ts, body = "", line
+					}
+					mu.Lock()
+					all = append(all, tsLine{ts: ts, text: fmt.Sprintf("[%s] %s", tag, body)})
+					mu.Unlock()
+				}
+			}(c)
+		}
+		wg.Wait()
+		sort.SliceStable(all, func(i, j int) bool { return all[i].ts < all[j].ts })
+		for _, l := range all {
+			_, _ = fmt.Fprintln(w, l.text)
+		}
+		return
+	}
+
+	var writeMu sync.Mutex
+	var wg sync.WaitGroup
+	for _, c := range containers {
+		wg.Add(1)
+		go func(c *reconcile.ActualContainer) {
+			defer wg.Done()
+			rc, err := s.opts.Engine.ContainerLogs(r.Context(), c.ID, container.LogsOptions{
+				ShowStdout: true, ShowStderr: true, Follow: true, Tail: perTail,
+			})
+			if err != nil {
+				return
+			}
+			defer rc.Close()
+			stream, closeStream := s.containerLogStream(r.Context(), c.ID, rc)
+			defer closeStream()
+			tag := containerLogTag(c)
+			sc := bufio.NewScanner(stream)
+			sc.Buffer(make([]byte, 64<<10), 1<<20)
+			for sc.Scan() {
+				line := strings.TrimRight(sc.Text(), "\r")
+				writeMu.Lock()
+				_, _ = fmt.Fprintf(w, "[%s] %s\n", tag, line)
+				if canFlush {
+					flusher.Flush()
+				}
+				writeMu.Unlock()
+			}
+		}(c)
+	}
+	wg.Wait()
 }
 
 // --- jobs ---

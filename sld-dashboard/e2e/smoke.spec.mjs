@@ -41,6 +41,8 @@ test.describe("authenticated dashboard smoke", () => {
     { path: "/plugins", heading: /Plugins/i },
     { path: "/xray", heading: /X-Ray/i },
     { path: "/xray?mode=captures", heading: /X-Ray/i },
+    { path: "/xray?mode=dumps", heading: /X-Ray/i },
+    { path: "/redis", heading: /Redis Browser/i },
     { path: "/mail", heading: /Mail/i },
     { path: "/share", heading: /Share/i },
     { path: "/system", heading: /System Status/i },

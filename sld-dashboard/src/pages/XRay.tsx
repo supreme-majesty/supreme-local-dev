@@ -17,10 +17,12 @@ import {
   Loader2,
   ChevronDown,
   Radar,
+  Bug,
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { v2 } from "@/api/v2";
 import { CaptureInspector } from "@/components/xray/CaptureInspector";
+import { DumpsInspector } from "@/components/xray/DumpsInspector";
 import { cn } from "@/lib/utils";
 
 interface XRayLog {
@@ -73,13 +75,13 @@ export default function XRay() {
   const [searchParams, setSearchParams] = useSearchParams();
   const captureSite = searchParams.get("site") || undefined;
   const modeParam = searchParams.get("mode");
-  const mode: "http" | "database" | "captures" =
-    modeParam === "captures" || modeParam === "database" ? modeParam : "http";
-  const setMode = (next: "http" | "database" | "captures") => {
+  const mode: "http" | "database" | "captures" | "dumps" =
+    modeParam === "captures" || modeParam === "database" || modeParam === "dumps" ? modeParam : "http";
+  const setMode = (next: "http" | "database" | "captures" | "dumps") => {
     if (next === "http") {
       setSearchParams({});
-    } else if (next === "database") {
-      setSearchParams({ mode: "database" });
+    } else if (next === "database" || next === "dumps") {
+      setSearchParams({ mode: next });
     } else {
       const nextParams: Record<string, string> = { mode: "captures" };
       if (captureSite) nextParams.site = captureSite;
@@ -234,7 +236,9 @@ export default function XRay() {
                 ? "Real-time HTTP traffic monitoring"
                 : mode === "captures"
                   ? "Webhook payloads captured on Share tunnels"
-                  : "Real-time Database Query Watcher"}
+                  : mode === "dumps"
+                    ? "Live debug dumps streamed from local apps"
+                    : "Real-time Database Query Watcher"}
             </p>
           </div>
         </div>
@@ -270,6 +274,16 @@ export default function XRay() {
             >
               <Radar size={14} /> Captures
             </button>
+            <button
+              onClick={() => setMode("dumps")}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
+                mode === "dumps" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
+              )}
+              title="Live variable & payload dumps sent from your apps"
+            >
+              <Bug size={14} /> Dumps
+            </button>
           </div>
 
           {/* Search */}
@@ -287,7 +301,7 @@ export default function XRay() {
             />
           </div>
 
-          {mode !== "captures" && (
+          {mode !== "captures" && mode !== "dumps" && (
           <>
           <div className="h-6 w-px bg-[var(--border)] mx-1" />
 
@@ -379,6 +393,8 @@ export default function XRay() {
       <div className="flex-1 flex gap-4 overflow-hidden">
         {mode === "captures" ? (
           <CaptureInspector site={captureSite} search={search} />
+        ) : mode === "dumps" ? (
+          <DumpsInspector search={search} />
         ) : mode === "http" ? (
           <>
             {/* Main Log List */}

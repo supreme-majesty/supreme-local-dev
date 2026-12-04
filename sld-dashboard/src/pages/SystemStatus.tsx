@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
-import { Activity, Play, Square, RotateCw, Server, HardDrive, ShieldCheck, Trash2, Loader2 } from "lucide-react";
+import { Activity, Play, Square, RotateCw, Server, HardDrive, ShieldCheck, Trash2, Loader2, Network } from "lucide-react";
 import { api } from "@/api/daemon";
 import type { ServiceStatus, HealthCheck } from "@/api/daemon";
 import { v2, type DiskCategory } from "@/api/v2";
@@ -38,6 +38,12 @@ export default function SystemStatus() {
     queryKey: ["v2", "system", "disk"],
     queryFn: v2.diskUsage,
     staleTime: 30000,
+  });
+
+  const portsQuery = useQuery({
+    queryKey: ["v2", "system", "ports"],
+    queryFn: v2.systemPorts,
+    refetchInterval: 15000,
   });
 
   const handlePrune = async () => {
@@ -122,7 +128,7 @@ export default function SystemStatus() {
             Monitor and control core system services.
           </p>
         </div>
-        <Button onClick={() => { fetchData(); diskQuery.refetch(); }} variant="outline" size="sm">
+        <Button onClick={() => { fetchData(); diskQuery.refetch(); portsQuery.refetch(); }} variant="outline" size="sm">
           <RotateCw className="w-4 h-4 mr-2" />
           Refresh
         </Button>
@@ -387,6 +393,84 @@ export default function SystemStatus() {
                 </div>
               </div>
             </>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Published Port Map Radar */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center text-[var(--foreground)]">
+              <Network className="w-5 h-5 mr-2 text-cyan-400" />
+              Published Port Map
+            </CardTitle>
+            {portsQuery.data?.supported && (
+              <span className="text-xs text-[var(--muted-foreground)] font-mono">
+                {portsQuery.data.ports.length} active binding{portsQuery.data.ports.length === 1 ? "" : "s"}
+              </span>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>
+          {portsQuery.isLoading ? (
+            <div className="flex items-center gap-2 py-4 text-sm text-[var(--muted-foreground)]">
+              <Loader2 className="w-4 h-4 animate-spin" /> Scanning published ports…
+            </div>
+          ) : !portsQuery.data?.supported ? (
+            <p className="text-sm text-[var(--muted-foreground)]">Port inspection is not available in this environment.</p>
+          ) : portsQuery.data.ports.length === 0 ? (
+            <p className="text-sm text-[var(--muted-foreground)]">No running containers are publishing host ports.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="text-left text-[var(--muted-foreground)] border-b border-[var(--border)]">
+                  <tr>
+                    <th className="py-2 pr-3 font-medium">Host Port</th>
+                    <th className="py-2 pr-3 font-medium">Bind</th>
+                    <th className="py-2 pr-3 font-medium">Target</th>
+                    <th className="py-2 pr-3 font-medium">Container</th>
+                    <th className="py-2 font-medium">Source</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {portsQuery.data.ports.map((p, idx) => (
+                    <tr key={`${p.container}-${p.host_ip}-${p.host_port}-${p.protocol}-${idx}`}>
+                      <td className="py-2 pr-3 font-mono font-semibold text-[var(--foreground)]">
+                        :{p.host_port}/{p.protocol}
+                        {p.conflict && (
+                          <span
+                            className="ml-1.5 inline-flex px-1.5 py-0.2 rounded text-[10px] font-sans bg-red-500/15 text-red-400 border border-red-500/30"
+                            title="Multiple running containers are binding this host port"
+                          >
+                            conflict
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 pr-3 font-mono text-[var(--muted-foreground)]">{p.host_ip}</td>
+                      <td className="py-2 pr-3 font-mono text-[var(--muted-foreground)]">→ :{p.container_port}</td>
+                      <td className="py-2 pr-3 font-mono text-[var(--foreground)]">
+                        {p.container}
+                        {p.project && (
+                          <span className="ml-1.5 text-[var(--muted-foreground)] font-sans">({p.project})</span>
+                        )}
+                      </td>
+                      <td className="py-2">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[10px] border ${
+                            p.sld_managed
+                              ? "border-blue-500/30 bg-blue-500/10 text-blue-300"
+                              : "border-slate-500/30 bg-slate-500/10 text-slate-300"
+                          }`}
+                        >
+                          {p.sld_managed ? (p.service || "SLD") : "External"}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </CardContent>
       </Card>

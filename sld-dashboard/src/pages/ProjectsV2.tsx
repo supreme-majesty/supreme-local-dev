@@ -8,6 +8,7 @@ import {
   FileText,
   Folder,
   Ghost,
+  GitBranch,
   Link2,
   Moon,
   Play,
@@ -617,6 +618,15 @@ function ProjectRow({
               )}
             </h2>
             <span className={cn("text-[11px] px-2 py-0.5 rounded-full border", style.className)}>{style.label}</span>
+            {p.git_branch && (
+              <span
+                className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300 font-mono max-w-[160px] truncate"
+                title={p.git_detached ? `Detached HEAD at ${p.git_branch}` : `Git branch: ${p.git_branch}`}
+              >
+                <GitBranch size={11} className="shrink-0" />
+                <span className="truncate">{p.git_branch}</span>
+              </span>
+            )}
             {usage && usage.problems > 0 && (
               <Link
                 to={p.id ? `/projects/${encodeURIComponent(p.id)}` : "/projects"}

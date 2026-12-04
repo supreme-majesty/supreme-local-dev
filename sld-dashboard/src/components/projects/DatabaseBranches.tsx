@@ -33,6 +33,18 @@ type Dialog =
 
 const engineLabel: Record<DBServer["engine"], string> = { mysql: "MySQL", mariadb: "MariaDB", postgres: "PostgreSQL" };
 
+function gitBranchToDBSlug(branch?: string, mainName?: string): string {
+  if (!branch) return "";
+  const lower = branch.toLowerCase();
+  if (lower === "main" || lower === "master" || lower === "head") return "";
+  let slug = lower.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  if (!slug) return "";
+  if (!/^[a-z0-9]/.test(slug)) slug = "b_" + slug;
+  const maxLen = mainName ? Math.min(30, 63 - mainName.length - 2) : 30;
+  if (maxLen < 1) return "";
+  return slug.slice(0, maxLen).replace(/_+$/, "");
+}
+
 /**
  * Checkpoints and branches of the project's own database: snapshot it before
  * something risky, roll back, or try changes on a copy and point the app at it.
@@ -128,10 +140,21 @@ export function DatabaseBranches({ project, onRestart }: Props) {
         <ServerCard
           key={srv.container}
           projectId={project.id}
+          gitBranch={project.git_branch}
           server={srv}
           envFile={data?.env_file}
           checkpoints={checkpoints.filter((c) => c.container === srv.container)}
           onDialog={setDialog}
+          onQuickGitBranch={(slug) =>
+            startJob(
+              `Branch ${slug}`,
+              v2.dbBranch(project.id, {
+                container: srv.container,
+                database: srv.main,
+                name: slug,
+              }),
+            )
+          }
         />
       ))}
 
@@ -265,21 +288,27 @@ export function DatabaseBranches({ project, onRestart }: Props) {
 
 function ServerCard({
   projectId,
+  gitBranch,
   server: srv,
   envFile,
   checkpoints,
   onDialog,
+  onQuickGitBranch,
 }: {
   projectId: string;
+  gitBranch?: string;
   server: DBServer;
   envFile?: string;
   checkpoints: DBCheckpoint[];
   onDialog: (d: Dialog) => void;
+  onQuickGitBranch: (slug: string) => void;
 }) {
   const running = srv.state === "running";
   const main = srv.databases.find((d) => d.is_main);
   const branches = srv.databases.filter((d) => d.branch);
   const inUse = srv.databases.find((d) => d.in_use);
+  const gitSlug = gitBranchToDBSlug(gitBranch, main?.name ?? srv.main);
+  const hasGitBranchDB = gitSlug ? branches.some((b) => b.branch === gitSlug) : false;
 
   return (
     <section className="rounded-lg border border-[var(--border)] bg-[var(--card)] p-4">
@@ -302,6 +331,17 @@ function ServerCard({
           )}
         </div>
         <div className="flex flex-wrap gap-1.5">
+          {gitSlug && !hasGitBranchDB && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!running || !main}
+              onClick={() => onQuickGitBranch(gitSlug)}
+              title={`Create a database branch matching your checked-out Git branch (${gitBranch})`}
+            >
+              <GitBranch size={14} /> Branch for {gitSlug}
+            </Button>
+          )}
           <Button size="sm" variant="secondary" disabled={!running || !main} onClick={() => onDialog({ kind: "checkpoint", server: srv })}>
             <Camera size={14} /> Checkpoint
           </Button>

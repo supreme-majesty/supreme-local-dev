@@ -51,6 +51,9 @@ export interface ProjectView {
   sleep_exempt?: boolean;
   /** Auto-sleep stopped it (no requests for a while) and it has not run since. */
   auto_slept?: boolean;
+  /** Checked-out Git branch (or short commit SHA when git_detached). */
+  git_branch?: string;
+  git_detached?: boolean;
 }
 
 /** A workspace project SLD does not detect yet (no Docker files, not parked or linked). */
@@ -116,6 +119,59 @@ export interface DiskPruneResult {
 export type BulkAction = "start" | "stop" | "restart";
 
 /** One request captured on a Share tunnel (webhook body capture). */
+export interface PublishedPort {
+  host_ip: string;
+  host_port: number;
+  container_port: number;
+  protocol: string;
+  container: string;
+  image: string;
+  project_id?: string;
+  project?: string;
+  service?: string;
+  sld_managed: boolean;
+  conflict?: boolean;
+}
+
+export interface RedisInstance {
+  id: string;
+  label: string;
+  project?: string;
+  state: string;
+  shared?: boolean;
+}
+
+export interface RedisKeySummary {
+  key: string;
+  type: string;
+  ttl: number;
+}
+
+export interface RedisKeyDetail {
+  key: string;
+  type: string;
+  ttl: number;
+  value: unknown;
+  length: number;
+}
+
+export interface DumpEntry {
+  id: string;
+  time: string;
+  project?: string;
+  label?: string;
+  color?: string;
+  file?: string;
+  line?: number;
+  payload: unknown;
+}
+
+export interface DumpsListResponse {
+  dumps: DumpEntry[];
+  dump_key: string;
+  ingest_url: string;
+}
+
 export interface ShareCapture {
   id: string;
   site: string;
@@ -476,6 +532,38 @@ export const v2 = {
       method: "POST",
       body: JSON.stringify(opts),
     }),
+  systemPorts: () => request<{ supported: boolean; ports: PublishedPort[] }>("/system/ports"),
+  redisInstances: () => request<{ instances: RedisInstance[] }>("/redis/instances"),
+  redisKeys: (opts: { instance?: string; db?: number; match?: string; cursor?: string; count?: number }) => {
+    const params = new URLSearchParams();
+    if (opts.instance) params.set("instance", opts.instance);
+    if (opts.db !== undefined) params.set("db", String(opts.db));
+    if (opts.match) params.set("match", opts.match);
+    if (opts.cursor) params.set("cursor", opts.cursor);
+    if (opts.count) params.set("count", String(opts.count));
+    return request<{
+      instance: RedisInstance;
+      db: number;
+      dbsize: number;
+      used_memory: string;
+      next_cursor: string;
+      keys: RedisKeySummary[];
+    }>(`/redis/keys?${params.toString()}`);
+  },
+  redisKey: (instance: string, db: number, key: string) =>
+    request<RedisKeyDetail>(
+      `/redis/key?instance=${encodeURIComponent(instance)}&db=${db}&key=${encodeURIComponent(key)}`,
+    ),
+  redisDeleteKey: (instance: string, db: number, key: string) =>
+    request<{ deleted: number }>(
+      `/redis/key?instance=${encodeURIComponent(instance)}&db=${db}&key=${encodeURIComponent(key)}`,
+      { method: "DELETE" },
+    ),
+  redisFlushDB: (instance: string, db: number) =>
+    request<{ flushed: boolean; db: number }>("/redis/flush", {
+      method: "POST",
+      body: JSON.stringify({ instance, db }),
+    }),
   caCertUrl: "/api/v2/system/ca.crt",
 
   projects: (refresh = false) => request<ProjectView[]>(`/projects${refresh ? "?refresh=1" : ""}`),
@@ -672,6 +760,14 @@ export const v2 = {
     request<ShareCapture[]>(`/xray/captures${site ? `?site=${encodeURIComponent(site)}` : ""}`),
   clearXrayCaptures: (site?: string) =>
     request<{ success: boolean }>(`/xray/captures${site ? `?site=${encodeURIComponent(site)}` : ""}`, {
+      method: "DELETE",
+    }),
+  dumps: (project?: string) =>
+    request<DumpsListResponse>(`/dumps${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+  sendTestDump: (body: { project?: string; label?: string; color?: string; file?: string; line?: number; value: unknown }) =>
+    request<DumpEntry>("/dumps", { method: "POST", body: JSON.stringify(body) }),
+  clearDumps: (project?: string) =>
+    request<{ success: boolean }>(`/dumps${project ? `?project=${encodeURIComponent(project)}` : ""}`, {
       method: "DELETE",
     }),
 
