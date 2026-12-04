@@ -74,20 +74,39 @@ func (e *DockerEngine) DiskUsage(ctx context.Context) (*DiskUsage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to inspect Docker disk usage: %w", err)
 	}
+	return summarizeDiskUsage(du), nil
+}
+
+func summarizeDiskUsage(du types.DiskUsage) *DiskUsage {
 	out := &DiskUsage{}
 
+	var summedImageBytes int64
 	for _, img := range du.Images {
 		out.Images.TotalCount++
 		sz := img.Size
 		if sz < 0 {
 			sz = 0
 		}
-		out.Images.TotalBytes += sz
+		summedImageBytes += sz
 		if img.Containers > 0 {
 			out.Images.ActiveCount++
 		} else if isDanglingImage(img.RepoTags) {
-			out.Images.ReclaimableBytes += sz
+			unique := sz
+			if img.SharedSize > 0 {
+				unique = sz - img.SharedSize
+				if unique < 0 {
+					unique = 0
+				}
+			}
+			out.Images.ReclaimableBytes += unique
 		}
+	}
+	// Docker reports deduplicated image storage in LayersSize so shared base
+	// layers are not double-counted across images.
+	if du.LayersSize > 0 {
+		out.Images.TotalBytes = du.LayersSize
+	} else {
+		out.Images.TotalBytes = summedImageBytes
 	}
 
 	for _, c := range du.Containers {
@@ -99,7 +118,8 @@ func (e *DockerEngine) DiskUsage(ctx context.Context) (*DiskUsage, error) {
 		out.Containers.TotalBytes += sz
 		if c.State == "running" {
 			out.Containers.ActiveCount++
-		} else {
+		} else if c.Labels[LabelSLD] == "true" {
+			// Only SLD-managed stopped containers are pruned by PruneSafe.
 			out.Containers.ReclaimableBytes += sz
 		}
 	}
@@ -132,18 +152,19 @@ func (e *DockerEngine) DiskUsage(ctx context.Context) (*DiskUsage, error) {
 
 	out.TotalBytes = out.Images.TotalBytes + out.Containers.TotalBytes + out.Volumes.TotalBytes + out.BuildCache.TotalBytes
 	out.Reclaimable = out.Images.ReclaimableBytes + out.Containers.ReclaimableBytes + out.BuildCache.ReclaimableBytes
-	return out, nil
+	return out
 }
 
 // PruneSafe removes only the requested safe categories (dangling images, build
-// cache, and/or stopped containers). Named volumes are never pruned.
+// cache, and/or SLD-managed stopped containers). Named volumes and non-SLD
+// containers are never pruned.
 func (e *DockerEngine) PruneSafe(ctx context.Context, opts PruneOptions) (*PruneResult, error) {
 	res := &PruneResult{}
 
 	if opts.StoppedContainers {
-		report, err := e.cli.ContainersPrune(ctx, filters.NewArgs())
+		report, err := e.cli.ContainersPrune(ctx, filters.NewArgs(filters.Arg("label", LabelSLD+"=true")))
 		if err != nil {
-			return nil, fmt.Errorf("failed to prune stopped containers: %w", err)
+			return nil, fmt.Errorf("failed to prune stopped SLD containers: %w", err)
 		}
 		res.ContainersDeleted = len(report.ContainersDeleted)
 		res.ContainersReclaimed = report.SpaceReclaimed

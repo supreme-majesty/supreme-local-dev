@@ -131,3 +131,46 @@ func TestPluginsListUIURLUsesRouterPort(t *testing.T) {
 		t.Errorf("UI URL should carry the non-default router port: %s", rec.Body)
 	}
 }
+
+func TestPluginsComposeStackHostAndHTTPSSoketiEnv(t *testing.T) {
+	t.Setenv("SLD_TLD", "test")
+	t.Setenv("SLD_HTTPS_PORT", "8443")
+	containers := []*reconcile.ActualContainer{
+		{ID: "r1", Name: "sld-redis-1", Image: "redis:7-alpine", State: "running", Labels: map[string]string{
+			composeProjectLabel: "sld", composeServiceLabel: "redis",
+		}},
+		{ID: "s1", Name: "sld-plugin-soketi", Image: "quay.io/soketi/soketi:1.6-16-debian", State: "running", Labels: map[string]string{
+			pluginLabel:                                 "soketi",
+			"traefik.enable":                            "true",
+			"traefik.http.routers.sld-plugin-soketi-secure.tls": "true",
+		}},
+	}
+	eng := &fakeEngine{containers: containers}
+	// Fake a compose-backed container check by testing matchPluginContainer + pluginEnvFor directly and handlePlugins for soketi HTTPS.
+	redisDef, _ := findPlugin("redis")
+	matched := matchPluginContainer(containers, "sld", redisDef)
+	if matched == nil || matched.Name != "sld-redis-1" {
+		t.Fatalf("expected compose stack redis match, got %+v", matched)
+	}
+	redisEnv := pluginEnvFor(redisDef, "host.docker.internal", "http", 80)
+	if !strings.Contains(redisEnv, "REDIS_HOST=host.docker.internal\n") {
+		t.Errorf("compose redis snippet should use host.docker.internal:\n%s", redisEnv)
+	}
+
+	srv := New(Options{Engine: eng, Env: hostenv.Host(t.TempDir())})
+	rec := httptest.NewRecorder()
+	srv.handlePlugins(rec, httptest.NewRequest(http.MethodGet, "/api/plugins", nil))
+	var views []pluginView
+	if err := json.Unmarshal(rec.Body.Bytes(), &views); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range views {
+		if v.ID == "soketi" {
+			if !strings.Contains(v.Env, "VITE_PUSHER_SCHEME=https\n") || !strings.Contains(v.Env, "VITE_PUSHER_PORT=8443\n") {
+				t.Errorf("HTTPS soketi snippet should use https and port 8443:\n%s", v.Env)
+			}
+			return
+		}
+	}
+	t.Fatal("soketi plugin missing from response")
+}

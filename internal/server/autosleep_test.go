@@ -102,6 +102,7 @@ func TestBulkActionValidation(t *testing.T) {
 	cases := map[string]int{
 		`{"ids":["x"],"action":"destroy"}`: http.StatusBadRequest, // destructive actions are not bulk
 		`{"ids":[],"action":"stop"}`:       http.StatusBadRequest,
+		`{"ids":[""],"action":"stop"}`:     http.StatusBadRequest,
 		`{"ids":["nope"],"action":"stop"}`: http.StatusNotFound,
 		`not json`:                         http.StatusBadRequest,
 	}

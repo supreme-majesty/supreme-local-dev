@@ -230,7 +230,7 @@ func (s *Server) RunShareCaptures(ctx context.Context) {
 
 func (s *Server) followShareCapture(ctx context.Context, containerID, site, domain string, since time.Time) error {
 	rc, err := s.opts.Engine.ContainerLogs(ctx, containerID, container.LogsOptions{
-		ShowStdout: true, Follow: true, Since: strconv.FormatInt(since.Unix(), 10),
+		ShowStdout: true, Follow: true, Since: since.UTC().Format(time.RFC3339Nano),
 	})
 	if err != nil {
 		return err

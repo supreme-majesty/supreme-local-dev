@@ -31,6 +31,7 @@ export default function SystemStatus() {
   const [pruneDangling, setPruneDangling] = useState(true);
   const [pruneBuildCache, setPruneBuildCache] = useState(true);
   const [pruneStopped, setPruneStopped] = useState(false);
+  const [confirmingPrune, setConfirmingPrune] = useState(false);
   const [pruning, setPruning] = useState(false);
 
   const diskQuery = useQuery({
@@ -41,6 +42,11 @@ export default function SystemStatus() {
 
   const handlePrune = async () => {
     if (!pruneDangling && !pruneBuildCache && !pruneStopped) return;
+    if (pruneStopped && !confirmingPrune) {
+      setConfirmingPrune(true);
+      return;
+    }
+    setConfirmingPrune(false);
     setPruning(true);
     try {
       const res = await v2.pruneDisk({
@@ -52,13 +58,17 @@ export default function SystemStatus() {
       const parts: string[] = [];
       if (r.images_deleted > 0) parts.push(`${r.images_deleted} dangling image${r.images_deleted === 1 ? "" : "s"}`);
       if (r.build_cache_deleted > 0) parts.push(`${r.build_cache_deleted} cache entr${r.build_cache_deleted === 1 ? "y" : "ies"}`);
-      if (r.containers_deleted > 0) parts.push(`${r.containers_deleted} stopped container${r.containers_deleted === 1 ? "" : "s"}`);
+      if (r.containers_deleted > 0) parts.push(`${r.containers_deleted} stopped SLD container${r.containers_deleted === 1 ? "" : "s"}`);
       const detail =
         r.total_reclaimed_bytes > 0
           ? `Reclaimed ${formatBytes(r.total_reclaimed_bytes)}${parts.length ? ` (${parts.join(", ")})` : ""}`
           : "Docker is already clean — nothing to reclaim";
       success("Docker cleanup complete", detail);
-      queryClient.invalidateQueries({ queryKey: ["v2", "system", "disk"] });
+      if (res.disk && res.disk.supported) {
+        queryClient.setQueryData(["v2", "system", "disk"], res.disk);
+      } else {
+        queryClient.invalidateQueries({ queryKey: ["v2", "system", "disk"] });
+      }
       await fetchData();
     } catch (e) {
       toastError("Cleanup failed", (e as Error).message);
@@ -332,30 +342,49 @@ export default function SystemStatus() {
                   </label>
                   <label
                     className="flex items-center gap-2 cursor-pointer"
-                    title="Removes stopped containers only; project databases live in named volumes and stay intact"
+                    title="Removes stopped SLD-managed containers only (non-SLD containers and all named database volumes stay untouched)"
                   >
                     <input
                       type="checkbox"
                       checked={pruneStopped}
-                      onChange={(e) => setPruneStopped(e.target.checked)}
+                      onChange={(e) => {
+                        setPruneStopped(e.target.checked);
+                        setConfirmingPrune(false);
+                      }}
                     />
-                    Stopped containers
+                    Stopped SLD containers
                   </label>
                 </div>
 
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={pruning || (!pruneDangling && !pruneBuildCache && !pruneStopped)}
-                  onClick={handlePrune}
-                >
-                  {pruning ? (
-                    <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="w-4 h-4 mr-1.5" />
+                <div className="flex items-center gap-2">
+                  {confirmingPrune && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={pruning}
+                      onClick={() => setConfirmingPrune(false)}
+                    >
+                      Cancel
+                    </Button>
                   )}
-                  {pruning ? "Cleaning…" : "Clean Up Selected"}
-                </Button>
+                  <Button
+                    size="sm"
+                    variant={confirmingPrune ? "primary" : "secondary"}
+                    disabled={pruning || (!pruneDangling && !pruneBuildCache && !pruneStopped)}
+                    onClick={handlePrune}
+                  >
+                    {pruning ? (
+                      <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="w-4 h-4 mr-1.5" />
+                    )}
+                    {pruning
+                      ? "Cleaning…"
+                      : confirmingPrune
+                        ? "Confirm Cleanup"
+                        : "Clean Up Selected"}
+                  </Button>
+                </div>
               </div>
             </>
           )}

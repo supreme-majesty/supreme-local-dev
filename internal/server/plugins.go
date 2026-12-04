@@ -48,24 +48,24 @@ type pluginDef struct {
 
 var pluginDefs = []pluginDef{
 	{
-		ID: "redis", Name: "Redis", Description: "In-memory data store and cache (host: sld-plugin-redis, port 6379)",
+		ID: "redis", Name: "Redis", Description: "In-memory data store and cache (port 6379)",
 		Image: "redis:7-alpine", DataDir: "/data", StackService: "redis",
 		Healthcheck: []string{"CMD", "redis-cli", "ping"},
 		EnvSnippet: []string{
-			"REDIS_HOST=sld-plugin-redis",
+			"REDIS_HOST={service_host}",
 			"REDIS_PORT=6379",
 			"REDIS_PASSWORD=null",
 			"CACHE_STORE=redis",
 		},
 	},
 	{
-		ID: "mailpit", Name: "Mailpit", Description: "Catches outgoing mail (SMTP: sld-plugin-mailpit:1025)",
+		ID: "mailpit", Name: "Mailpit", Description: "Catches outgoing mail (SMTP port 1025)",
 		Image: "axllent/mailpit:v1.31.2", DataDir: "/data", StackService: "mailpit",
 		Env:    map[string]string{"MP_DATABASE": "/data/mailpit.db"},
 		UIPort: 8025, UILabel: "Inbox",
 		EnvSnippet: []string{
 			"MAIL_MAILER=smtp",
-			"MAIL_HOST=sld-plugin-mailpit",
+			"MAIL_HOST={service_host}",
 			"MAIL_PORT=1025",
 			"MAIL_USERNAME=null",
 			"MAIL_PASSWORD=null",
@@ -79,7 +79,7 @@ var pluginDefs = []pluginDef{
 		Healthcheck: []string{"CMD", "pg_isready", "-U", "postgres"},
 		EnvSnippet: []string{
 			"DB_CONNECTION=pgsql",
-			"DB_HOST=sld-plugin-postgres",
+			"DB_HOST={service_host}",
 			"DB_PORT=5432",
 			"DB_DATABASE=postgres",
 			"DB_USERNAME=postgres",
@@ -102,7 +102,7 @@ var pluginDefs = []pluginDef{
 			"AWS_SECRET_ACCESS_KEY=sld-secret",
 			"AWS_DEFAULT_REGION=us-east-1",
 			"AWS_BUCKET=local",
-			"AWS_ENDPOINT=http://sld-plugin-minio:9000",
+			"AWS_ENDPOINT=http://{service_host}:9000",
 			"AWS_USE_PATH_STYLE_ENDPOINT=true",
 		},
 	},
@@ -113,7 +113,7 @@ var pluginDefs = []pluginDef{
 		UIPort: 7700, UILabel: "Search preview",
 		EnvSnippet: []string{
 			"SCOUT_DRIVER=meilisearch",
-			"MEILISEARCH_HOST=http://sld-plugin-meilisearch:7700",
+			"MEILISEARCH_HOST=http://{service_host}:7700",
 			"MEILISEARCH_KEY=sld-local-master-key",
 		},
 	},
@@ -125,7 +125,7 @@ var pluginDefs = []pluginDef{
 		Healthcheck: []string{"CMD", "rabbitmq-diagnostics", "-q", "ping"},
 		UIPort:      15672, UILabel: "Management UI",
 		EnvSnippet: []string{
-			"RABBITMQ_HOST=sld-plugin-rabbitmq",
+			"RABBITMQ_HOST={service_host}",
 			"RABBITMQ_PORT=5672",
 			"RABBITMQ_USER=sld",
 			"RABBITMQ_PASSWORD=sld",
@@ -144,13 +144,13 @@ var pluginDefs = []pluginDef{
 			"PUSHER_APP_ID=sld",
 			"PUSHER_APP_KEY=sld-key",
 			"PUSHER_APP_SECRET=sld-secret",
-			"PUSHER_HOST=sld-plugin-soketi",
+			"PUSHER_HOST={service_host}",
 			"PUSHER_PORT=6001",
 			"PUSHER_SCHEME=http",
 			"VITE_PUSHER_APP_KEY=sld-key",
 			"VITE_PUSHER_HOST={host}",
 			"VITE_PUSHER_PORT={port}",
-			"VITE_PUSHER_SCHEME=http",
+			"VITE_PUSHER_SCHEME={scheme}",
 		},
 	},
 }
@@ -160,13 +160,30 @@ func pluginHost(id string) string {
 	return id + ".sld." + config.DefaultTLD()
 }
 
-// pluginEnv renders a plugin's .env snippet: {host} is the routed host and
-// {port} the router's HTTP port (browsers reach the plugin through it).
+// pluginEnv renders a plugin's .env snippet with default standalone host and HTTP scheme.
 func pluginEnv(p pluginDef, httpPort int) string {
+	return pluginEnvFor(p, "sld-plugin-"+p.ID, "http", httpPort)
+}
+
+// pluginEnvFor renders a plugin's .env snippet: {service_host} is the host
+// project containers connect to, {host} is the routed browser host, {scheme}
+// and {port} match the router entrypoint serving it.
+func pluginEnvFor(p pluginDef, serviceHost, scheme string, routerPort int) string {
 	if len(p.EnvSnippet) == 0 {
 		return ""
 	}
-	r := strings.NewReplacer("{host}", pluginHost(p.ID), "{port}", strconv.Itoa(httpPort))
+	if serviceHost == "" {
+		serviceHost = "sld-plugin-" + p.ID
+	}
+	if scheme == "" {
+		scheme = "http"
+	}
+	r := strings.NewReplacer(
+		"{service_host}", serviceHost,
+		"{host}", pluginHost(p.ID),
+		"{scheme}", scheme,
+		"{port}", strconv.Itoa(routerPort),
+	)
 	return r.Replace(strings.Join(p.EnvSnippet, "\n")) + "\n"
 }
 
@@ -214,6 +231,22 @@ func (s *Server) registerPlugins(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/plugins/health", s.handlePluginHealth)
 }
 
+// matchPluginContainer finds the container serving a plugin from an existing
+// container list: SLD's own plugin container, or the same service in SLD's
+// compose stack.
+func matchPluginContainer(containers []*reconcile.ActualContainer, stack string, p pluginDef) *reconcile.ActualContainer {
+	var fromStack *reconcile.ActualContainer
+	for _, c := range containers {
+		if c.Labels[pluginLabel] == p.ID {
+			return c
+		}
+		if stack != "" && p.StackService != "" && c.Labels[composeProjectLabel] == stack && c.Labels[composeServiceLabel] == p.StackService {
+			fromStack = c
+		}
+	}
+	return fromStack
+}
+
 // pluginContainer finds the container serving a plugin: SLD's own plugin
 // container, or the same service in SLD's compose stack.
 func (s *Server) pluginContainer(ctx context.Context, p pluginDef) (*reconcile.ActualContainer, error) {
@@ -221,17 +254,7 @@ func (s *Server) pluginContainer(ctx context.Context, p pluginDef) (*reconcile.A
 	if err != nil {
 		return nil, err
 	}
-	stack := s.selfComposeProject(ctx)
-	var fromStack *reconcile.ActualContainer
-	for _, c := range containers {
-		if c.Labels[pluginLabel] == p.ID {
-			return c, nil
-		}
-		if stack != "" && p.StackService != "" && c.Labels[composeProjectLabel] == stack && c.Labels[composeServiceLabel] == p.StackService {
-			fromStack = c
-		}
-	}
-	return fromStack, nil
+	return matchPluginContainer(containers, s.selfComposeProject(ctx), p), nil
 }
 
 type pluginView struct {
@@ -248,16 +271,40 @@ type pluginView struct {
 }
 
 func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
-	views := []pluginView{}
+	containers, err := s.opts.Engine.ListAllContainers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	stack := s.selfComposeProject(r.Context())
+	hasCA := false
+	if certMgr, err := tls.NewManager(s.opts.Env.DataDir()); err == nil {
+		hasCA = certMgr.HasCA()
+	}
+
+	views := make([]pluginView, 0, len(pluginDefs))
 	for _, p := range pluginDefs {
+		c := matchPluginContainer(containers, stack, p)
+		serviceHost := "sld-plugin-" + p.ID
+		// Services from SLD's compose stack run on sld-net and publish ports
+		// to the host, so project containers on sld-global reach them via
+		// host.docker.internal rather than sld-plugin-<id>.
+		if c != nil && c.Labels[pluginLabel] == "" {
+			serviceHost = "host.docker.internal"
+		}
+		https := false
+		if c != nil && p.UIPort > 0 && c.Labels["traefik.enable"] == "true" {
+			https = c.Labels["traefik.http.routers.sld-plugin-"+p.ID+"-secure.tls"] == "true"
+		} else if c == nil && p.UIPort > 0 && hasCA {
+			https = true
+		}
+		scheme, routerPort := "http", s.opts.Env.HTTPPort()
+		if https {
+			scheme, routerPort = "https", s.opts.Env.HTTPSPort()
+		}
 		v := pluginView{
 			ID: p.ID, Name: p.Name, Description: p.Description, Version: imageTag(p.Image), Status: "not_installed",
-			Host: "sld-plugin-" + p.ID, Env: pluginEnv(p, s.opts.Env.HTTPPort()),
-		}
-		c, err := s.pluginContainer(r.Context(), p)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+			Host: serviceHost, Env: pluginEnvFor(p, serviceHost, scheme, routerPort),
 		}
 		if c != nil {
 			v.Installed = true
@@ -269,7 +316,6 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 			// Containers from SLD's compose stack (or installed before plugins
 			// had UIs) carry no route; only advertise a URL the router serves.
 			if p.UIPort > 0 && c.Labels["traefik.enable"] == "true" {
-				https := c.Labels["traefik.http.routers.sld-plugin-"+p.ID+"-secure.tls"] == "true"
 				v.UIURL = s.opts.Env.SiteURL(pluginHost(p.ID), https) // includes non-default router ports
 				v.UILabel = p.UILabel
 			}

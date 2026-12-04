@@ -13,6 +13,21 @@ func (s *Server) registerDisk(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v2/system/disk/prune", s.handleDiskPrune)
 }
 
+func diskUsagePayload(du *docker.DiskUsage) map[string]any {
+	if du == nil {
+		return nil
+	}
+	return map[string]any{
+		"supported":         true,
+		"images":            du.Images,
+		"containers":        du.Containers,
+		"volumes":           du.Volumes,
+		"build_cache":       du.BuildCache,
+		"total_bytes":       du.TotalBytes,
+		"reclaimable_bytes": du.Reclaimable,
+	}
+}
+
 func (s *Server) handleDiskUsage(w http.ResponseWriter, r *http.Request) {
 	inspector, ok := s.opts.Engine.(docker.DiskInspector)
 	if !ok {
@@ -24,15 +39,7 @@ func (s *Server) handleDiskUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"supported":         true,
-		"images":            du.Images,
-		"containers":        du.Containers,
-		"volumes":           du.Volumes,
-		"build_cache":       du.BuildCache,
-		"total_bytes":       du.TotalBytes,
-		"reclaimable_bytes": du.Reclaimable,
-	})
+	writeJSON(w, http.StatusOK, diskUsagePayload(du))
 }
 
 func (s *Server) handleDiskPrune(w http.ResponseWriter, r *http.Request) {
@@ -56,9 +63,10 @@ func (s *Server) handleDiskPrune(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	du, _ := inspector.DiskUsage(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"result": res,
-		"disk":   du,
-	})
+	resp := map[string]any{"result": res}
+	if payload := diskUsagePayload(du); payload != nil {
+		resp["disk"] = payload
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 

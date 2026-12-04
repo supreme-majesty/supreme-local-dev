@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 )
 
 const (
@@ -147,25 +149,39 @@ func (s *Server) RunAutoSleep(ctx context.Context) {
 // autoSleepOnce stops the projects idle for longer than the configured time.
 func (s *Server) autoSleepOnce(ctx context.Context, now time.Time) {
 	st := s.settings.Get()
+	if st.AutoSleepMinutes <= 0 {
+		return
+	}
 	results, err := s.scan(false)
 	if err != nil {
 		return
 	}
+	containers, err := s.opts.Engine.ListAllContainers(ctx)
+	if err != nil {
+		return
+	}
+	runningProjects := map[string]bool{}
+	for _, c := range containers {
+		if c.State == "running" {
+			if pid := c.Labels[docker.LabelProject]; pid != "" {
+				runningProjects[pid] = true
+			}
+		}
+	}
 	var running []sleepCandidate
 	for _, r := range results {
-		v := s.view(ctx, r)
-		if v.ID == "" || !v.Configured || (v.Status != "running" && v.Status != "partial") {
+		if r.Status != "configured" && r.Status != "written" {
+			continue
+		}
+		id, err := s.opts.Env.ProjectIdentity(r.Root)
+		if err != nil || id == nil || !runningProjects[id.ID] {
 			continue
 		}
 		hosts := r.Hosts
 		if len(hosts) == 0 {
 			hosts = r.Domains
 		}
-		running = append(running, sleepCandidate{ID: v.ID, Name: v.Name, Domains: hosts})
-	}
-	if st.AutoSleepMinutes <= 0 {
-		s.activity.idleProjects(running, 0, now) // keep running-since bookkeeping only
-		return
+		running = append(running, sleepCandidate{ID: id.ID, Name: r.Name, Domains: hosts})
 	}
 	idle := time.Duration(st.AutoSleepMinutes) * time.Minute
 	for _, p := range s.activity.idleProjects(running, idle, now) {

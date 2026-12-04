@@ -52,6 +52,10 @@ func (s *Server) handleBulkAction(w http.ResponseWriter, r *http.Request) {
 		seen[id] = true
 		ids = append(ids, id)
 	}
+	if len(ids) == 0 {
+		writeError(w, http.StatusBadRequest, "no projects selected")
+		return
+	}
 
 	action := req.Action
 	job, err := s.jobs.Start("bulk-"+action, "", func(ctx context.Context, job *Job) error {

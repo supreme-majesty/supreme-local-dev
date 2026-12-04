@@ -60,19 +60,25 @@ the SLD image, or the current folder on a host).`,
 			return err
 		}
 
+		rootCtx, stopRoot := context.WithCancel(context.Background())
+		defer stopRoot()
+
 		mux := api.NewServer(2025).WithRoots(workspaces).Mux() // dashboard, database manager, websocket
 		controlPlane := server.New(server.Options{
 			Engine: engine, Env: env, Auth: auth, Workspaces: workspaces, Version: Version,
 		})
 		controlPlane.Register(mux)
 		if d, err := daemon.GetClient(); err == nil {
-			controlPlane.StartXRay(context.Background(), d.Events) // X-Ray: requests through the router
+			controlPlane.StartXRay(rootCtx, d.Events) // X-Ray: requests through the router
 		}
 
 		// Automation: set up new projects and start the ones that should run.
 		go func() {
-			time.Sleep(3 * time.Second) // let the listener come up first
-			controlPlane.RunStartupTasks(context.Background())
+			select {
+			case <-time.After(3 * time.Second): // let the listener come up first
+				controlPlane.RunStartupTasks(rootCtx)
+			case <-rootCtx.Done():
+			}
 		}()
 
 		// DNS watchdog: Docker Desktop can drop sld-dns's UDP port forward
@@ -80,14 +86,14 @@ the SLD image, or the current folder on a host).`,
 		// which breaks every *.<tld> lookup. Probe it and restart it if needed.
 		dnsWatch := orchestrate.NewOrchestrator(engine)
 		dnsWatch.SetEnv(env)
-		go dnsWatch.WatchDNS(context.Background(), time.Minute)
+		go dnsWatch.WatchDNS(rootCtx, time.Minute)
 
 		// Auto-sleep: stop projects idle longer than the configured time
 		// (off unless set in Settings; needs the router access log above).
-		go controlPlane.RunAutoSleep(context.Background())
+		go controlPlane.RunAutoSleep(rootCtx)
 
 		// Webhook capture: follow share proxies that have capture turned on.
-		go controlPlane.RunShareCaptures(context.Background())
+		go controlPlane.RunShareCaptures(rootCtx)
 
 		listen := serveListen
 		if listen == "" {
@@ -106,6 +112,7 @@ the SLD image, or the current folder on a host).`,
 			sig := make(chan os.Signal, 1)
 			signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 			<-sig
+			stopRoot()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			_ = srv.Shutdown(shutdownCtx)

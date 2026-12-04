@@ -53,7 +53,6 @@ export function CommandPalette() {
   const [search, setSearch] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [sites, setSites] = useState<Site[]>([]);
-  const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
@@ -68,11 +67,11 @@ export function CommandPalette() {
   useEffect(() => {
     if (isOpen) {
       fetch("/api/sites")
-        .then((res) => res.json())
-        .then((data) => setSites(data || []))
+        .then((res) => (res.ok ? res.json() : []))
+        .then((data) => setSites(Array.isArray(data) ? data : []))
         .catch(console.error);
       v2.projects()
-        .then((data) => setProjects(data || []))
+        .then((data) => setProjects(Array.isArray(data) ? data : []))
         .catch(console.error);
       v2.settings()
         .then((s) => setDefaultEditorId(s.default_editor || ""))
@@ -213,9 +212,14 @@ export function CommandPalette() {
       icon: RefreshCw,
       category: "services",
       action: async () => {
-        setLoading(true);
-        await fetch("/api/restart", { method: "POST" });
-        setLoading(false);
+        try {
+          const res = await fetch("/api/restart", { method: "POST" });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || res.statusText);
+          toast("success", "Router restarted", "Project routes have been reloaded.");
+        } catch (e) {
+          toast("error", "Could not restart router", (e as Error).message);
+        }
       },
       keywords: ["reload", "router", "routes"],
     },
@@ -241,14 +245,20 @@ export function CommandPalette() {
       icon: Share2,
       category: "sites" as const,
       action: async () => {
-        setLoading(true);
-        await fetch("/api/share/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ site: site.name }),
-        });
-        setLoading(false);
-        navigate("/share");
+        try {
+          const res = await fetch("/api/share/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ site: site.name }),
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || res.statusText);
+          toast("success", `${site.name} is shared`, body.message);
+          queryClient.invalidateQueries({ queryKey: ["share", "status"] });
+          navigate("/share");
+        } catch (e) {
+          toast("error", `Could not share ${site.name}`, (e as Error).message);
+        }
       },
       keywords: ["tunnel", "public"],
     },
@@ -259,14 +269,17 @@ export function CommandPalette() {
       icon: FolderOpen,
       category: "actions" as const,
       action: async () => {
-        setLoading(true);
-        // We need the path, which we don't have in this context
-        // Fetch site details to get path
-        const res = await fetch("/api/sites");
-        const allSites = await res.json();
-        const siteData = allSites.find((s: any) => s.name === site.name);
-        if (siteData?.path) {
-          await fetch("/api/projects/ghost", {
+        try {
+          const res = await fetch("/api/sites");
+          if (!res.ok) throw new Error(res.statusText);
+          const allSites = await res.json();
+          const siteData = Array.isArray(allSites)
+            ? allSites.find((s: any) => s.name === site.name)
+            : null;
+          if (!siteData?.path) {
+            throw new Error(`Could not locate path for ${site.name}`);
+          }
+          const ghostRes = await fetch("/api/projects/ghost", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -274,8 +287,13 @@ export function CommandPalette() {
               clone_db: true,
             }),
           });
+          const body = await ghostRes.json().catch(() => ({}));
+          if (!ghostRes.ok) throw new Error(body.error || ghostRes.statusText);
+          toast("info", `Forking ${site.name}…`, "Ghost clone started.");
+          queryClient.invalidateQueries({ queryKey: ["v2", "projects"] });
+        } catch (e) {
+          toast("error", `Could not fork ${site.name}`, (e as Error).message);
         }
-        setLoading(false);
       },
       keywords: ["clone", "ghost", "duplicate", "copy"],
     },
@@ -410,7 +428,7 @@ export function CommandPalette() {
   // Keyboard shortcut to open
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setIsOpen((prev) => !prev);
       }
@@ -502,13 +520,7 @@ export function CommandPalette() {
 
           {/* Commands List */}
           <div ref={listRef} className="max-h-[400px] overflow-y-auto p-2">
-            {loading && (
-              <div className="flex items-center justify-center py-8">
-                <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-              </div>
-            )}
-
-            {!loading && filteredCommands.length === 0 && (
+            {filteredCommands.length === 0 && (
               <div className="flex flex-col items-center justify-center py-12 text-[var(--muted-foreground)]">
                 <Command
                   size={32}
@@ -519,8 +531,7 @@ export function CommandPalette() {
               </div>
             )}
 
-            {!loading &&
-              Object.entries(groupedCommands).map(([category, commands]) => (
+            {Object.entries(groupedCommands).map(([category, commands]) => (
                 <div key={category} className="mb-2">
                   <div className="px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--muted-foreground)]">
                     {categoryLabels[category] || category}

@@ -70,11 +70,22 @@ const STATUS_TEXT: Record<number, string> = {
 };
 
 export default function XRay() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const captureSite = searchParams.get("site") || undefined;
-  const [mode, setMode] = useState<"http" | "database" | "captures">(
-    searchParams.get("mode") === "captures" ? "captures" : "http",
-  );
+  const modeParam = searchParams.get("mode");
+  const mode: "http" | "database" | "captures" =
+    modeParam === "captures" || modeParam === "database" ? modeParam : "http";
+  const setMode = (next: "http" | "database" | "captures") => {
+    if (next === "http") {
+      setSearchParams({});
+    } else if (next === "database") {
+      setSearchParams({ mode: "database" });
+    } else {
+      const nextParams: Record<string, string> = { mode: "captures" };
+      if (captureSite) nextParams.site = captureSite;
+      setSearchParams(nextParams);
+    }
+  };
   const [logs, setLogs] = useState<XRayLog[]>([]);
   const [dbLogs, setDbLogs] = useState<DBQueryLog[]>([]);
   const [isPaused, setIsPaused] = useState(false);
