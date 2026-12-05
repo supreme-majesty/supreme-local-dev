@@ -59,6 +59,13 @@ func TestDoctorFixTLSAndDiagnosticsBundle(t *testing.T) {
 		t.Fatalf("expected HTTPS pass after fix, got %+v", fixResp.Checks)
 	}
 
+	// 2b. Unknown action returns 400 Bad Request.
+	badFix := httptest.NewRecorder()
+	mux.ServeHTTP(badFix, httptest.NewRequest(http.MethodPost, "/api/v2/doctor/fix", strings.NewReader(`{"action":"invalid"}`)))
+	if badFix.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown action, got %d", badFix.Code)
+	}
+
 	// 3. Diagnostics bundle returns redacted JSON with Content-Disposition when download=1.
 	diagRec := httptest.NewRecorder()
 	mux.ServeHTTP(diagRec, httptest.NewRequest(http.MethodGet, "/api/v2/doctor/diagnostics?download=1", nil))

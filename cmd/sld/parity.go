@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -490,7 +491,7 @@ var schedulesRunCmd = &cobra.Command{
 			Name       string `json:"name"`
 			LastStatus string `json:"last_status"`
 		}
-		if err := newAPIClient().do(http.MethodPost, "/api/v2/schedules/"+args[0]+"/run", nil, &sc); err != nil {
+		if err := newAPIClient().do(http.MethodPost, "/api/v2/schedules/"+url.PathEscape(args[0])+"/run", nil, &sc); err != nil {
 			return err
 		}
 		fmt.Printf("🚀 Triggered schedule %q (%s)\n", sc.Name, sc.LastStatus)
@@ -569,7 +570,7 @@ var profileUpCmd = &cobra.Command{
 			Error  string `json:"error"`
 			Output string `json:"output"`
 		}
-		if err := client.do(http.MethodPost, "/api/v2/profiles/"+args[0]+"/activate", map[string]any{}, &job); err != nil {
+		if err := client.do(http.MethodPost, "/api/v2/profiles/"+url.PathEscape(args[0])+"/activate", map[string]any{}, &job); err != nil {
 			return err
 		}
 		fmt.Printf("Switching profile (job %s)…\n", job.ID)

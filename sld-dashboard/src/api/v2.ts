@@ -187,6 +187,7 @@ export interface S3Instance {
   shared?: boolean;
   endpoint: string;
   access_key: string;
+  default_secret?: boolean;
 }
 
 export interface S3Bucket {

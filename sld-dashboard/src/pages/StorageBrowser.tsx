@@ -181,10 +181,11 @@ export default function StorageBrowser() {
 
   const copyEnvSnippet = () => {
     const endpoint = runningInst?.endpoint || "http://sld-plugin-minio:9000";
+    const secretVal = runningInst?.default_secret ? "sld-secret" : "<your-minio-secret>";
     const snippet = [
       "FILESYSTEM_DISK=s3",
       `AWS_ACCESS_KEY_ID=${runningInst?.access_key || "sld"}`,
-      "AWS_SECRET_ACCESS_KEY=sld-secret",
+      `AWS_SECRET_ACCESS_KEY=${secretVal}`,
       "AWS_DEFAULT_REGION=us-east-1",
       `AWS_BUCKET=${activeBucket || "local"}`,
       `AWS_ENDPOINT=${endpoint}`,

@@ -47,6 +47,13 @@ func TestWorkspaceProfilesCRUDAndCapture(t *testing.T) {
 		t.Fatalf("expected 404 for unknown profile id, got %d", forgedRec.Code)
 	}
 
+	// 2b. Reject duplicate profile name (case-insensitive)
+	dupRec := httptest.NewRecorder()
+	mux.ServeHTTP(dupRec, httptest.NewRequest(http.MethodPost, "/api/v2/profiles", strings.NewReader(`{"name":"e-commerce","projects":["proj-api"]}`)))
+	if dupRec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for duplicate profile name, got %d %s", dupRec.Code, dupRec.Body.String())
+	}
+
 	// 3. Reject unknown plugin
 	badPlug := httptest.NewRecorder()
 	mux.ServeHTTP(badPlug, httptest.NewRequest(http.MethodPost, "/api/v2/profiles", strings.NewReader(`{"name":"BadPlugin","plugins":["notaplugin"]}`)))

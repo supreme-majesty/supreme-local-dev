@@ -51,6 +51,11 @@ func (a *alertStore) push(severity, category, title, message, link, dedupKey str
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if dedupKey != "" {
+		for k, ts := range a.lastSeen {
+			if now.Sub(ts) >= alertDedupCooldown {
+				delete(a.lastSeen, k)
+			}
+		}
 		if last, ok := a.lastSeen[dedupKey]; ok && now.Sub(last) < alertDedupCooldown {
 			return Alert{}, false
 		}
@@ -186,12 +191,13 @@ func (s *Server) checkHealthAlertsOnce(ctx context.Context) {
 		}
 	}
 
-	// Check for published host port conflicts.
+	// Check for published host port conflicts (matching Port Radar: ignore HostIP so
+	// 0.0.0.0:3306 vs 127.0.0.1:3306 overlaps are caught too).
 	if portReader, ok := s.opts.Engine.(docker.PortInspector); ok {
 		if ports, err := portReader.PublishedPorts(ctx); err == nil {
 			seen := map[string]string{}
 			for _, p := range ports {
-				key := fmt.Sprintf("%s:%d/%s", p.HostIP, p.HostPort, p.Protocol)
+				key := fmt.Sprintf("%d/%s", p.HostPort, p.Protocol)
 				if prev, dup := seen[key]; dup && prev != p.Container {
 					s.pushAlert("warning", "ports",
 						fmt.Sprintf("Port conflict on %d/%s", p.HostPort, p.Protocol),

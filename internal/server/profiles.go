@@ -22,7 +22,10 @@ const (
 	maxProfiles      = 50
 )
 
-var errProfileNotFound = errors.New("profile not found")
+var (
+	errProfileNotFound      = errors.New("profile not found")
+	errProfileDuplicateName = errors.New("a profile with that name already exists")
+)
 
 // WorkspaceProfile groups a set of projects and shared plugins so developers
 // can switch between multi-service stacks in one click or CLI command.
@@ -125,6 +128,12 @@ func (st *profileStore) findByIDOrName(query string) (WorkspaceProfile, bool) {
 func (st *profileStore) upsert(p WorkspaceProfile) (WorkspaceProfile, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	lowerName := strings.ToLower(p.Name)
+	for id, existing := range st.items {
+		if id != p.ID && strings.ToLower(existing.Name) == lowerName {
+			return WorkspaceProfile{}, errProfileDuplicateName
+		}
+	}
 	if p.ID == "" {
 		if len(st.items) >= maxProfiles {
 			return WorkspaceProfile{}, fmt.Errorf("maximum of %d profiles reached", maxProfiles)
@@ -304,6 +313,10 @@ func (s *Server) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	if errors.Is(err, errProfileDuplicateName) {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -341,7 +354,7 @@ func (s *Server) handleActivateProfile(w http.ResponseWriter, r *http.Request) {
 		stopOthers = *req.StopOthers
 	}
 
-	job, err := s.jobs.Start("profile:"+prof.Name, "", func(ctx context.Context, job *Job) error {
+	job, err := s.jobs.Start("profile:"+prof.Name, "_profile", func(ctx context.Context, job *Job) error {
 		fmt.Fprintf(job, "[SLD] Switching to workspace profile %q\n", prof.Name)
 		targetSet := map[string]bool{}
 		for _, pid := range prof.Projects {
@@ -430,11 +443,22 @@ func (s *Server) handleActivateProfile(w http.ResponseWriter, r *http.Request) {
 		s.profiles.markActivated(prof.ID, time.Now())
 		s.invalidateScan()
 		if len(failed) > 0 {
-			return fmt.Errorf("profile %q finished with failures: %s", prof.Name, strings.Join(failed, ", "))
+			errMsg := fmt.Sprintf("profile %q finished with failures: %s", prof.Name, strings.Join(failed, ", "))
+			s.pushAlert("error", "profile", fmt.Sprintf("Profile %q partially failed", prof.Name), errMsg, "/projects", "")
+			return errors.New(errMsg)
 		}
+		s.pushAlert("info", "profile",
+			fmt.Sprintf("Switched to profile %q", prof.Name),
+			fmt.Sprintf("%d project(s) and %d plugin(s) are active.", len(prof.Projects), len(prof.Plugins)),
+			"/projects", "")
 		fmt.Fprintf(job, "[SLD] ✅ Workspace profile %q is active.\n", prof.Name)
 		return nil
 	})
+	var busy ErrBusy
+	if errors.As(err, &busy) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "another profile switch is already running", "job_id": busy.JobID})
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

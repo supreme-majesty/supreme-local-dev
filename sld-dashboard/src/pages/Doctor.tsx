@@ -67,7 +67,13 @@ export default function Doctor() {
         queryClient.setQueryData(["health"], res.checks);
       }
       await refetch();
-      success("Auto-fix completed", label);
+      if (!res.ok) {
+        const msg = res.error || "Auto-fix reported an error";
+        appendLogs([`[fail] ${label}: ${msg}`]);
+        toastError("Auto-fix failed", msg);
+      } else {
+        success("Auto-fix completed", label);
+      }
     } catch (err) {
       const msg = (err as Error).message;
       appendLogs([`[fail] ${label}: ${msg}`]);

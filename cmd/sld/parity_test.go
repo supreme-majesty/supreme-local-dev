@@ -65,6 +65,10 @@ func TestTier6CLICommands(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/profiles":
 			hitProfile = true
 			_ = json.NewEncoder(w).Encode(map[string]any{"profiles": []any{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/profiles/Client B/activate":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "j1", "status": "succeeded"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/jobs/j1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "j1", "status": "succeeded", "output": "done\n", "offset": 5})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -83,6 +87,9 @@ func TestTier6CLICommands(t *testing.T) {
 	}
 	if err := profileCmd.RunE(profileCmd, nil); err != nil {
 		t.Fatalf("profile: %v", err)
+	}
+	if err := profileUpCmd.RunE(profileUpCmd, []string{"Client B"}); err != nil {
+		t.Fatalf("profile up with space: %v", err)
 	}
 	if !hitWake || !hitPorts || !hitSched || !hitProfile {
 		t.Fatalf("expected all endpoints hit: wake=%t ports=%t sched=%t profile=%t", hitWake, hitPorts, hitSched, hitProfile)

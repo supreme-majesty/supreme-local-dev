@@ -118,20 +118,27 @@ func (s *Server) runDoctorFix(ctx context.Context, action string) ([]string, err
 			return steps, err
 		}
 	case "all":
-		checks := s.doctor(ctx)
-		seen := map[string]bool{}
-		for _, c := range checks {
-			if !c.Fixable || c.Status == "pass" || seen[c.FixAction] {
-				continue
+		attempted := map[string]bool{}
+		for {
+			checks := s.doctor(ctx)
+			nextAction := ""
+			for _, c := range checks {
+				if c.Fixable && c.Status != "pass" && c.FixAction != "" && !attempted[c.FixAction] {
+					nextAction = c.FixAction
+					break
+				}
 			}
-			seen[c.FixAction] = true
-			sub, err := s.runDoctorFix(ctx, c.FixAction)
+			if nextAction == "" {
+				break
+			}
+			attempted[nextAction] = true
+			sub, err := s.runDoctorFix(ctx, nextAction)
 			steps = append(steps, sub...)
 			if err != nil {
-				return steps, fmt.Errorf("%s: %w", c.FixAction, err)
+				return steps, fmt.Errorf("%s: %w", nextAction, err)
 			}
 		}
-		if len(seen) == 0 {
+		if len(attempted) == 0 {
 			steps = append(steps, "No fixable issues detected")
 		}
 	default:
@@ -151,10 +158,18 @@ func (s *Server) handleDoctorFix(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Action) == "" {
 		req.Action = "all"
 	}
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "router", "dns", "tls", "network", "autowake", "all":
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown doctor fix action %q", req.Action))
+		return
+	}
 	steps, err := s.runDoctorFix(r.Context(), req.Action)
 	checks := s.doctor(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{
+		// Return 200 with ok=false so clients always receive the steps executed
+		// before failure alongside the updated checks.
+		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":     false,
 			"error":  err.Error(),
 			"steps":  steps,

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, AlertCircle, AlertTriangle, Info, CheckCheck, Trash2, ExternalLink } from "lucide-react";
 import { v2, type AlertItem } from "@/api/v2";
+import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 
 function timeAgo(iso: string): string {
@@ -27,9 +28,13 @@ function severityIcon(severity: AlertItem["severity"]) {
 export function AlertCenter() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { error: toastError } = useToast();
   const [open, setOpen] = useState(false);
   const [browserNotify, setBrowserNotify] = useState(
-    () => typeof window !== "undefined" && localStorage.getItem("sld_browser_alerts") === "1",
+    () =>
+      typeof window !== "undefined" &&
+      localStorage.getItem("sld_browser_alerts") === "1" &&
+      (typeof Notification === "undefined" || Notification.permission === "granted"),
   );
   const lastSeenIdRef = useRef<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -86,7 +91,12 @@ export function AlertCenter() {
 
   const toggleBrowserNotify = async () => {
     if (!browserNotify) {
-      if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      if (typeof Notification === "undefined") return;
+      if (Notification.permission === "denied") {
+        toastError("Browser notifications blocked", "Enable notifications for this site in your browser settings.");
+        return;
+      }
+      if (Notification.permission === "default") {
         const perm = await Notification.requestPermission();
         if (perm !== "granted") return;
       }
@@ -99,19 +109,31 @@ export function AlertCenter() {
   };
 
   const handleMarkAllRead = async () => {
-    const res = await v2.markAlertsRead();
-    queryClient.setQueryData(["v2", "alerts"], res);
+    try {
+      const res = await v2.markAlertsRead();
+      queryClient.setQueryData(["v2", "alerts"], res);
+    } catch {
+      /* ignore transient error */
+    }
   };
 
   const handleClear = async () => {
-    const res = await v2.clearAlerts();
-    queryClient.setQueryData(["v2", "alerts"], res);
+    try {
+      const res = await v2.clearAlerts();
+      queryClient.setQueryData(["v2", "alerts"], res);
+    } catch {
+      /* ignore transient error */
+    }
   };
 
   const handleItemClick = async (item: AlertItem) => {
     if (!item.read) {
-      const res = await v2.markAlertsRead(item.id);
-      queryClient.setQueryData(["v2", "alerts"], res);
+      try {
+        const res = await v2.markAlertsRead(item.id);
+        queryClient.setQueryData(["v2", "alerts"], res);
+      } catch {
+        /* ignore transient error */
+      }
     }
     if (item.link) {
       setOpen(false);

@@ -20,7 +20,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/docker/docker/api/types"
+	"github.com/docker/go-connections/nat"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
+	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 )
 
@@ -34,14 +37,15 @@ var s3BucketNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 // S3Instance describes a discovered MinIO / S3-compatible container.
 type S3Instance struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	Project  string `json:"project,omitempty"`
-	State    string `json:"state"`
-	Shared   bool   `json:"shared,omitempty"`
-	Endpoint string `json:"endpoint"`
-	Access   string `json:"access_key"`
-	secret   string
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Project    string `json:"project,omitempty"`
+	State      string `json:"state"`
+	Shared     bool   `json:"shared,omitempty"`
+	Endpoint   string `json:"endpoint"`
+	Access     string `json:"access_key"`
+	DefaultSec bool   `json:"default_secret,omitempty"`
+	secret     string
 }
 
 type S3Bucket struct {
@@ -112,8 +116,12 @@ func (s *Server) discoverS3Instances(ctx context.Context) ([]S3Instance, error) 
 			continue
 		}
 		var cfgEnv []string
-		if info, err := s.opts.Engine.InspectContainer(ctx, c.ID); err == nil && info.Config != nil {
-			cfgEnv = info.Config.Env
+		var info types.ContainerJSON
+		if inspected, err := s.opts.Engine.InspectContainer(ctx, c.ID); err == nil {
+			info = inspected
+			if inspected.Config != nil {
+				cfgEnv = inspected.Config.Env
+			}
 		}
 		access := envValue(cfgEnv, "MINIO_ROOT_USER", "MINIO_ACCESS_KEY")
 		if access == "" {
@@ -123,7 +131,7 @@ func (s *Server) discoverS3Instances(ctx context.Context) ([]S3Instance, error) 
 		if secret == "" {
 			secret = "sld-secret"
 		}
-		endpoint := s.s3EndpointForContainer(c)
+		endpoint := s.s3EndpointForContainer(ctx, c, info, isShared)
 		pid := c.Labels[docker.LabelProject]
 		proj := projNames[pid]
 		label := c.Name
@@ -133,14 +141,15 @@ func (s *Server) discoverS3Instances(ctx context.Context) ([]S3Instance, error) 
 			label = proj + " (" + c.Name + ")"
 		}
 		out = append(out, S3Instance{
-			ID:       c.Name,
-			Label:    label,
-			Project:  proj,
-			State:    c.State,
-			Shared:   isShared,
-			Endpoint: endpoint,
-			Access:   access,
-			secret:   secret,
+			ID:         c.Name,
+			Label:      label,
+			Project:    proj,
+			State:      c.State,
+			Shared:     isShared,
+			Endpoint:   endpoint,
+			Access:     access,
+			DefaultSec: isShared && secret == "sld-secret",
+			secret:     secret,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -152,9 +161,21 @@ func (s *Server) discoverS3Instances(ctx context.Context) ([]S3Instance, error) 
 	return out, nil
 }
 
-func (s *Server) s3EndpointForContainer(c *reconcile.ActualContainer) string {
+func (s *Server) s3EndpointForContainer(ctx context.Context, c *reconcile.ActualContainer, info types.ContainerJSON, isShared bool) string {
 	if s.opts.Env != nil && s.opts.Env.InContainer() {
+		if isShared && s.opts.Env.ContainerID() != "" {
+			_ = s.opts.Engine.ConnectNetwork(ctx, orchestrate.GlobalNetwork, s.opts.Env.ContainerID())
+		}
 		return fmt.Sprintf("http://%s:9000", c.Name)
+	}
+	if info.NetworkSettings != nil {
+		if bindings, ok := info.NetworkSettings.Ports[nat.Port("9000/tcp")]; ok && len(bindings) > 0 && bindings[0].HostPort != "" {
+			host := bindings[0].HostIP
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				host = "127.0.0.1"
+			}
+			return fmt.Sprintf("http://%s:%s", host, bindings[0].HostPort)
+		}
 	}
 	return "http://127.0.0.1:9000"
 }
@@ -305,19 +326,22 @@ func (s *Server) doS3(ctx context.Context, inst *S3Instance, method, objPath str
 	if err != nil {
 		return nil, err
 	}
-	u.Path = objPath
-	u.RawPath = s3CanonicalURI(objPath)
-	if len(query) > 0 {
-		u.RawQuery = s3CanonicalQuery(query)
-	}
+	canonicalURI := s3CanonicalURI(objPath)
+	rawQuery := s3CanonicalQuery(query)
 	var reader io.Reader
 	if len(body) > 0 {
 		reader = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), reader)
+	req, err := http.NewRequestWithContext(ctx, method, u.Scheme+"://"+u.Host+"/", reader)
 	if err != nil {
 		return nil, err
 	}
+	// Assign Path, RawPath, and RawQuery directly so Go's HTTP transport sends
+	// the exact RFC 3986 path and query string that SigV4 signs (including spaces,
+	// '+', parentheses, etc.).
+	req.URL.Path = objPath
+	req.URL.RawPath = canonicalURI
+	req.URL.RawQuery = rawQuery
 	req.ContentLength = int64(len(body))
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -347,6 +371,18 @@ func parseS3Error(resp *http.Response) string {
 func validateS3Bucket(name string) error {
 	if !s3BucketNameRe.MatchString(name) || strings.Contains(name, "..") {
 		return errors.New("bucket name must be 3-63 lowercase letters, digits, hyphens, or dots")
+	}
+	return nil
+}
+
+func validateS3Key(key string) error {
+	if key == "" || strings.ContainsRune(key, '\x00') {
+		return errors.New("valid object key is required")
+	}
+	for _, seg := range strings.Split(strings.ReplaceAll(key, "\\", "/"), "/") {
+		if seg == ".." {
+			return errors.New("object key must not contain '..' path traversal segments")
+		}
 	}
 	return nil
 }
@@ -572,7 +608,8 @@ func (s *Server) handleS3UploadObject(w http.ResponseWriter, r *http.Request) {
 		key = strings.TrimLeft(strings.TrimSpace(r.FormValue("key")), "/")
 		if key == "" {
 			prefix := strings.TrimLeft(strings.TrimSpace(r.FormValue("prefix")), "/")
-			key = prefix + path.Base(hdr.Filename)
+			cleanName := path.Base(strings.ReplaceAll(hdr.Filename, "\\", "/"))
+			key = prefix + cleanName
 		}
 		contentType = hdr.Header.Get("Content-Type")
 	} else {
@@ -584,8 +621,8 @@ func (s *Server) handleS3UploadObject(w http.ResponseWriter, r *http.Request) {
 		}
 		contentType = ct
 	}
-	if key == "" || strings.Contains(key, "..") {
-		writeError(w, http.StatusBadRequest, "valid object key is required")
+	if err := validateS3Key(key); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if contentType == "" || contentType == "application/octet-stream" {
@@ -643,8 +680,8 @@ func (s *Server) handleS3GetObject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if key == "" {
-		writeError(w, http.StatusBadRequest, "key is required")
+	if err := validateS3Key(key); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	inst, err := s.resolveS3Instance(r.Context(), r.URL.Query().Get("instance"))
@@ -718,8 +755,8 @@ func (s *Server) handleS3DeleteObject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if key == "" {
-		writeError(w, http.StatusBadRequest, "key is required")
+	if err := validateS3Key(key); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	inst, err := s.resolveS3Instance(r.Context(), r.URL.Query().Get("instance"))

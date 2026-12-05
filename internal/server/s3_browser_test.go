@@ -157,7 +157,28 @@ func TestS3BrowserAPI(t *testing.T) {
 		t.Fatalf("unexpected preview: %+v", preview)
 	}
 
-	// 5. Delete object
+	// 5. Reject path traversal on GET and DELETE object
+	travGet := httptest.NewRecorder()
+	mux.ServeHTTP(travGet, httptest.NewRequest(http.MethodGet, "/api/v2/storage/object?bucket=uploads&key=../local/secret.txt", nil))
+	if travGet.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for GET .. traversal, got %d", travGet.Code)
+	}
+	travDel := httptest.NewRecorder()
+	mux.ServeHTTP(travDel, httptest.NewRequest(http.MethodDelete, "/api/v2/storage/object?bucket=uploads&key=a/../../b", nil))
+	if travDel.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for DELETE .. traversal, got %d", travDel.Code)
+	}
+
+	// 6. Keys with spaces and special chars preserve exact SigV4 canonical URI on the wire
+	spReq := httptest.NewRequest(http.MethodPost, "/api/v2/storage/objects?bucket=uploads&key=invoice%20(1)%2Bfinal.json", bytes.NewReader([]byte(`{"ok":2}`)))
+	spReq.Header.Set("Content-Type", "application/json")
+	spRec := httptest.NewRecorder()
+	mux.ServeHTTP(spRec, spReq)
+	if spRec.Code != http.StatusCreated {
+		t.Fatalf("upload special-char key: %d %s", spRec.Code, spRec.Body.String())
+	}
+
+	// 7. Delete object
 	delRec := httptest.NewRecorder()
 	mux.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, "/api/v2/storage/object?bucket=uploads&key=config.json", nil))
 	if delRec.Code != http.StatusOK {
