@@ -104,6 +104,9 @@ the SLD image, or the current folder on a host).`,
 		// Proactive health & port-conflict alert watcher.
 		go controlPlane.RunAlertWatcher(rootCtx)
 
+		// Auto-expire Chaos Simulator fault/latency rules.
+		go controlPlane.RunChaosExpiry(rootCtx)
+
 		listen := serveListen
 		if listen == "" {
 			listen = os.Getenv("SLD_LISTEN")

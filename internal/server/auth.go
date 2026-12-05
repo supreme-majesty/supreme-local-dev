@@ -55,6 +55,10 @@ type Auth struct {
 	// exclusively (never reaching dashboard or API endpoints).
 	wakeSecret  string
 	wakeHandler http.Handler
+
+	// chaosSecret and chaosHandler handle Traefik chaos-proxy requests exclusively.
+	chaosSecret  string
+	chaosHandler http.Handler
 }
 
 // SetWakeHandler registers the handler for Traefik auto-wake fallback requests
@@ -63,6 +67,15 @@ func (a *Auth) SetWakeHandler(secret string, h http.Handler) {
 	a.mu.Lock()
 	a.wakeSecret = secret
 	a.wakeHandler = h
+	a.mu.Unlock()
+}
+
+// SetChaosHandler registers the handler for Traefik chaos-proxy requests
+// carrying X-SLD-Chaos matching secret.
+func (a *Auth) SetChaosHandler(secret string, h http.Handler) {
+	a.mu.Lock()
+	a.chaosSecret = secret
+	a.chaosHandler = h
 	a.mu.Unlock()
 }
 
@@ -289,7 +302,14 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		wakeSecret, wakeHandler := a.wakeSecret, a.wakeHandler
+		chaosSecret, chaosHandler := a.chaosSecret, a.chaosHandler
 		a.mu.Unlock()
+		if chaosHandler != nil && chaosSecret != "" {
+			if hdr := r.Header.Get(chaosHeader); hdr != "" && subtle.ConstantTimeCompare([]byte(hdr), []byte(chaosSecret)) == 1 {
+				chaosHandler.ServeHTTP(w, r)
+				return
+			}
+		}
 		if wakeHandler != nil && wakeSecret != "" {
 			if hdr := r.Header.Get(autoWakeHeader); hdr != "" && subtle.ConstantTimeCompare([]byte(hdr), []byte(wakeSecret)) == 1 {
 				wakeHandler.ServeHTTP(w, r)

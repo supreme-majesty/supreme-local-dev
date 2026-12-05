@@ -262,12 +262,32 @@ export function useInstallPluginMutation() {
     mutationFn: (id: string) => api.installPlugin(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
-      addToast({ type: "success", title: "Plugin installed successfully" });
+      addToast({ type: "success", title: "Plugin installed and started" });
     },
     onError: (err: Error) => {
       addToast({
         type: "error",
         title: "Failed to install plugin",
+        description: err.message,
+      });
+    },
+  });
+}
+
+export function useUninstallPluginMutation() {
+  const queryClient = useQueryClient();
+  const addToast = useAppStore((s) => s.addToast);
+
+  return useMutation({
+    mutationFn: (id: string) => api.uninstallPlugin(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.plugins });
+      addToast({ type: "success", title: "Plugin uninstalled" });
+    },
+    onError: (err: Error) => {
+      addToast({
+        type: "error",
+        title: "Failed to uninstall plugin",
         description: err.message,
       });
     },

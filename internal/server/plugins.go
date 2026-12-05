@@ -19,6 +19,7 @@ import (
 	"github.com/docker/docker/pkg/stdcopy"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
+	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 	appruntime "github.com/supreme-majesty/supreme-local-dev/internal/runtime"
@@ -226,6 +227,7 @@ func findPlugin(id string) (pluginDef, bool) {
 func (s *Server) registerPlugins(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/plugins", s.handlePlugins)
 	mux.HandleFunc("POST /api/plugins/install", s.handlePluginInstall)
+	mux.HandleFunc("POST /api/plugins/uninstall", s.handlePluginUninstall)
 	mux.HandleFunc("POST /api/plugins/toggle", s.handlePluginToggle)
 	mux.HandleFunc("GET /api/plugins/logs", s.handlePluginLogs)
 	mux.HandleFunc("GET /api/plugins/health", s.handlePluginHealth)
@@ -247,6 +249,33 @@ func matchPluginContainer(containers []*reconcile.ActualContainer, stack string,
 	return fromStack
 }
 
+// inspectPluginFallback finds a standalone sld-plugin-<id> container even if
+// it was created without com.supreme.sld=true (legacy installs).
+func (s *Server) inspectPluginFallback(ctx context.Context, p pluginDef) *reconcile.ActualContainer {
+	name := "sld-plugin-" + p.ID
+	info, err := s.opts.Engine.InspectContainer(ctx, name)
+	if err != nil || info.ContainerJSONBase == nil || info.ID == "" {
+		return nil
+	}
+	state := "created"
+	if info.State != nil && info.State.Status != "" {
+		state = info.State.Status
+	}
+	var img string
+	var labels map[string]string
+	if info.Config != nil {
+		img = info.Config.Image
+		labels = info.Config.Labels
+	}
+	return &reconcile.ActualContainer{
+		ID:     info.ID,
+		Name:   strings.TrimPrefix(info.Name, "/"),
+		Image:  img,
+		State:  state,
+		Labels: labels,
+	}
+}
+
 // pluginContainer finds the container serving a plugin: SLD's own plugin
 // container, or the same service in SLD's compose stack.
 func (s *Server) pluginContainer(ctx context.Context, p pluginDef) (*reconcile.ActualContainer, error) {
@@ -254,7 +283,10 @@ func (s *Server) pluginContainer(ctx context.Context, p pluginDef) (*reconcile.A
 	if err != nil {
 		return nil, err
 	}
-	return matchPluginContainer(containers, s.selfComposeProject(ctx), p), nil
+	if c := matchPluginContainer(containers, s.selfComposeProject(ctx), p); c != nil {
+		return c, nil
+	}
+	return s.inspectPluginFallback(ctx, p), nil
 }
 
 type pluginView struct {
@@ -264,6 +296,7 @@ type pluginView struct {
 	Version     string `json:"version"`
 	Status      string `json:"status"` // running, stopped, not_installed
 	Installed   bool   `json:"installed"`
+	Removable   bool   `json:"removable,omitempty"`
 	Host        string `json:"host"`               // container name projects connect to
 	UIURL       string `json:"ui_url,omitempty"`   // routed web UI (only when this container is routed)
 	UILabel     string `json:"ui_label,omitempty"` // what the UI is ("Console", ...)
@@ -285,11 +318,15 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 	views := make([]pluginView, 0, len(pluginDefs))
 	for _, p := range pluginDefs {
 		c := matchPluginContainer(containers, stack, p)
+		if c == nil {
+			c = s.inspectPluginFallback(r.Context(), p)
+		}
 		serviceHost := "sld-plugin-" + p.ID
 		// Services from SLD's compose stack run on sld-net and publish ports
 		// to the host, so project containers on sld-global reach them via
 		// host.docker.internal rather than sld-plugin-<id>.
-		if c != nil && c.Labels[pluginLabel] == "" {
+		isStandalone := c != nil && (c.Labels[pluginLabel] != "" || strings.HasPrefix(c.Name, "sld-plugin-"))
+		if c != nil && !isStandalone {
 			serviceHost = "host.docker.internal"
 		}
 		https := false
@@ -308,6 +345,7 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request) {
 		}
 		if c != nil {
 			v.Installed = true
+			v.Removable = isStandalone
 			v.Version = imageTag(c.Image)
 			v.Status = "stopped"
 			if c.State == "running" {
@@ -348,6 +386,10 @@ func (s *Server) ensurePluginContainer(ctx context.Context, p pluginDef) (*recon
 		return nil, err
 	}
 	labels := s.pluginRouteLabels(p)
+	labels[docker.LabelSLD] = "true"
+	labels[docker.LabelManagedBy] = docker.ManagedBySLD
+	labels[docker.LabelService] = "plugin-" + p.ID
+	labels[docker.LabelResourceType] = docker.ResourceTypeContainer
 	labels[pluginLabel] = p.ID
 	desired := &reconcile.DesiredContainer{
 		Name:        "sld-plugin-" + p.ID,
@@ -378,7 +420,47 @@ func (s *Server) handlePluginInstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "plugin not found")
 		return
 	}
-	if _, err := s.ensurePluginContainer(r.Context(), p); err != nil {
+	c, err := s.ensurePluginContainer(r.Context(), p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if c != nil && c.State != "running" {
+		if err := s.opts.Engine.StartContainer(r.Context(), c.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true})
+}
+
+func (s *Server) handlePluginUninstall(w http.ResponseWriter, r *http.Request) {
+	p, _, ok := decodeID(r)
+	if !ok {
+		writeError(w, http.StatusNotFound, "plugin not found")
+		return
+	}
+	c, err := s.pluginContainer(r.Context(), p)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if c == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true})
+		return
+	}
+	isStandalone := c.Labels[pluginLabel] != "" || strings.HasPrefix(c.Name, "sld-plugin-")
+	if !isStandalone {
+		writeError(w, http.StatusConflict, p.Name+" is managed by SLD's compose stack and cannot be uninstalled here")
+		return
+	}
+	if c.State == "running" {
+		if err := s.opts.Engine.StopContainer(r.Context(), c.ID, 10); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+	if err := s.opts.Engine.RemoveContainer(r.Context(), c.ID, true); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

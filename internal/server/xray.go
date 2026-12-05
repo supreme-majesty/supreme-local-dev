@@ -27,6 +27,7 @@ import (
 
 func (s *Server) registerXRay(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v2/xray/replay", s.handleXRayReplay)
+	mux.HandleFunc("POST /api/v2/xray/benchmark", s.handleXRayBenchmark)
 	mux.HandleFunc("GET /api/v2/xray/captures", s.handleCaptures)
 	mux.HandleFunc("DELETE /api/v2/xray/captures", s.handleClearCaptures)
 	s.registerAPILab(mux)

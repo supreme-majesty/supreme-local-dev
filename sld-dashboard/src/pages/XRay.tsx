@@ -19,12 +19,14 @@ import {
   Radar,
   Bug,
   FlaskConical,
+  Gauge,
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { v2 } from "@/api/v2";
 import { CaptureInspector } from "@/components/xray/CaptureInspector";
 import { DumpsInspector } from "@/components/xray/DumpsInspector";
 import { WebhookLab } from "@/components/xray/WebhookLab";
+import { BenchmarkRunner } from "@/components/xray/BenchmarkRunner";
 import { cn } from "@/lib/utils";
 
 interface XRayLog {
@@ -77,14 +79,14 @@ export default function XRay() {
   const [searchParams, setSearchParams] = useSearchParams();
   const captureSite = searchParams.get("site") || undefined;
   const modeParam = searchParams.get("mode");
-  const mode: "http" | "database" | "captures" | "dumps" | "lab" =
-    modeParam === "captures" || modeParam === "database" || modeParam === "dumps" || modeParam === "lab"
+  const mode: "http" | "database" | "captures" | "dumps" | "lab" | "bench" =
+    modeParam === "captures" || modeParam === "database" || modeParam === "dumps" || modeParam === "lab" || modeParam === "bench"
       ? modeParam
       : "http";
-  const setMode = (next: "http" | "database" | "captures" | "dumps" | "lab") => {
+  const setMode = (next: "http" | "database" | "captures" | "dumps" | "lab" | "bench") => {
     if (next === "http") {
       setSearchParams({});
-    } else if (next === "database" || next === "dumps" || next === "lab") {
+    } else if (next === "database" || next === "dumps" || next === "lab" || next === "bench") {
       setSearchParams({ mode: next });
     } else {
       const nextParams: Record<string, string> = { mode: "captures" };
@@ -244,7 +246,9 @@ export default function XRay() {
                     ? "Live debug dumps streamed from local apps"
                     : mode === "lab"
                       ? "Saved local API requests & signed HMAC webhook tester"
-                      : "Real-time Database Query Watcher"}
+                      : mode === "bench"
+                        ? "Concurrent HTTP load & latency benchmark runner"
+                        : "Real-time Database Query Watcher"}
             </p>
           </div>
         </div>
@@ -300,6 +304,16 @@ export default function XRay() {
             >
               <FlaskConical size={14} /> API Lab
             </button>
+            <button
+              onClick={() => setMode("bench")}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
+                mode === "bench" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
+              )}
+              title="Run concurrent HTTP load & latency benchmarks against local project domains"
+            >
+              <Gauge size={14} /> Bench
+            </button>
           </div>
 
           {/* Search */}
@@ -317,7 +331,7 @@ export default function XRay() {
             />
           </div>
 
-          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && (
+          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && mode !== "bench" && (
           <>
           <div className="h-6 w-px bg-[var(--border)] mx-1" />
 
@@ -413,6 +427,8 @@ export default function XRay() {
           <DumpsInspector search={search} />
         ) : mode === "lab" ? (
           <WebhookLab search={search} />
+        ) : mode === "bench" ? (
+          <BenchmarkRunner />
         ) : mode === "http" ? (
           <>
             {/* Main Log List */}

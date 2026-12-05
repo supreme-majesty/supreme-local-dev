@@ -87,6 +87,7 @@ export interface Plugin {
   description: string;
   version: string;
   installed: boolean;
+  removable?: boolean;
   status: "running" | "stopped" | "installing" | "not_installed";
   host?: string; // container name projects connect to (sld-plugin-<id>)
   ui_url?: string; // routed web UI, e.g. http://minio.sld.test
@@ -538,6 +539,14 @@ class DaemonApi {
 
   async installPlugin(id: string): Promise<boolean> {
     const res = await this.request<ActionResponse>("/plugins/install", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    });
+    return res.success;
+  }
+
+  async uninstallPlugin(id: string): Promise<boolean> {
+    const res = await this.request<ActionResponse>("/plugins/uninstall", {
       method: "POST",
       body: JSON.stringify({ id }),
     });

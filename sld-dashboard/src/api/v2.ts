@@ -157,6 +157,65 @@ export interface RedisKeyDetail {
   length: number;
 }
 
+export interface ChaosRule {
+  project_id: string;
+  project_name?: string;
+  enabled: boolean;
+  delay_ms: number;
+  jitter_ms: number;
+  error_rate: number;
+  error_status: number;
+  expires_at?: string;
+  hosts?: string[];
+}
+
+export interface MeiliOverview {
+  available: boolean;
+  error?: string;
+  database_size?: number;
+  indexes: { uid: string; documents: number; is_indexing: boolean }[];
+  recent_tasks?: Record<string, unknown>[];
+}
+
+export interface RabbitOverview {
+  available: boolean;
+  error?: string;
+  version?: string;
+  queues: {
+    name: string;
+    vhost: string;
+    state: string;
+    messages: number;
+    messages_ready: number;
+    messages_unacknowledged: number;
+    consumers: number;
+  }[];
+  exchanges: { name: string; vhost: string; type: string }[];
+}
+
+export interface BenchmarkResult {
+  host: string;
+  method: string;
+  uri: string;
+  total_requests: number;
+  concurrency: number;
+  succeeded: number;
+  failed: number;
+  transport_errors: number;
+  duration_ms: number;
+  rps: number;
+  min_ms: number;
+  avg_ms: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  max_ms: number;
+  bytes_total: number;
+  status_codes: Record<string, number>;
+  histogram: { label: string; count: number }[];
+  sample_error?: string;
+}
+
 export interface AlertItem {
   id: string;
   time: string;
@@ -603,6 +662,32 @@ export interface ProjectWorkersInfo {
   needs_upgrade?: string;
 }
 
+export interface BundleManifest {
+  version: number;
+  project_id: string;
+  project_name: string;
+  exported_at: string;
+  has_config: boolean;
+  has_env_example: boolean;
+  saved_request_count: number;
+  schedule_count: number;
+  has_db_checkpoint: boolean;
+  checkpoint?: DBCheckpoint;
+  contents: string[];
+}
+
+export interface BundleImportResult {
+  preview: boolean;
+  manifest?: BundleManifest;
+  config_present: boolean;
+  env_example_present: boolean;
+  saved_request_count: number;
+  schedule_count: number;
+  db_checkpoint?: DBCheckpoint;
+  imported_checkpoint_id?: string;
+  summary: string[];
+}
+
 export class ApiError extends Error {
   status: number;
   jobId?: string;
@@ -891,6 +976,17 @@ export const v2 = {
     request<{ deleted: boolean; id: string }>(`/xray/requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
   xraySign: (body: { provider: string; header?: string; secret: string; body: string }) =>
     request<{ header: string; value: string }>("/xray/sign", { method: "POST", body: JSON.stringify(body) }),
+  xrayBenchmark: (body: {
+    host: string;
+    scheme?: string;
+    method: string;
+    uri: string;
+    content_type?: string;
+    body?: string;
+    headers?: Record<string, string>;
+    requests: number;
+    concurrency: number;
+  }) => request<BenchmarkResult>("/xray/benchmark", { method: "POST", body: JSON.stringify(body) }),
 
   schedules: () => request<ScheduleItem[]>("/schedules"),
   createSchedule: (body: {
@@ -969,6 +1065,71 @@ export const v2 = {
     const p = new URLSearchParams({ bucket, key });
     if (instance) p.set("instance", instance);
     return request<{ deleted: boolean; bucket: string; key: string }>(`/storage/object?${p}`, { method: "DELETE" });
+  },
+
+  meiliOverview: () => request<MeiliOverview>("/meili/overview"),
+  meiliSearch: (body: { index: string; q: string; limit?: number }) =>
+    request<{ hits: Record<string, unknown>[]; estimatedTotalHits?: number; processingTimeMs?: number }>(
+      "/meili/search",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  meiliDeleteIndex: (uid: string, documentsOnly = false) =>
+    request<{ ok: boolean; uid: string }>(
+      `/meili/indexes/${encodeURIComponent(uid)}${documentsOnly ? "?documents_only=1" : ""}`,
+      { method: "DELETE" },
+    ),
+
+  rabbitOverview: () => request<RabbitOverview>("/rabbit/overview"),
+  rabbitPublish: (body: { vhost?: string; exchange?: string; routing_key: string; payload: string }) =>
+    request<{ routed: boolean }>("/rabbit/publish", { method: "POST", body: JSON.stringify(body) }),
+  rabbitPurgeQueue: (body: { vhost?: string; name: string }) =>
+    request<{ purged: boolean; name: string }>("/rabbit/queues/purge", { method: "POST", body: JSON.stringify(body) }),
+
+  chaosList: () => request<{ rules: ChaosRule[] }>("/chaos"),
+  projectChaos: (id: string) => request<ChaosRule>(`/projects/${encodeURIComponent(id)}/chaos`),
+  setProjectChaos: (
+    id: string,
+    body: {
+      enabled: boolean;
+      delay_ms?: number;
+      jitter_ms?: number;
+      error_rate?: number;
+      error_status?: number;
+      duration_minutes?: number;
+    },
+  ) => request<ChaosRule>(`/projects/${encodeURIComponent(id)}/chaos`, { method: "PUT", body: JSON.stringify(body) }),
+
+  projectBundleExportUrl: (id: string, includeDb = true) =>
+    `/api/v2/projects/${encodeURIComponent(id)}/bundle?include_db=${includeDb ? "1" : "0"}`,
+  importProjectBundle: async (
+    id: string,
+    file: File,
+    opts?: {
+      dry_run?: boolean;
+      restore_config?: boolean;
+      restore_env_example?: boolean;
+      restore_requests?: boolean;
+      restore_schedules?: boolean;
+      restore_db?: boolean;
+    },
+  ) => {
+    const p = new URLSearchParams();
+    if (opts?.dry_run) p.set("dry_run", "1");
+    if (opts?.restore_config !== undefined) p.set("restore_config", opts.restore_config ? "1" : "0");
+    if (opts?.restore_env_example !== undefined) p.set("restore_env_example", opts.restore_env_example ? "1" : "0");
+    if (opts?.restore_requests !== undefined) p.set("restore_requests", opts.restore_requests ? "1" : "0");
+    if (opts?.restore_schedules !== undefined) p.set("restore_schedules", opts.restore_schedules ? "1" : "0");
+    if (opts?.restore_db !== undefined) p.set("restore_db", opts.restore_db ? "1" : "0");
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch(`/api/v2/projects/${encodeURIComponent(id)}/bundle/import?${p}`, {
+      method: "POST",
+      headers: { "X-SLD-Request": "1" },
+      body: fd,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new ApiError(body.error || res.statusText, res.status);
+    return body as BundleImportResult;
   },
 
   profiles: () => request<{ profiles: WorkspaceProfile[]; active_id?: string }>("/profiles"),

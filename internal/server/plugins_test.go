@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 	"github.com/supreme-majesty/supreme-local-dev/internal/tls"
@@ -173,4 +177,125 @@ func TestPluginsComposeStackHostAndHTTPSSoketiEnv(t *testing.T) {
 		}
 	}
 	t.Fatal("soketi plugin missing from response")
+}
+
+type fakePluginEngine struct {
+	fakeEngine
+	created  *reconcile.DesiredContainer
+	started  []string
+	stopped  []string
+	removed  []string
+	fallback map[string]types.ContainerJSON
+}
+
+func (e *fakePluginEngine) CreateContainer(_ context.Context, desired *reconcile.DesiredContainer) (string, error) {
+	e.created = desired
+	c := &reconcile.ActualContainer{
+		ID:     "new-" + desired.Name,
+		Name:   desired.Name,
+		Image:  desired.Image,
+		State:  "created",
+		Labels: desired.Labels,
+	}
+	e.containers = append(e.containers, c)
+	return c.ID, nil
+}
+
+func (e *fakePluginEngine) StartContainer(_ context.Context, id string) error {
+	e.started = append(e.started, id)
+	for _, c := range e.containers {
+		if c.ID == id {
+			c.State = "running"
+		}
+	}
+	return nil
+}
+
+func (e *fakePluginEngine) StopContainer(_ context.Context, id string, _ int) error {
+	e.stopped = append(e.stopped, id)
+	for _, c := range e.containers {
+		if c.ID == id {
+			c.State = "exited"
+		}
+	}
+	return nil
+}
+
+func (e *fakePluginEngine) RemoveContainer(_ context.Context, id string, _ bool) error {
+	e.removed = append(e.removed, id)
+	out := e.containers[:0]
+	for _, c := range e.containers {
+		if c.ID != id {
+			out = append(out, c)
+		}
+	}
+	e.containers = out
+	return nil
+}
+
+func (e *fakePluginEngine) InspectContainer(_ context.Context, id string) (types.ContainerJSON, error) {
+	if info, ok := e.fallback[id]; ok {
+		return info, nil
+	}
+	return types.ContainerJSON{}, nil
+}
+
+func TestPluginInstallSetsSLDLabelAndUninstallRemoves(t *testing.T) {
+	eng := &fakePluginEngine{
+		fallback: map[string]types.ContainerJSON{
+			// Simulate a legacy sld-plugin-minio created without com.supreme.sld=true.
+			"sld-plugin-minio": {
+				ContainerJSONBase: &types.ContainerJSONBase{
+					ID:    "legacy-minio",
+					Name:  "/sld-plugin-minio",
+					State: &types.ContainerState{Status: "created"},
+				},
+				Config: &container.Config{
+					Image:  "bitnamilegacy/minio:2025.7.23",
+					Labels: map[string]string{pluginLabel: "minio"},
+				},
+			},
+		},
+	}
+	srv := New(Options{Engine: eng, Env: hostenv.Host(t.TempDir())})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	// 1. Legacy unlabeled sld-plugin-minio is still detected as installed & removable.
+	listRec := httptest.NewRecorder()
+	mux.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/api/plugins", nil))
+	var views []pluginView
+	_ = json.Unmarshal(listRec.Body.Bytes(), &views)
+	foundLegacy := false
+	for _, v := range views {
+		if v.ID == "minio" && v.Installed && v.Removable {
+			foundLegacy = true
+		}
+	}
+	if !foundLegacy {
+		t.Fatalf("expected legacy sld-plugin-minio to be detected as installed+removable: %+v", views)
+	}
+
+	// 2. Installing meilisearch sets com.supreme.sld=true and starts it.
+	instRec := httptest.NewRecorder()
+	mux.ServeHTTP(instRec, httptest.NewRequest(http.MethodPost, "/api/plugins/install", strings.NewReader(`{"id":"meilisearch"}`)))
+	if instRec.Code != http.StatusOK {
+		t.Fatalf("install: %d %s", instRec.Code, instRec.Body.String())
+	}
+	if eng.created == nil || eng.created.Labels[docker.LabelSLD] != "true" {
+		t.Fatalf("expected com.supreme.sld=true on created plugin container, got %+v", eng.created)
+	}
+	if len(eng.started) != 1 {
+		t.Fatalf("expected installed plugin to be started, started=%v", eng.started)
+	}
+
+	// 3. Uninstalling meilisearch stops and removes the container.
+	unRec := httptest.NewRecorder()
+	mux.ServeHTTP(unRec, httptest.NewRequest(http.MethodPost, "/api/plugins/uninstall", strings.NewReader(`{"id":"meilisearch"}`)))
+	if unRec.Code != http.StatusOK {
+		t.Fatalf("uninstall: %d %s", unRec.Code, unRec.Body.String())
+	}
+	if len(eng.stopped) != 1 || len(eng.removed) != 1 {
+		t.Fatalf("expected stop + remove, stopped=%v removed=%v", eng.stopped, eng.removed)
+	}
 }

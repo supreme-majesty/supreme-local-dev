@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Switch } from "@/components/ui/Switch";
 import {
   Puzzle,
   Download,
+  Trash2,
   ExternalLink,
   RefreshCw,
   ActivitySquare,
@@ -17,16 +18,27 @@ import {
   usePlugins,
   useTogglePluginMutation,
   useInstallPluginMutation,
+  useUninstallPluginMutation,
   usePluginHealth,
 } from "@/hooks/use-daemon";
 import { type Plugin } from "@/api/daemon";
 import { PluginLogsModal } from "@/components/dashboard/PluginLogsModal";
+import { PluginInspectors } from "@/components/plugins/PluginInspectors";
 
 function PluginCard({ plugin }: { plugin: Plugin }) {
   const toggleMutation = useTogglePluginMutation();
   const installMutation = useInstallPluginMutation();
+  const uninstallMutation = useUninstallPluginMutation();
+  const [confirmUninstall, setConfirmUninstall] = useState(false);
+  const confirmTimerRef = useRef<number | null>(null);
 
-  const loading = toggleMutation.isPending || installMutation.isPending;
+  useEffect(
+    () => () => {
+      if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+    },
+    [],
+  );
+
   const isRunning = plugin.status === "running";
 
   const handleToggle = () => {
@@ -35,6 +47,24 @@ function PluginCard({ plugin }: { plugin: Plugin }) {
 
   const handleInstall = () => {
     installMutation.mutate(plugin.id);
+  };
+
+  const handleUninstall = () => {
+    if (!confirmUninstall) {
+      setConfirmUninstall(true);
+      if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = window.setTimeout(() => {
+        confirmTimerRef.current = null;
+        setConfirmUninstall(false);
+      }, 4000);
+      return;
+    }
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+    setConfirmUninstall(false);
+    uninstallMutation.mutate(plugin.id);
   };
 
   // Map ID to icon (since backend doesn't send emojis yet)
@@ -108,17 +138,32 @@ function PluginCard({ plugin }: { plugin: Plugin }) {
           </div>
 
           {plugin.installed ? (
-            <Switch
-              checked={isRunning}
-              onCheckedChange={handleToggle}
-              loading={loading}
-            />
+            <div className="flex items-center gap-2">
+              <Switch
+                checked={isRunning}
+                onCheckedChange={handleToggle}
+                loading={toggleMutation.isPending}
+                disabled={uninstallMutation.isPending}
+              />
+              {plugin.removable !== false && (
+                <Button
+                  size="sm"
+                  variant={confirmUninstall ? "danger" : "ghost"}
+                  onClick={handleUninstall}
+                  loading={uninstallMutation.isPending}
+                  title="Remove plugin container (keeps data volume)"
+                >
+                  <Trash2 size={14} />
+                  {confirmUninstall ? "Confirm?" : "Uninstall"}
+                </Button>
+              )}
+            </div>
           ) : (
             <Button
               size="sm"
               variant="secondary"
               onClick={handleInstall}
-              loading={loading}
+              loading={installMutation.isPending}
             >
               <Download size={14} />
               Install
@@ -248,6 +293,12 @@ export default function Plugins() {
           <PluginCard key={plugin.id} plugin={plugin} />
         ))}
       </div>
+
+      {/* Live Meilisearch & RabbitMQ Inspectors */}
+      <PluginInspectors
+        hasMeili={plugins.some((p) => p.id === "meilisearch" && p.status === "running")}
+        hasRabbit={plugins.some((p) => p.id === "rabbitmq" && p.status === "running")}
+      />
 
       {plugins.length === 0 && (
         <Card>

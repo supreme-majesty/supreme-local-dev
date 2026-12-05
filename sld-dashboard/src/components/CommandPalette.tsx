@@ -26,6 +26,7 @@ import {
   HardDrive,
   Bug,
   FlaskConical,
+  Gauge,
   Activity,
   Wrench,
   FileText,
@@ -213,6 +214,15 @@ export function CommandPalette() {
       category: "navigation",
       action: () => navigate("/xray?mode=lab"),
       keywords: ["webhook", "stripe", "paystack", "github", "shopify", "hmac", "postman", "api", "lab"],
+    },
+    {
+      id: "nav-bench",
+      label: "Go to HTTP Benchmark Runner",
+      description: "Concurrent load & P95/P99 latency tests",
+      icon: Gauge,
+      category: "navigation",
+      action: () => navigate("/xray?mode=bench"),
+      keywords: ["benchmark", "load", "perf", "latency", "rps", "stress"],
     },
     {
       id: "nav-mail",

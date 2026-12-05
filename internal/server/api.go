@@ -48,10 +48,14 @@ type Server struct {
 	xrayReplayURL string      // optional test override for X-Ray replay target
 	mailpitURL    string      // optional test override for Mailpit API base URL
 	s3EndpointURL string      // optional test override for S3/MinIO endpoint URL
-	activity      *activityTracker // router traffic per host, for auto-sleep
-	captures      *captureStore    // requests captured on Share tunnels (memory only)
-	dumps         *dumpStore       // live debug dumps from local apps (memory only)
-	wake          *autoWakeState     // Traefik fallback auto-wake state
+	meiliURL         string             // optional test override for Meilisearch endpoint URL
+	rabbitURL        string             // optional test override for RabbitMQ Management URL
+	chaosUpstreamURL string             // optional test override for Chaos proxy upstream URL
+	activity         *activityTracker   // router traffic per host, for auto-sleep
+	captures         *captureStore      // requests captured on Share tunnels (memory only)
+	dumps            *dumpStore         // live debug dumps from local apps (memory only)
+	wake             *autoWakeState     // Traefik fallback auto-wake state
+	chaos            *chaosState        // Traefik chaos fault/latency simulator state
 	savedReqs     *savedRequestStore // saved API Lab / webhook requests
 	schedules     *scheduleStore     // scheduled maintenance & project tasks
 	profiles      *profileStore      // saved multi-project workspace profiles
@@ -93,8 +97,9 @@ func New(opts Options) *Server {
 	if tld, ok := opts.Env.SavedTLD(); ok {
 		config.SetActiveTLD(tld)
 	}
-	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), savedReqs: savedReqs, schedules: schedules, profiles: profiles, alerts: newAlertStore(), metrics: newMetricsHistory(), projects: map[string]v2.ScanResult{}}
+	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), chaos: newChaosState(), savedReqs: savedReqs, schedules: schedules, profiles: profiles, alerts: newAlertStore(), metrics: newMetricsHistory(), projects: map[string]v2.ScanResult{}}
 	srv.initAutoWake()
+	srv.initChaos()
 	return srv
 }
 
@@ -157,9 +162,12 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerDumps(mux)
 	s.registerRedisBrowser(mux)
 	s.registerS3Browser(mux)
+	s.registerPluginInspectors(mux)
 	s.registerSchedules(mux)
 	s.registerProfiles(mux)
 	s.registerAlerts(mux)
+	s.registerChaos(mux)
+	s.registerBundles(mux)
 	s.registerDoctorTools(mux)
 	s.registerMetricsHistory(mux)
 }
