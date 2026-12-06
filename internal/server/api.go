@@ -63,6 +63,7 @@ type Server struct {
 	profiles      *profileStore      // saved multi-project workspace profiles
 	alerts        *alertStore        // proactive activity & health notifications
 	metrics       *metricsHistory    // 30-min resource + HTTP latency ring buffer
+	otel          *otelStore         // OpenTelemetry local trace collector ring buffer
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
@@ -99,7 +100,7 @@ func New(opts Options) *Server {
 	if tld, ok := opts.Env.SavedTLD(); ok {
 		config.SetActiveTLD(tld)
 	}
-	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), chaos: newChaosState(), savedReqs: savedReqs, schedules: schedules, profiles: profiles, alerts: newAlertStore(), metrics: newMetricsHistory(), projects: map[string]v2.ScanResult{}}
+	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), chaos: newChaosState(), savedReqs: savedReqs, schedules: schedules, profiles: profiles, alerts: newAlertStore(), metrics: newMetricsHistory(), otel: newOtelStore(), projects: map[string]v2.ScanResult{}}
 	srv.initAutoWake()
 	srv.initChaos()
 	srv.initMocks()
@@ -179,6 +180,11 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerBundles(mux)
 	s.registerDoctorTools(mux)
 	s.registerMetricsHistory(mux)
+	s.registerMCP(mux)
+	s.registerOtel(mux)
+	s.registerSQLProfiler(mux)
+	s.registerSnapshots(mux)
+	s.registerBugReports(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own

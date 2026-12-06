@@ -1,6 +1,10 @@
 package runtime
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
+
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
@@ -33,8 +37,20 @@ func (phpDriver) Plan(ctx *Context, app *config.App) (*AppPlan, error) {
 		"WWWGROUP":    ctx.GID,
 		"XDEBUG_MODE": "off",
 	}
-	if app.Xdebug {
+	switch app.EffectiveDebugMode() {
+	case "profile":
+		extra["XDEBUG_MODE"] = "debug,profile"
+		extra["XDEBUG_CONFIG"] = fmt.Sprintf("output_dir=/app/.sld/profiles start_with_request=yes client_port=%d", app.EffectiveDebugPort())
+		if appRoot := AppRoot(ctx, app); appRoot != "" {
+			if st, err := os.Stat(appRoot); err == nil && st.IsDir() {
+				_ = os.MkdirAll(filepath.Join(appRoot, ".sld", "profiles"), 0o755)
+			}
+		}
+	case "debug":
 		extra["XDEBUG_MODE"] = "debug"
+		if app.DebugPort > 0 {
+			extra["XDEBUG_CONFIG"] = fmt.Sprintf("client_port=%d", app.DebugPort)
+		}
 	}
 	if ctx.Config.Services.Redis.Enabled {
 		extra["CACHE_DRIVER"] = "redis"

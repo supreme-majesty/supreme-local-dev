@@ -212,6 +212,36 @@ func (d langDriver) Plan(ctx *Context, app *config.App) (*AppPlan, error) {
 			env[ViteAllowedHostsEnv] = allowed
 		}
 	}
+	dbgMode := app.EffectiveDebugMode()
+	dbgPort := app.EffectiveDebugPort()
+	if dbgMode != "" {
+		env["SLD_DEBUG_MODE"] = dbgMode
+		env["SLD_PROFILE_DIR"] = "/app/.sld/profiles"
+		switch d.runtime {
+		case config.RuntimeNode:
+			flag := fmt.Sprintf("--inspect=0.0.0.0:%d", dbgPort)
+			if dbgMode == "profile" {
+				flag += " --cpu-prof --cpu-prof-dir=/app/.sld/profiles"
+				env["SLD_PRELUDE"] = concatShell(env["SLD_PRELUDE"], "mkdir -p /app/.sld/profiles")
+			}
+			if cur := strings.TrimSpace(env["NODE_OPTIONS"]); cur != "" {
+				env["NODE_OPTIONS"] = cur + " " + flag
+			} else {
+				env["NODE_OPTIONS"] = flag
+			}
+		case config.RuntimeGo:
+			env["SLD_PPROF_PORT"] = fmt.Sprint(dbgPort)
+			if dbgMode == "profile" {
+				env["SLD_PRELUDE"] = concatShell(env["SLD_PRELUDE"], "mkdir -p /app/.sld/profiles")
+			}
+		case config.RuntimePython:
+			env["SLD_DEBUG_PORT"] = fmt.Sprint(dbgPort)
+			if dbgMode == "profile" {
+				env["PYTHONPROFILE"] = "1"
+				env["SLD_PRELUDE"] = concatShell(env["SLD_PRELUDE"], "mkdir -p /app/.sld/profiles")
+			}
+		}
+	}
 
 	c := &reconcile.DesiredContainer{
 		Name:        id.AppContainerName(app.Name, ""),
@@ -237,7 +267,10 @@ func (d langDriver) Plan(ctx *Context, app *config.App) (*AppPlan, error) {
 		}
 	}
 	if app.ExposePort > 0 {
-		c.Ports = []string{ctx.Env.PublishPort(app.ExposePort, fmt.Sprint(app.Port))}
+		c.Ports = append(c.Ports, ctx.Env.PublishPort(app.ExposePort, fmt.Sprint(app.Port)))
+	}
+	if dbgMode != "" && dbgPort > 0 && dbgPort != app.ExposePort {
+		c.Ports = append(c.Ports, ctx.Env.PublishPort(dbgPort, fmt.Sprint(dbgPort)))
 	}
 	if app.Healthcheck != "" {
 		c.Healthcheck = &reconcile.HealthcheckConfig{
@@ -277,6 +310,18 @@ func (d langDriver) workspaceDeps(ctx *Context, app *config.App) workspaceVolume
 		ws.volumes = append(ws.volumes, base+"-"+hex.EncodeToString(sum[:])[:10])
 	}
 	return ws
+}
+
+func concatShell(a, b string) string {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	default:
+		return a + "; " + b
+	}
 }
 
 // depsHash fingerprints the lockfiles and install command, so dependencies are

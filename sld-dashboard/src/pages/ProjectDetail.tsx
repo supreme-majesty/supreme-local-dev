@@ -42,6 +42,7 @@ import { TasksPanel } from "@/components/projects/TasksPanel";
 import { WorkersPanel } from "@/components/projects/WorkersPanel";
 import { FailedJobsPanel } from "@/components/projects/FailedJobsPanel";
 import { DatabaseBranches } from "@/components/projects/DatabaseBranches";
+import { SQLProfilerCard } from "@/components/projects/SQLProfilerCard";
 import { ContainersHealth } from "@/components/projects/ContainersHealth";
 import { RuntimeCard } from "@/components/projects/RuntimeCard";
 import { TeamChecklistCard } from "@/components/projects/TeamChecklistCard";
@@ -49,6 +50,8 @@ import { ChaosCard } from "@/components/projects/ChaosCard";
 import { OpenAPICard } from "@/components/projects/OpenAPICard";
 import { WorktreesCard } from "@/components/projects/WorktreesCard";
 import { ProjectBundleCard } from "@/components/projects/ProjectBundleCard";
+import { TimeTravelSnapshotsCard } from "@/components/projects/TimeTravelSnapshotsCard";
+import { BugReportCard } from "@/components/projects/BugReportCard";
 import { EnvProfilesBar } from "@/components/projects/EnvProfilesBar";
 import { CaTrustNotice, HttpsSwitch } from "@/components/projects/HttpsCard";
 import { useSetHttps } from "@/hooks/use-https";
@@ -254,6 +257,7 @@ export default function ProjectDetail() {
         </TabsContent>
         <TabsContent value="database" className="mt-4">
           <DatabaseBranches project={project} onRestart={isUp ? () => run("restart") : undefined} />
+          <SQLProfilerCard project={project} />
         </TabsContent>
         <TabsContent value="config" className="mt-4">
           <ConfigEditor
@@ -391,6 +395,8 @@ function Overview({ project, onChanged }: { project: ProjectView; onChanged: () 
       <WorktreesCard project={project} />
       <OpenAPICard project={project} />
       <ProjectBundleCard project={project} onImported={onChanged} />
+      <TimeTravelSnapshotsCard project={project} onRestored={onChanged} />
+      <BugReportCard project={project} />
       <TeamChecklistCard project={project} />
       <Section title="Apps">
         {apps.length === 0 ? (

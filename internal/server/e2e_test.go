@@ -246,5 +246,86 @@ func TestEndToEndControlPlaneLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("failed-jobs status=%d body=%s", resp.StatusCode, raw)
 	}
+
+	// 9. OTel Trace Collector: generate sample trace + list via authenticated API.
+	resp, raw = doReq(http.MethodPost, "/api/v2/otel/sample", nil, authHdr)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("otel sample status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(http.MethodGet, "/api/v2/otel/traces", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "nextjs-web") {
+		t.Fatalf("otel traces status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 10. Local MCP Server: list_projects + get_otel_traces via JSON-RPC 2.0.
+	resp, raw = doReq(http.MethodPost, "/api/v2/mcp", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      "get_otel_traces",
+			"arguments": map[string]any{"limit": 5},
+		},
+	}, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "nextjs-web") {
+		t.Fatalf("mcp get_otel_traces status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 11. SQL Query & N+1 Profiler responds cleanly.
+	resp, raw = doReq(http.MethodGet, "/api/v2/projects/"+pid+"/sql-profiler", nil, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sql-profiler status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 12. Phase P2: One-Click Debug & Profiler runtime config.
+	resp, raw = doReq(http.MethodGet, "/api/v2/projects/"+pid+"/runtime", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"debug_mode"`) {
+		t.Fatalf("runtime get status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 13. Phase P2: Full-Stack Time-Travel Snapshots create -> list -> restore -> delete.
+	resp, raw = doReq(http.MethodPost, "/api/v2/projects/"+pid+"/snapshots", map[string]any{
+		"label":           "E2E Checkpoint",
+		"include_db":      false,
+		"include_redis":   false,
+		"include_storage": false,
+		"include_env":     true,
+	}, authHdr)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("snapshot create status=%d body=%s", resp.StatusCode, raw)
+	}
+	var createdSnap struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &createdSnap); err != nil || createdSnap.ID == "" {
+		t.Fatalf("snapshot create response invalid: err=%v raw=%s", err, raw)
+	}
+	resp, raw = doReq(http.MethodGet, "/api/v2/projects/"+pid+"/snapshots", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), createdSnap.ID) {
+		t.Fatalf("snapshot list status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(http.MethodPost, "/api/v2/projects/"+pid+"/snapshots/"+createdSnap.ID+"/restore", map[string]any{
+		"restore_db":      false,
+		"restore_redis":   false,
+		"restore_storage": false,
+		"restore_env":     true,
+	}, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("snapshot restore status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(http.MethodDelete, "/api/v2/projects/"+pid+"/snapshots/"+createdSnap.ID, nil, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("snapshot delete status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 14. Phase P2: Shareable Bug-Report Bundles (HTML + JSON) with secret redaction.
+	resp, raw = doReq(http.MethodGet, "/api/v2/projects/"+pid+"/bug-report?format=html", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "SLD Bug Report") || strings.Contains(string(raw), "keep-secret") {
+		t.Fatalf("bug-report html status=%d len=%d", resp.StatusCode, len(raw))
+	}
+	resp, raw = doReq(http.MethodGet, "/api/v2/projects/"+pid+"/bug-report?format=json", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(raw), "keep-secret") {
+		t.Fatalf("bug-report json status=%d body=%s", resp.StatusCode, raw)
+	}
 }
 

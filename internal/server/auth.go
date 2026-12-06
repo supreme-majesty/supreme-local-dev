@@ -304,7 +304,7 @@ func publicPath(path string) bool {
 		return true
 	}
 	switch path {
-	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status", "/api/dumps":
+	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status", "/api/dumps", "/api/otel/v1/traces", "/v1/traces":
 		return true
 	}
 	return false

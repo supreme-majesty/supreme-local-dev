@@ -325,6 +325,8 @@ func validateApp(path string, app *App, fail func(string, ...any)) {
 	}
 	only(app.WebRoot != "", "web_root", RuntimePHP, RuntimeStatic)
 	only(app.Xdebug, "xdebug", RuntimePHP)
+	only(app.DebugMode != "", "debug_mode", RuntimePHP, RuntimeNode, RuntimePython, RuntimeGo)
+	only(app.DebugPort != 0, "debug_port", RuntimePHP, RuntimeNode, RuntimePython, RuntimeGo)
 	only(app.Image != "", "image", RuntimeImage)
 	only(app.Dockerfile != "" || app.Context != "" || app.Target != "" || len(app.BuildArgs) > 0, "dockerfile/context/target/build_args", RuntimeDockerfile)
 	only(app.PackageManager != "", "package_manager", RuntimeNode)
@@ -390,6 +392,12 @@ func validateApp(path string, app *App, fail func(string, ...any)) {
 	}
 	if app.ExposePort != 0 && !validPort(app.ExposePort) {
 		fail("%s.expose_port: %d is not a valid port", path, app.ExposePort)
+	}
+	if app.DebugMode != "" && !contains([]string{"off", "debug", "profile"}, strings.ToLower(strings.TrimSpace(app.DebugMode))) {
+		fail("%s.debug_mode: unsupported %q (off, debug, profile)", path, app.DebugMode)
+	}
+	if app.DebugPort != 0 && !validPort(app.DebugPort) {
+		fail("%s.debug_port: %d is not a valid port", path, app.DebugPort)
 	}
 	for _, p := range []struct{ field, value string }{{"path", app.Path}, {"web_root", app.WebRoot}, {"context", app.Context}, {"dockerfile", app.Dockerfile}} {
 		if p.value != "" && (filepath.IsAbs(p.value) || strings.HasPrefix(filepath.ToSlash(filepath.Clean(p.value)), "../") || filepath.Clean(p.value) == "..") {

@@ -20,6 +20,7 @@ import {
   Bug,
   FlaskConical,
   Gauge,
+  GitMerge,
   Server,
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
@@ -29,6 +30,7 @@ import { DumpsInspector } from "@/components/xray/DumpsInspector";
 import { WebhookLab } from "@/components/xray/WebhookLab";
 import { BenchmarkRunner } from "@/components/xray/BenchmarkRunner";
 import { MockServerPanel } from "@/components/xray/MockServerPanel";
+import { TraceWaterfall } from "@/components/xray/TraceWaterfall";
 import { cn } from "@/lib/utils";
 
 interface XRayLog {
@@ -81,19 +83,20 @@ export default function XRay() {
   const [searchParams, setSearchParams] = useSearchParams();
   const captureSite = searchParams.get("site") || undefined;
   const modeParam = searchParams.get("mode");
-  const mode: "http" | "database" | "captures" | "dumps" | "lab" | "bench" | "mocks" =
+  const mode: "http" | "database" | "captures" | "dumps" | "lab" | "bench" | "mocks" | "traces" =
     modeParam === "captures" ||
     modeParam === "database" ||
     modeParam === "dumps" ||
     modeParam === "lab" ||
     modeParam === "bench" ||
-    modeParam === "mocks"
+    modeParam === "mocks" ||
+    modeParam === "traces"
       ? modeParam
       : "http";
-  const setMode = (next: "http" | "database" | "captures" | "dumps" | "lab" | "bench" | "mocks") => {
+  const setMode = (next: "http" | "database" | "captures" | "dumps" | "lab" | "bench" | "mocks" | "traces") => {
     if (next === "http") {
       setSearchParams({});
-    } else if (next === "database" || next === "dumps" || next === "lab" || next === "bench" || next === "mocks") {
+    } else if (next === "database" || next === "dumps" || next === "lab" || next === "bench" || next === "mocks" || next === "traces") {
       setSearchParams({ mode: next });
     } else {
       const nextParams: Record<string, string> = { mode: "captures" };
@@ -255,7 +258,11 @@ export default function XRay() {
                       ? "Saved local API requests & signed HMAC webhook tester"
                       : mode === "bench"
                         ? "Concurrent HTTP load & latency benchmark runner"
-                        : "Real-time Database Query Watcher"}
+                        : mode === "mocks"
+                          ? "Local Mock API server routes and hit log"
+                          : mode === "traces"
+                            ? "OpenTelemetry local trace collector & span waterfall"
+                            : "Real-time Database Query Watcher"}
             </p>
           </div>
         </div>
@@ -331,6 +338,16 @@ export default function XRay() {
             >
               <Server size={14} /> Mocks
             </button>
+            <button
+              onClick={() => setMode("traces")}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
+                mode === "traces" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
+              )}
+              title="Inspect distributed OpenTelemetry traces and span waterfalls"
+            >
+              <GitMerge size={14} /> Traces
+            </button>
           </div>
 
           {/* Search */}
@@ -348,7 +365,7 @@ export default function XRay() {
             />
           </div>
 
-          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && mode !== "bench" && mode !== "mocks" && (
+          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && mode !== "bench" && mode !== "mocks" && mode !== "traces" && (
           <>
           <div className="h-6 w-px bg-[var(--border)] mx-1" />
 
@@ -448,6 +465,8 @@ export default function XRay() {
           <BenchmarkRunner />
         ) : mode === "mocks" ? (
           <MockServerPanel search={search} />
+        ) : mode === "traces" ? (
+          <TraceWaterfall search={search} />
         ) : mode === "http" ? (
           <>
             {/* Main Log List */}

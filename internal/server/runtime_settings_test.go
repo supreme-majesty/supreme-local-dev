@@ -103,7 +103,31 @@ apps:
 		t.Errorf("negative cpus = %d, want 400", rec.Code)
 	}
 	if rec := call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"web","memory":"512m","cpus":1.5}`); rec.Code != http.StatusOK {
-		t.Errorf("valid resource limits = %d: %s", rec.Code, rec.Body)
+		t.Fatalf("PUT resource limits = %d: %s", rec.Code, rec.Body)
+	}
+
+	// Node debug_mode ("profile") saves cleanly, creates .sld/profiles, and does NOT report xdebug:true.
+	rec = call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"frontend","debug_mode":"profile"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT node debug_mode = %d: %s", rec.Code, rec.Body)
+	}
+	var putRes struct {
+		Apps []appRuntimeView `json:"apps"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &putRes); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range putRes.Apps {
+		if a.Name == "frontend" && (a.Xdebug || a.DebugMode != "profile") {
+			t.Fatalf("expected frontend xdebug=false debug_mode=profile, got %+v", a)
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(ws, "shop", ".sld", "profiles")); err != nil || !fi.IsDir() {
+		t.Fatalf("expected .sld/profiles dir created on profile mode, err=%v", err)
+	}
+	raw, _ = os.ReadFile(filepath.Join(ws, "shop", ".sld", "config.yaml"))
+	if !strings.Contains(string(raw), "debug_mode: profile") {
+		t.Fatalf("expected debug_mode: profile in config:\n%s", raw)
 	}
 }
 

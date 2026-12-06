@@ -26,6 +26,7 @@ import { JobConsole } from "@/components/projects/JobConsole";
 import { AutomationSettings } from "@/components/projects/AutomationSettings";
 import { SchedulesCard } from "@/components/settings/SchedulesCard";
 import { TeamManifestCard } from "@/components/settings/TeamManifestCard";
+import { McpSettingsCard } from "@/components/settings/McpSettingsCard";
 import { cn } from "@/lib/utils";
 import { ThemeSwitcher } from "@/components/ui/ThemeSwitcher";
 import { useToast } from "@/hooks/useToast";
@@ -195,6 +196,9 @@ export default function Settings() {
 
       {/* Team Onboarding Manifest (sld.team.yaml) */}
       <TeamManifestCard />
+
+      {/* Local MCP Server (AI Agent Bridge) */}
+      <McpSettingsCard />
 
       {/* PHP Settings */}
       <SettingsSection

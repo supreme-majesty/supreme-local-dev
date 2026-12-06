@@ -72,7 +72,9 @@ type App struct {
 	Port           int               `yaml:"port,omitempty"`            // port the app listens on inside its container (host port for proxy)
 	ExposePort     int               `yaml:"expose_port,omitempty"`     // optional extra host port mapping (loopback only)
 	WebRoot        string            `yaml:"web_root,omitempty"`        // php / static: document root relative to the project
-	Xdebug         bool              `yaml:"xdebug,omitempty"`          // php only
+	Xdebug         bool              `yaml:"xdebug,omitempty"`          // php only (legacy toggle; sets debug_mode: debug)
+	DebugMode      string            `yaml:"debug_mode,omitempty"`      // off | debug | profile (php, node, python, go)
+	DebugPort      int               `yaml:"debug_port,omitempty"`      // optional debug/profiler host port (9003/9229/5678/6060)
 	Image          string            `yaml:"image,omitempty"`           // image runtime
 	Dockerfile     string            `yaml:"dockerfile,omitempty"`      // dockerfile runtime, relative to context
 	Context        string            `yaml:"context,omitempty"`         // dockerfile runtime build context
@@ -86,6 +88,37 @@ type App struct {
 	Memory         string            `yaml:"memory,omitempty"`          // optional container memory cap (e.g. "512m", "1g")
 	CPUs           float64           `yaml:"cpus,omitempty"`            // optional container CPU cap (e.g. 0.5, 1, 2)
 	Environment    map[string]string `yaml:"environment,omitempty"`     // app-specific variables (merged over project environment)
+}
+
+// EffectiveDebugMode returns "debug", "profile", or "" (off).
+func (a *App) EffectiveDebugMode() string {
+	m := strings.ToLower(strings.TrimSpace(a.DebugMode))
+	if m == "debug" || m == "profile" {
+		return m
+	}
+	if m == "" && a.Runtime == RuntimePHP && a.Xdebug {
+		return "debug"
+	}
+	return ""
+}
+
+// EffectiveDebugPort returns the configured debug_port or the runtime's default.
+func (a *App) EffectiveDebugPort() int {
+	if a.DebugPort > 0 {
+		return a.DebugPort
+	}
+	switch a.Runtime {
+	case RuntimePHP:
+		return 9003
+	case RuntimeNode:
+		return 9229
+	case RuntimePython:
+		return 5678
+	case RuntimeGo:
+		return 6060
+	default:
+		return 0
+	}
 }
 
 // ParseMemoryLimit parses a human memory limit like "256m", "1g", "1.5g", or

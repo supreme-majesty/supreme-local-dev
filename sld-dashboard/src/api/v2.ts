@@ -590,15 +590,25 @@ export interface MailListResponse {
   web_url: string;
 }
 
+export interface ProfileArtifactFile {
+  name: string;
+  size: number;
+  updated_at: string;
+}
+
 export interface AppRuntimeView {
   name: string;
   runtime: string;
   version?: string;
   xdebug: boolean;
+  debug_mode?: "off" | "debug" | "profile";
+  debug_port?: number;
   memory?: string;
   cpus?: number;
   supports_version: boolean;
   supports_xdebug: boolean;
+  supports_debug?: boolean;
+  supports_profile?: boolean;
   supports_limits?: boolean;
   versions?: string[];
   host_path?: string;
@@ -634,6 +644,7 @@ export interface ProjectChecklist {
 export interface ProjectRuntimeInfo {
   configured: boolean;
   apps: AppRuntimeView[];
+  profile_files?: ProfileArtifactFile[];
 }
 
 export interface WorkerView {
@@ -1413,11 +1424,25 @@ export const v2 = {
     request<ProjectRuntimeInfo>(`/projects/${encodeURIComponent(id)}/runtime`),
   setProjectRuntime: (
     id: string,
-    body: { app: string; version?: string; xdebug?: boolean; memory?: string; cpus?: number },
+    body: {
+      app: string;
+      version?: string;
+      xdebug?: boolean;
+      debug_mode?: "off" | "debug" | "profile";
+      debug_port?: number;
+      memory?: string;
+      cpus?: number;
+    },
   ) =>
     request<{ apps: AppRuntimeView[]; job?: JobView }>(`/projects/${encodeURIComponent(id)}/runtime`, {
       method: "PUT",
       body: JSON.stringify(body),
+    }),
+  profileArtifactDownloadUrl: (id: string, name: string) =>
+    `/api/v2/projects/${encodeURIComponent(id)}/profile-files/${encodeURIComponent(name)}`,
+  deleteProfileArtifact: (id: string, name: string) =>
+    request<{ deleted: string }>(`/projects/${encodeURIComponent(id)}/profile-files/${encodeURIComponent(name)}`, {
+      method: "DELETE",
     }),
 
   blueprints: () => request<Blueprint[]>("/blueprints"),
@@ -1496,6 +1521,79 @@ export const v2 = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  // Phase P1: Local MCP Server config
+  mcpConfig: () => request<MCPConfigResponse>("/mcp/config"),
+
+  // Phase P1: OpenTelemetry Local Trace Collector
+  otelTraces: (opts?: { service?: string; limit?: number }) => {
+    const p = new URLSearchParams();
+    if (opts?.service) p.set("service", opts.service);
+    if (opts?.limit) p.set("limit", String(opts.limit));
+    const qs = p.toString();
+    return request<OtelTracesResponse>(`/otel/traces${qs ? `?${qs}` : ""}`);
+  },
+  clearOtelTraces: () => request<{ ok: boolean }>("/otel/traces", { method: "DELETE" }),
+  sampleOtelTrace: () => request<{ ok: boolean; trace_id: string }>("/otel/sample", { method: "POST" }),
+
+  // Phase P1: SQL Query & N+1 Profiler
+  projectSQLProfile: (id: string) =>
+    request<SQLProfileResponse>(`/projects/${encodeURIComponent(id)}/sql-profiler`),
+  toggleProjectSQLCapture: (id: string, enabled: boolean) =>
+    request<{ ok: boolean; general_log_on?: boolean; message?: string }>(
+      `/projects/${encodeURIComponent(id)}/sql-profiler/toggle`,
+      { method: "POST", body: JSON.stringify({ enabled }) },
+    ),
+  resetProjectSQLProfile: (id: string) =>
+    request<{ ok: boolean }>(`/projects/${encodeURIComponent(id)}/sql-profiler/reset`, { method: "POST" }),
+  explainProjectSQL: (id: string, sql: string) =>
+    request<{ engine: string; database: string; plan: string }>(
+      `/projects/${encodeURIComponent(id)}/sql-profiler/explain`,
+      { method: "POST", body: JSON.stringify({ sql }) },
+    ),
+
+  // Phase P2: Full-Stack Time-Travel Snapshots
+  projectSnapshots: (id: string) =>
+    request<{ project_id: string; snapshots: TimeTravelSnapshot[] }>(
+      `/projects/${encodeURIComponent(id)}/snapshots`,
+    ),
+  createProjectSnapshot: (
+    id: string,
+    body?: {
+      label?: string;
+      include_db?: boolean;
+      include_redis?: boolean;
+      include_storage?: boolean;
+      include_env?: boolean;
+    },
+  ) =>
+    request<TimeTravelSnapshot>(`/projects/${encodeURIComponent(id)}/snapshots`, {
+      method: "POST",
+      body: JSON.stringify(body || {}),
+    }),
+  restoreProjectSnapshot: (
+    id: string,
+    snapId: string,
+    body?: {
+      restore_db?: boolean;
+      restore_redis?: boolean;
+      restore_storage?: boolean;
+      restore_env?: boolean;
+    },
+  ) =>
+    request<{ ok: boolean; snapshot: string; restored: string[]; warnings?: string[] }>(
+      `/projects/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapId)}/restore`,
+      { method: "POST", body: JSON.stringify(body || {}) },
+    ),
+  deleteProjectSnapshot: (id: string, snapId: string) =>
+    request<{ deleted: string }>(
+      `/projects/${encodeURIComponent(id)}/snapshots/${encodeURIComponent(snapId)}`,
+      { method: "DELETE" },
+    ),
+
+  // Phase P2: Shareable Bug-Report Bundles
+  projectBugReportUrl: (id: string, format: "html" | "json" = "html", download = true) =>
+    `/api/v2/projects/${encodeURIComponent(id)}/bug-report?format=${format}${download ? "&download=1" : ""}`,
 
   /** Streams a job's output; returns a function that stops listening. */
   followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {
@@ -1641,4 +1739,143 @@ export interface FailedJobsResponse {
   sources: FailedJobSource[];
   jobs: FailedJobItem[];
   total: number;
+}
+
+export interface MCPToolDef {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface MCPConfigResponse {
+  protocol_version: string;
+  http_url: string;
+  container_name: string;
+  tools: MCPToolDef[];
+  resources: { uri: string; name: string; description: string; mimeType: string }[];
+  configs: {
+    http: string;
+    stdio_docker: string;
+    stdio_host: string;
+  };
+}
+
+export interface OtelSpanEvent {
+  name: string;
+  time_ms: number;
+  attributes?: Record<string, string>;
+}
+
+export interface OtelSpan {
+  trace_id: string;
+  span_id: string;
+  parent_span_id?: string;
+  service: string;
+  name: string;
+  kind?: string;
+  start_nano: number;
+  end_nano: number;
+  duration_ms: number;
+  status: "ok" | "error" | "unset";
+  status_message?: string;
+  db_system?: string;
+  db_statement?: string;
+  attributes?: Record<string, string>;
+  events?: OtelSpanEvent[];
+}
+
+export interface OtelTrace {
+  trace_id: string;
+  root_name: string;
+  root_service: string;
+  services: string[];
+  started_at: string;
+  start_nano: number;
+  duration_ms: number;
+  span_count: number;
+  error_count: number;
+  sql_count: number;
+  spans: OtelSpan[];
+}
+
+export interface OtelTracesResponse {
+  traces: OtelTrace[];
+  services: string[];
+  total_traces: number;
+  total_spans: number;
+  otel_key: string;
+  ingest_url: string;
+}
+
+export interface SQLDigestEntry {
+  fingerprint: string;
+  example_query?: string;
+  count: number;
+  total_ms: number;
+  avg_ms: number;
+  max_ms: number;
+  rows_examined: number;
+  no_index_used: number;
+  source: string;
+  is_slow?: boolean;
+}
+
+export interface SQLNPlusOneAlert {
+  fingerprint: string;
+  sample_query: string;
+  count: number;
+  total_ms: number;
+  severity: "high" | "medium";
+  window_label: string;
+  suggestion: string;
+}
+
+export interface SQLIndexHint {
+  target: string;
+  detail: string;
+  source: string;
+  suggestion: string;
+}
+
+export interface SQLProfileResponse {
+  project_id: string;
+  container?: string;
+  engine?: string;
+  database?: string;
+  available: boolean;
+  general_log_on: boolean;
+  summary: {
+    unique_fingerprints: number;
+    total_executions: number;
+    slow_queries: number;
+    n_plus_one_count: number;
+    no_index_queries: number;
+    slowest_avg_ms: number;
+  };
+  digests: SQLDigestEntry[];
+  n_plus_one: SQLNPlusOneAlert[];
+  index_hints: SQLIndexHint[];
+  note?: string;
+}
+
+export interface TimeTravelSnapshot {
+  id: string;
+  project_id: string;
+  label: string;
+  created_at: string;
+  size_bytes: number;
+  has_env: boolean;
+  has_config: boolean;
+  has_db: boolean;
+  db_container?: string;
+  db_engine?: string;
+  db_name?: string;
+  has_redis: boolean;
+  redis_container?: string;
+  redis_shared?: boolean;
+  redis_keys?: number;
+  has_storage: boolean;
+  storage_instance?: string;
+  storage_bucket?: string;
+  storage_objects?: number;
 }

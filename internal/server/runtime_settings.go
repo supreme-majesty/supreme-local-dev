@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +29,14 @@ import (
 func (s *Server) registerRuntimeSettings(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/projects/{id}/runtime", s.handleGetRuntime)
 	mux.HandleFunc("PUT /api/v2/projects/{id}/runtime", s.handlePutRuntime)
+	mux.HandleFunc("GET /api/v2/projects/{id}/profile-files/{name}", s.handleDownloadProfileFile)
+	mux.HandleFunc("DELETE /api/v2/projects/{id}/profile-files/{name}", s.handleDeleteProfileFile)
+}
+
+type profileFileInfo struct {
+	Name      string    `json:"name"`
+	Size      int64     `json:"size"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type appRuntimeView struct {
@@ -35,10 +44,14 @@ type appRuntimeView struct {
 	Runtime         string   `json:"runtime"`
 	Version         string   `json:"version,omitempty"`
 	Xdebug          bool     `json:"xdebug"`
+	DebugMode       string   `json:"debug_mode"` // off | debug | profile
+	DebugPort       int      `json:"debug_port,omitempty"`
 	Memory          string   `json:"memory,omitempty"`
 	CPUs            float64  `json:"cpus,omitempty"`
 	SupportsVersion bool     `json:"supports_version"`
 	SupportsXdebug  bool     `json:"supports_xdebug"`
+	SupportsDebug   bool     `json:"supports_debug"`
+	SupportsProfile bool     `json:"supports_profile"`
 	SupportsLimits  bool     `json:"supports_limits"`
 	Versions        []string `json:"versions,omitempty"`
 	HostPath        string   `json:"host_path,omitempty"`
@@ -97,18 +110,51 @@ func (s *Server) buildRuntimeViews(root string, cfg *config.Config) []appRuntime
 			}
 		}
 		supportsLimits := app.Runtime != config.RuntimeProxy && app.Runtime != config.RuntimeCompose
+		dbgMode := app.EffectiveDebugMode()
+		if dbgMode == "" {
+			dbgMode = "off"
+		}
+		supportsDebug := app.Runtime == config.RuntimePHP || app.Runtime == config.RuntimeNode || app.Runtime == config.RuntimePython || app.Runtime == config.RuntimeGo
 		out = append(out, appRuntimeView{
 			Name:            app.Name,
 			Runtime:         app.Runtime,
 			Version:         effectiveVersion,
-			Xdebug:          app.Xdebug,
+			Xdebug:          app.Runtime == config.RuntimePHP && (app.Xdebug || dbgMode != "off"),
+			DebugMode:       dbgMode,
+			DebugPort:       app.EffectiveDebugPort(),
 			Memory:          app.Memory,
 			CPUs:            app.CPUs,
 			SupportsVersion: len(versions) > 0,
 			SupportsXdebug:  app.Runtime == config.RuntimePHP,
+			SupportsDebug:   supportsDebug,
+			SupportsProfile: supportsDebug,
 			SupportsLimits:  supportsLimits,
 			Versions:        versions,
 			HostPath:        hostPath,
+		})
+	}
+	return out
+}
+
+func listProjectProfileFiles(root string) []profileFileInfo {
+	dir := filepath.Join(root, ".sld", "profiles")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []profileFileInfo{}
+	}
+	out := make([]profileFileInfo, 0, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, profileFileInfo{
+			Name:      e.Name(),
+			Size:      info.Size(),
+			UpdatedAt: info.ModTime().UTC(),
 		})
 	}
 	return out
@@ -122,7 +168,7 @@ func (s *Server) handleGetRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := config.LoadFromFile(p.Root)
 	if errors.Is(err, os.ErrNotExist) {
-		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "apps": []appRuntimeView{}})
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "apps": []appRuntimeView{}, "profile_files": []profileFileInfo{}})
 		return
 	}
 	if err != nil {
@@ -130,12 +176,68 @@ func (s *Server) handleGetRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"configured": true,
-		"apps":       s.buildRuntimeViews(p.Root, cfg),
+		"configured":    true,
+		"apps":          s.buildRuntimeViews(p.Root, cfg),
+		"profile_files": listProjectProfileFiles(p.Root),
 	})
 }
 
-func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *bool, memory *string, cpus *float64) ([]byte, error) {
+func (s *Server) resolveProfileFile(root, name string) (string, error) {
+	clean := filepath.Base(strings.TrimSpace(name))
+	if clean == "" || clean == "." || clean == ".." || clean != name || strings.ContainsAny(clean, `/\"'`+"\r\n\x00") {
+		return "", errors.New("invalid profile filename")
+	}
+	dir := filepath.Join(root, ".sld", "profiles")
+	full := filepath.Join(dir, clean)
+	if !within(dir, full) {
+		return "", errors.New("profile path escapes .sld/profiles")
+	}
+	return full, nil
+}
+
+func (s *Server) handleDownloadProfileFile(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookup(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	full, err := s.resolveProfileFile(p.Root, r.PathValue("name"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if fi, err := os.Lstat(full); err != nil || fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		writeError(w, http.StatusNotFound, "profile file not found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(full)}))
+	http.ServeFile(w, r, full)
+}
+
+func (s *Server) handleDeleteProfileFile(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.lookup(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "project not found")
+		return
+	}
+	full, err := s.resolveProfileFile(p.Root, r.PathValue("name"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := os.Remove(full); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusNotFound, "profile file not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": filepath.Base(full)})
+}
+
+func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *bool, debugMode *string, debugPort *int, memory *string, cpus *float64) ([]byte, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("invalid YAML configuration: %w", err)
@@ -201,6 +303,25 @@ func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *boo
 			setScalar("xdebug", "!!bool", "true")
 		} else {
 			delKey("xdebug")
+			if debugMode == nil {
+				delKey("debug_mode")
+			}
+		}
+	}
+	if debugMode != nil {
+		dm := strings.ToLower(strings.TrimSpace(*debugMode))
+		if dm == "" || dm == "off" {
+			delKey("debug_mode")
+			delKey("xdebug")
+		} else {
+			setScalar("debug_mode", "!!str", dm)
+		}
+	}
+	if debugPort != nil {
+		if *debugPort <= 0 {
+			delKey("debug_port")
+		} else {
+			setScalar("debug_port", "!!int", strconv.Itoa(*debugPort))
 		}
 	}
 	if memory != nil {
@@ -237,11 +358,13 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		App     string   `json:"app"`
-		Version *string  `json:"version"`
-		Xdebug  *bool    `json:"xdebug"`
-		Memory  *string  `json:"memory"`
-		CPUs    *float64 `json:"cpus"`
+		App       string   `json:"app"`
+		Version   *string  `json:"version"`
+		Xdebug    *bool    `json:"xdebug"`
+		DebugMode *string  `json:"debug_mode"`
+		DebugPort *int     `json:"debug_port"`
+		Memory    *string  `json:"memory"`
+		CPUs      *float64 `json:"cpus"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -252,8 +375,19 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "app is required")
 		return
 	}
-	if req.Version == nil && req.Xdebug == nil && req.Memory == nil && req.CPUs == nil {
-		writeError(w, http.StatusBadRequest, "version, xdebug, memory, or cpus must be provided")
+	if req.Version == nil && req.Xdebug == nil && req.DebugMode == nil && req.DebugPort == nil && req.Memory == nil && req.CPUs == nil {
+		writeError(w, http.StatusBadRequest, "version, xdebug, debug_mode, debug_port, memory, or cpus must be provided")
+		return
+	}
+	if req.DebugMode != nil {
+		dm := strings.ToLower(strings.TrimSpace(*req.DebugMode))
+		if dm != "" && dm != "off" && dm != "debug" && dm != "profile" {
+			writeError(w, http.StatusBadRequest, "debug_mode must be off, debug, or profile")
+			return
+		}
+	}
+	if req.DebugPort != nil && (*req.DebugPort < 0 || *req.DebugPort > 65535) {
+		writeError(w, http.StatusBadRequest, "debug_port must be between 0 (default) and 65535")
 		return
 	}
 	if req.CPUs != nil && (math.IsNaN(*req.CPUs) || math.IsInf(*req.CPUs, 0) || *req.CPUs < 0 || *req.CPUs > 64) {
@@ -293,12 +427,20 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Xdebug is only supported for PHP apps")
 		return
 	}
+	if req.DebugMode != nil || req.DebugPort != nil {
+		switch foundApp.Runtime {
+		case config.RuntimePHP, config.RuntimeNode, config.RuntimePython, config.RuntimeGo:
+		default:
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("debug/profiler mode is not supported for %s apps", foundApp.Runtime))
+			return
+		}
+	}
 	if (req.Memory != nil || req.CPUs != nil) && (foundApp.Runtime == config.RuntimeProxy || foundApp.Runtime == config.RuntimeCompose) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("resource limits are not supported for %s apps", foundApp.Runtime))
 		return
 	}
 
-	updated, err := setAppRuntimeYAML(old, req.App, req.Version, req.Xdebug, req.Memory, req.CPUs)
+	updated, err := setAppRuntimeYAML(old, req.App, req.Version, req.Xdebug, req.DebugMode, req.DebugPort, req.Memory, req.CPUs)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -319,6 +461,9 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+	}
+	if req.DebugMode != nil && strings.EqualFold(strings.TrimSpace(*req.DebugMode), "profile") {
+		_ = os.MkdirAll(filepath.Join(p.Root, ".sld", "profiles"), 0o755)
 	}
 	s.invalidateScan()
 	views := s.buildRuntimeViews(p.Root, nextCfg)

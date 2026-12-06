@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -227,24 +228,6 @@ func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 		tailN = n
 	}
 
-	var re *regexp.Regexp
-	if useRegex && q != "" {
-		var err error
-		re, err = regexp.Compile("(?i)" + q)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid regular expression: "+err.Error())
-			return
-		}
-	}
-	qLower := strings.ToLower(q)
-
-	sources, err := s.logSources(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// Optional explicit container filter (?containers=a,b)
 	explicit := map[string]bool{}
 	if raw := strings.TrimSpace(r.URL.Query().Get("containers")); raw != "" {
 		for _, c := range strings.Split(raw, ",") {
@@ -252,6 +235,37 @@ func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 				explicit[c] = true
 			}
 		}
+	}
+
+	scanned, matches, err := s.searchContainerLogs(r.Context(), q, useRegex, levelFilter, scope, tailN, explicit)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"containers_scanned": scanned,
+		"total":              len(matches),
+		"matches":            matches,
+	})
+}
+
+func (s *Server) searchContainerLogs(ctx context.Context, q string, useRegex bool, levelFilter, scope string, tailN int, explicit map[string]bool) (int, []LogSearchMatch, error) {
+	if tailN <= 0 || tailN > 500 {
+		tailN = 200
+	}
+	var re *regexp.Regexp
+	if useRegex && q != "" {
+		var err error
+		re, err = regexp.Compile("(?i)" + q)
+		if err != nil {
+			return 0, nil, fmt.Errorf("invalid regular expression: %w", err)
+		}
+	}
+	qLower := strings.ToLower(q)
+
+	sources, err := s.logSources(ctx)
+	if err != nil {
+		return 0, nil, err
 	}
 
 	var targets []LogSource
@@ -288,9 +302,9 @@ func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(src LogSource) {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
-			rc, err := s.opts.Engine.ContainerLogs(ctx, src.Container, container.LogsOptions{
+			rc, err := s.opts.Engine.ContainerLogs(cctx, src.Container, container.LogsOptions{
 				ShowStdout: true, ShowStderr: true, Tail: tailStr, Timestamps: true,
 			})
 			if err != nil {
@@ -371,9 +385,5 @@ func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
 	if matches == nil {
 		matches = []LogSearchMatch{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"containers_scanned": len(targets),
-		"total":              len(matches),
-		"matches":            matches,
-	})
+	return len(targets), matches, nil
 }
