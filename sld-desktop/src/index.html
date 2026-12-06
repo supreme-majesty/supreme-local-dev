@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SLD Quick Launcher</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    background: #0b101b;
+    color: #e2e8f0;
+    border: 1px solid #1e293b;
+    border-radius: 12px;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header {
+    padding: 12px 14px;
+    border-bottom: 1px solid #1e293b;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  input#q {
+    flex: 1;
+    background: transparent;
+    border: 0;
+    outline: none;
+    color: #f8fafc;
+    font-size: 15px;
+  }
+  .pill {
+    font-size: 11px;
+    font-family: ui-monospace, monospace;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #1e293b;
+    color: #94a3b8;
+  }
+  main { flex: 1; overflow-y: auto; padding: 6px; }
+  .item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .item.active, .item:hover { background: #1e293b; }
+  .dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; margin-right: 8px; }
+  .running { background: #34d399; }
+  .stopped { background: #475569; }
+  .sub { font-size: 11px; color: #94a3b8; font-family: ui-monospace, monospace; }
+  footer {
+    border-top: 1px solid #1e293b;
+    padding: 8px 14px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #64748b;
+  }
+  .btn {
+    background: #1e293b;
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <input id="q" placeholder="Search projects, URLs, Topology, Security Radar… (Esc to hide)" autofocus />
+    <span id="status" class="pill">connecting…</span>
+  </header>
+  <main id="list"></main>
+  <footer>
+    <span>Enter: Open · ↑/↓: Navigate · Esc: Hide</span>
+    <button id="tokenBtn" class="btn" type="button">Set API Token</button>
+  </footer>
+<script>
+  const BASE = localStorage.getItem("sld_base_url") || "http://127.0.0.1:2025";
+  const qEl = document.getElementById("q");
+  const listEl = document.getElementById("list");
+  const statusEl = document.getElementById("status");
+  let entries = [];
+  let filtered = [];
+  let idx = 0;
+
+  function headers() {
+    const t = localStorage.getItem("sld_token") || "";
+    return t ? { Authorization: "Bearer " + t } : {};
+  }
+
+  function openExternal(url) {
+    if (!/^https?:\/\//i.test(String(url || ""))) return;
+    if (window.__TAURI__?.shell?.open) {
+      window.__TAURI__.shell.open(url);
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  function hideWindow() {
+    if (window.__TAURI__?.window?.getCurrentWindow) {
+      window.__TAURI__.window.getCurrentWindow().hide();
+    }
+  }
+
+  async function load() {
+    try {
+      const res = await fetch(BASE + "/api/v2/launcher", { headers: headers() });
+      if (!res.ok) {
+        statusEl.textContent = res.status === 401 ? "token required" : "HTTP " + res.status;
+        return;
+      }
+      const data = await res.json();
+      statusEl.textContent = `${data.running_count}/${data.total_projects} running`;
+      entries = [
+        ...(data.projects || []).map((p) => ({
+          title: p.name,
+          sub: p.domain || p.status,
+          running: p.status === "running" || p.status === "partial",
+          url: p.primary_url && (p.status === "running" || p.status === "partial")
+            ? p.primary_url
+            : BASE + "/projects/" + encodeURIComponent(p.id),
+          projectId: p.id,
+        })),
+        ...(data.quick_links || []).map((l) => ({
+          title: l.label,
+          sub: "SLD Page · " + l.path,
+          running: true,
+          url: BASE + l.path,
+        })),
+      ];
+      render();
+    } catch {
+      statusEl.textContent = "SLD offline";
+    }
+  }
+
+  function render() {
+    const q = qEl.value.trim().toLowerCase();
+    filtered = entries.filter((e) => !q || (e.title + " " + e.sub).toLowerCase().includes(q));
+    if (idx >= filtered.length) idx = 0;
+    listEl.innerHTML = "";
+    filtered.forEach((item, i) => {
+      const row = document.createElement("div");
+      row.className = "item" + (i === idx ? " active" : "");
+      const left = document.createElement("div");
+      const dot = document.createElement("span");
+      dot.className = "dot " + (item.running ? "running" : "stopped");
+      const name = document.createElement("span");
+      name.textContent = item.title;
+      left.append(dot, name);
+      const right = document.createElement("span");
+      right.className = "sub";
+      right.textContent = item.sub;
+      row.append(left, right);
+      row.onclick = () => { openExternal(item.url); hideWindow(); };
+      listEl.appendChild(row);
+    });
+  }
+
+  qEl.addEventListener("input", () => { idx = 0; render(); });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") hideWindow();
+    else if (e.key === "ArrowDown") { e.preventDefault(); idx = (idx + 1) % Math.max(1, filtered.length); render(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); idx = (idx - 1 + filtered.length) % Math.max(1, filtered.length); render(); }
+    else if (e.key === "Enter" && filtered[idx]) { openExternal(filtered[idx].url); hideWindow(); }
+  });
+  document.getElementById("tokenBtn").onclick = () => {
+    const t = prompt("Paste your SLD admin token (run `docker exec sld-app-1 sld token`):", localStorage.getItem("sld_token") || "");
+    if (t !== null) {
+      localStorage.setItem("sld_token", t.trim());
+      load();
+    }
+  };
+
+  load();
+  setInterval(load, 15000);
+</script>
+</body>
+</html>
+

@@ -27,6 +27,7 @@ import { AutomationSettings } from "@/components/projects/AutomationSettings";
 import { SchedulesCard } from "@/components/settings/SchedulesCard";
 import { TeamManifestCard } from "@/components/settings/TeamManifestCard";
 import { McpSettingsCard } from "@/components/settings/McpSettingsCard";
+import { DesktopCompanionCard } from "@/components/settings/DesktopCompanionCard";
 import { cn } from "@/lib/utils";
 import { ThemeSwitcher } from "@/components/ui/ThemeSwitcher";
 import { useToast } from "@/hooks/useToast";
@@ -352,6 +353,8 @@ export default function Settings() {
           <ThemeSwitcher value={themePreference} onChange={setTheme} />
         </SettingsRow>
       </SettingsSection>
+
+      <DesktopCompanionCard />
 
       {/* About */}
       <Card>

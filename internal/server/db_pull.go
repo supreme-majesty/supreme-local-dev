@@ -16,12 +16,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/brianvoe/gofakeit/v6"
 	"github.com/go-sql-driver/mysql"
@@ -58,8 +60,7 @@ var validPullStrategies = map[string]bool{
 }
 
 var (
-	piiUserTableRe  = regexp.MustCompile(`(?i)(user|customer|member|account|person|people|contact|employee|profile|lead|patient|client|guest|author)`)
-	sqlSafeIdentRe  = regexp.MustCompile(`^[A-Za-z0-9_$-]+$`)
+	piiUserTableRe = regexp.MustCompile(`(?i)(user|customer|member|account|person|people|contact|employee|profile|lead|patient|client|guest|author)`)
 )
 
 type dbPullColumnRule struct {
@@ -99,11 +100,13 @@ type parsedStagingDSN struct {
 	Engine   string // "mysql" | "postgres"
 	Driver   string // "mysql" | "postgres"
 	ConnStr  string // driver-specific DSN
-	RawURL   string // normalized URL (for pg_dump --schema-only if available)
+	Hostname string
 	Host     string
 	Port     string
 	Database string
 	User     string
+	Password string
+	SSLMode  string
 }
 
 func (s *Server) registerDBPull(mux *http.ServeMux) {
@@ -162,11 +165,12 @@ func parseStagingDSN(raw string) (*parsedStagingDSN, error) {
 			Engine:   "mysql",
 			Driver:   "mysql",
 			ConnStr:  cfg.FormatDSN(),
-			RawURL:   raw,
+			Hostname: host,
 			Host:     host + ":" + port,
 			Port:     port,
 			Database: dbName,
 			User:     user,
+			Password: pass,
 		}, nil
 
 	case "postgres", "postgresql":
@@ -181,6 +185,7 @@ func parseStagingDSN(raw string) (*parsedStagingDSN, error) {
 		if q.Get("sslmode") == "" {
 			q.Set("sslmode", "prefer")
 		}
+		q.Set("default_transaction_read_only", "on")
 		uCopy := *u
 		uCopy.Scheme = "postgres"
 		uCopy.RawQuery = q.Encode()
@@ -188,11 +193,13 @@ func parseStagingDSN(raw string) (*parsedStagingDSN, error) {
 			Engine:   "postgres",
 			Driver:   "postgres",
 			ConnStr:  uCopy.String(),
-			RawURL:   uCopy.String(),
+			Hostname: host,
 			Host:     host + ":" + port,
 			Port:     port,
 			Database: dbName,
 			User:     user,
+			Password: pass,
+			SSLMode:  q.Get("sslmode"),
 		}, nil
 
 	default:
@@ -334,12 +341,12 @@ func formatSQLLiteral(engine string, val any) string {
 	case time.Time:
 		return "'" + v.UTC().Format("2006-01-02 15:04:05") + "'"
 	case []byte:
-		// Check if valid UTF-8 text without NUL bytes; otherwise hex literal.
-		if !strings.ContainsRune(string(v), 0) && isLikelyUTF8Text(v) {
+		// Check if valid UTF-8 text without control/NUL bytes; otherwise hex literal.
+		if isLikelyUTF8Text(v) {
 			return escapeSQLString(engine, string(v))
 		}
 		if engine == "postgres" {
-			return `'\\x` + hex.EncodeToString(v) + `'`
+			return `'\x` + hex.EncodeToString(v) + `'`
 		}
 		return "0x" + hex.EncodeToString(v)
 	case string:
@@ -350,6 +357,9 @@ func formatSQLLiteral(engine string, val any) string {
 }
 
 func isLikelyUTF8Text(b []byte) bool {
+	if !utf8.Valid(b) {
+		return false
+	}
 	for _, c := range b {
 		if c < 0x09 || (c > 0x0d && c < 0x20) {
 			return false
@@ -667,15 +677,19 @@ func (s *Server) handleDBPullExecute(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(job, "[SLD] Starting anonymized DB pull: %s (%s/%s) -> local %s (%s)\n",
 			parsed.Engine, parsed.Host, parsed.Database, srv.Container, targetDB)
 
-		// 1. Safety checkpoint of local target database.
-		if takeCP {
-			if exists, _ := s.dbExists(ctx, srv, targetDB); exists {
-				cp, cpErr := s.takeCheckpoint(ctx, job, id, srv, targetDB, "before staging pull", true)
-				if cpErr != nil {
-					fmt.Fprintf(job, "[SLD] ⚠️  Safety checkpoint skipped: %v\n", cpErr)
-				} else {
-					fmt.Fprintf(job, "[SLD] ✅ Safety checkpoint created: %s\n", cp.ID)
-				}
+		// 1. Ensure local target database exists and take a safety checkpoint if it already existed.
+		targetExists, _ := s.dbExists(ctx, srv, targetDB)
+		if !targetExists {
+			if cErr := s.createDatabase(ctx, srv, targetDB, ""); cErr != nil {
+				return fmt.Errorf("create local target database %s: %w", targetDB, cErr)
+			}
+			fmt.Fprintf(job, "[SLD] Created missing local target database %s\n", targetDB)
+		} else if takeCP {
+			cp, cpErr := s.takeCheckpoint(ctx, job, id, srv, targetDB, "before staging pull", true)
+			if cpErr != nil {
+				fmt.Fprintf(job, "[SLD] ⚠️  Safety checkpoint skipped: %v\n", cpErr)
+			} else {
+				fmt.Fprintf(job, "[SLD] ✅ Safety checkpoint created: %s\n", cp.ID)
 			}
 		}
 
@@ -766,7 +780,7 @@ func streamAnonymizedSQL(
 		}
 		if createSchema {
 			// Try pg_dump --schema-only (available inside SLD container via postgresql-client) for faithful Postgres DDL.
-			if ddl, err := fetchPostgresSchemaDDL(ctx, dsn.RawURL); err == nil && len(ddl) > 0 {
+			if ddl, err := fetchPostgresSchemaDDL(ctx, dsn, truncateFirst); err == nil && len(ddl) > 0 {
 				if _, wErr := w.Write(ddl); wErr != nil {
 					return wErr
 				}
@@ -907,13 +921,28 @@ func streamAnonymizedSQL(
 	return nil
 }
 
-func fetchPostgresSchemaDDL(ctx context.Context, rawURL string) ([]byte, error) {
+func fetchPostgresSchemaDDL(ctx context.Context, dsn *parsedStagingDSN, truncateFirst bool) ([]byte, error) {
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		return nil, err
 	}
 	pctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(pctx, "pg_dump", "--schema-only", "--clean", "--if-exists", "--no-owner", "--no-acl", "--dbname", rawURL)
+	args := []string{"--schema-only", "--no-owner", "--no-acl", "-h", dsn.Hostname, "-p", dsn.Port, "-d", dsn.Database}
+	if dsn.User != "" {
+		args = append(args, "-U", dsn.User)
+	}
+	if truncateFirst {
+		args = append(args, "--clean", "--if-exists")
+	}
+	cmd := exec.CommandContext(pctx, "pg_dump", args...)
+	env := append([]string(nil), os.Environ()...)
+	if dsn.Password != "" {
+		env = append(env, "PGPASSWORD="+dsn.Password)
+	}
+	if dsn.SSLMode != "" {
+		env = append(env, "PGSSLMODE="+dsn.SSLMode)
+	}
+	cmd.Env = env
 	return cmd.Output()
 }
 

@@ -1644,6 +1644,17 @@ export const v2 = {
       body: JSON.stringify(body),
     }),
 
+  // Phase P4: Live Service Dependency Topology, Security Radar, and Desktop Launcher
+  topology: () => request<TopologyResponse>("/topology"),
+  securityRadar: (opts?: { project?: string; online?: boolean }) => {
+    const p = new URLSearchParams();
+    if (opts?.project) p.set("project", opts.project);
+    if (opts?.online) p.set("online", "1");
+    const qs = p.toString();
+    return request<SecurityRadarResponse>(`/security/radar${qs ? `?${qs}` : ""}`);
+  },
+  launcher: () => request<LauncherResponse>("/launcher"),
+
   /** Streams a job's output; returns a function that stops listening. */
   followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {
     const source = new EventSource(`/api/v2/jobs/${encodeURIComponent(id)}/events`);
@@ -1987,4 +1998,95 @@ export interface DBPullPreviewResponse {
     state: string;
   };
   strategies: string[];
+}
+
+export interface TopologyNode {
+  id: string;
+  kind: "edge" | "app" | "worker" | "database" | "cache" | "mail" | "storage" | "plugin";
+  layer: number;
+  label: string;
+  subtitle?: string;
+  project_id?: string;
+  project_name?: string;
+  status: string;
+  runtime?: string;
+  domain?: string;
+  url?: string;
+  tls?: boolean;
+  debug_mode?: string;
+  chaos?: boolean;
+  container?: string;
+  cpu_percent?: number;
+  mem_mb?: number;
+}
+
+export interface TopologyEdge {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+  kind: "http" | "db" | "cache" | "mail" | "storage" | "service" | "otel";
+  animated?: boolean;
+}
+
+export interface TopologyResponse {
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+  summary: {
+    total_nodes: number;
+    running_nodes: number;
+    total_edges: number;
+    projects: number;
+    shared_services: number;
+    otel_edges: number;
+  };
+}
+
+export interface SecurityFinding {
+  id: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  category: "secrets" | "container" | "dependencies" | "runtime" | "git";
+  project_id?: string;
+  project_name?: string;
+  target: string;
+  title: string;
+  detail: string;
+  remediation: string;
+  cve?: string;
+}
+
+export interface SecurityRadarResponse {
+  scanned_at: string;
+  online_cve: boolean;
+  osv_warning?: string;
+  summary: {
+    score: number;
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    info: number;
+    projects_scanned: number;
+    packages_scanned: number;
+    containers_scanned: number;
+  };
+  findings: SecurityFinding[];
+}
+
+export interface LauncherResponse {
+  version: string;
+  tld: string;
+  running_count: number;
+  total_projects: number;
+  projects: {
+    id: string;
+    name: string;
+    status: string;
+    domain?: string;
+    primary_url?: string;
+    tls?: boolean;
+    git_branch?: string;
+    configured: boolean;
+  }[];
+  quick_links: { label: string; path: string }[];
 }

@@ -18,6 +18,8 @@ import {
   Activity,
   Wrench,
   Mail,
+  Network,
+  ShieldAlert,
 } from "lucide-react";
 import { v2 } from "@/api/v2";
 import { cn } from "@/lib/utils";
@@ -34,6 +36,8 @@ const navItems = [
   { to: "/logs", icon: Terminal, label: "Logs" },
   { to: "/plugins", icon: Puzzle, label: "Plugins" },
   { to: "/xray", icon: Zap, label: "X-Ray" },
+  { to: "/topology", icon: Network, label: "Topology" },
+  { to: "/security", icon: ShieldAlert, label: "Security" },
   { to: "/share", icon: Share2, label: "Share" },
   { to: "/system", icon: Activity, label: "System" },
   { to: "/settings", icon: Settings, label: "Settings" },

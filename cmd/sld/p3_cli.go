@@ -285,8 +285,14 @@ var dbPullRunCmd = &cobra.Command{
 		fmt.Printf("🚀 Started anonymized staging DB pull for %s (job %s)…\n", pname, job.ID)
 		// Poll job until finished and print output.
 		printed := 0
+		ticker := time.NewTicker(1200 * time.Millisecond)
+		defer ticker.Stop()
 		for {
-			time.Sleep(1200 * time.Millisecond)
+			select {
+			case <-cmd.Context().Done():
+				return cmd.Context().Err()
+			case <-ticker.C:
+			}
 			var j struct {
 				Status string `json:"status"`
 				Output string `json:"output"`
@@ -299,11 +305,15 @@ var dbPullRunCmd = &cobra.Command{
 				fmt.Print(j.Output[printed:])
 				printed = len(j.Output)
 			}
-			if j.Status == "succeeded" {
+			switch j.Status {
+			case "running", "pending", "":
+				continue
+			case "succeeded":
 				return nil
-			}
-			if j.Status == "failed" {
+			case "failed":
 				return fmt.Errorf("db-pull job failed: %s", j.Error)
+			default:
+				return fmt.Errorf("db-pull job ended with unexpected status %q: %s", j.Status, j.Error)
 			}
 		}
 	},

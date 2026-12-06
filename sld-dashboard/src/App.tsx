@@ -22,6 +22,8 @@ const Share = lazy(() => import("@/pages/Share"));
 const Mail = lazy(() => import("@/pages/Mail"));
 const Logs = lazy(() => import("@/pages/Logs"));
 const SystemStatus = lazy(() => import("@/pages/SystemStatus"));
+const Topology = lazy(() => import("@/pages/Topology"));
+const SecurityRadar = lazy(() => import("@/pages/SecurityRadar"));
 const Setup = lazy(() => import("@/pages/Setup"));
 
 function RouteFallback() {
@@ -52,6 +54,8 @@ function App() {
                   <Route path="/storage" element={<StorageBrowser />} />
                   <Route path="/plugins" element={<Plugins />} />
                   <Route path="/xray" element={<XRay />} />
+                  <Route path="/topology" element={<Topology />} />
+                  <Route path="/security" element={<SecurityRadar />} />
                   <Route path="/share" element={<Share />} />
                   <Route path="/mail" element={<Mail />} />
                   <Route path="/logs" element={<Logs />} />

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, Eye, KeyRound, Lock, ShieldCheck, Trash2, Unlock } from "lucide-react";
+import { Check, Copy, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Trash2, Unlock } from "lucide-react";
 import { v2, type EnvVaultUnsealResponse } from "@/api/v2";
 import { Button } from "@/components/ui/Button";
 import { useToast } from "@/hooks/useToast";
@@ -16,6 +16,7 @@ export function EnvVaultCard({
   const { success, error: toastError } = useToast();
 
   const [passphrase, setPassphrase] = useState("");
+  const [showPassphrase, setShowPassphrase] = useState(false);
   const [includeAll, setIncludeAll] = useState(false);
   const [overwrite, setOverwrite] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -153,13 +154,21 @@ export function EnvVaultCard({
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[220px]">
           <input
-            type="password"
+            type={showPassphrase ? "text" : "password"}
             value={passphrase}
             onChange={(e) => setPassphrase(e.target.value)}
             placeholder="Team vault passphrase or sld_vault_… key (min 8 chars)"
             autoComplete="off"
-            className="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+            className="w-full h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] pl-3 pr-8 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
           />
+          <button
+            type="button"
+            onClick={() => setShowPassphrase((v) => !v)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            title={showPassphrase ? "Hide passphrase" : "Show passphrase"}
+          >
+            {showPassphrase ? <EyeOff size={13} /> : <Eye size={13} />}
+          </button>
         </div>
         <Button size="sm" variant="outline" loading={busy === "keygen"} disabled={busy !== null} onClick={handleKeygen}>
           {copiedKey ? <Check size={13} className="text-emerald-400" /> : <KeyRound size={13} />}

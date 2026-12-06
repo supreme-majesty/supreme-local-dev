@@ -52,6 +52,7 @@ type Server struct {
 	rabbitURL        string             // optional test override for RabbitMQ Management URL
 	soketiURL        string             // optional test override for Soketi endpoint URL
 	chaosUpstreamURL string             // optional test override for Chaos proxy upstream URL
+	osvEndpointURL   string             // optional test override for OSV.dev batch CVE endpoint
 	activity         *activityTracker   // router traffic per host, for auto-sleep
 	captures         *captureStore      // requests captured on Share tunnels (memory only)
 	dumps            *dumpStore         // live debug dumps from local apps (memory only)
@@ -187,6 +188,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerBugReports(mux)
 	s.registerEnvVault(mux)
 	s.registerDBPull(mux)
+	s.registerTopology(mux)
+	s.registerSecurityRadar(mux)
+	s.registerLauncher(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own

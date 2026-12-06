@@ -6,6 +6,7 @@ package server
 // The vault passphrase is NEVER persisted on disk.
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
@@ -31,6 +32,7 @@ const (
 	vaultPBKDF2Iterations = 310000
 	vaultAAD              = "sld-env-vault-v1"
 	minVaultPassphraseLen = 8
+	maxVaultFileSize      = 2 << 20 // 2 MiB safety cap
 )
 
 type envVaultFile struct {
@@ -121,6 +123,7 @@ func sealVaultPayload(secrets map[string]string, passphrase string) (*envVaultFi
 	}
 
 	block, err := aes.NewCipher(derivedKey)
+	clear(derivedKey)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +179,7 @@ func unsealVaultFile(vf *envVaultFile, passphrase string) (*envVaultPayload, err
 		return nil, err
 	}
 	block, err := aes.NewCipher(derivedKey)
+	clear(derivedKey)
 	if err != nil {
 		return nil, err
 	}
@@ -205,6 +209,9 @@ func readVaultFile(root string) (*envVaultFile, error) {
 	}
 	if fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("refusing to read non-regular or symlinked vault.enc")
+	}
+	if fi.Size() > maxVaultFileSize {
+		return nil, fmt.Errorf("vault.enc exceeds maximum allowed size (%d bytes)", maxVaultFileSize)
 	}
 	raw, err := os.ReadFile(p)
 	if err != nil {
@@ -251,7 +258,7 @@ func maskVaultValue(v string) string {
 	return "••••••" + v[len(v)-3:]
 }
 
-func mergeVaultSecretsIntoEnv(root string, secrets map[string]string, overwrite bool) (added, updated, skipped int, err error) {
+func (s *Server) mergeVaultSecretsIntoEnv(ctx context.Context, root string, secrets map[string]string, overwrite bool) (added, updated, skipped int, err error) {
 	envPath := filepath.Join(root, ".env")
 	if fi, stErr := os.Lstat(envPath); stErr == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return 0, 0, 0, errors.New("refusing to modify symlinked .env")
@@ -267,13 +274,6 @@ func mergeVaultSecretsIntoEnv(root string, secrets map[string]string, overwrite 
 		existingMap[ev.Key] = ev.Value
 	}
 
-	formatVal := func(val string) string {
-		if strings.ContainsAny(val, " \t#") {
-			return fmt.Sprintf("%q", val)
-		}
-		return val
-	}
-
 	lines := []string{}
 	if len(existingData) > 0 {
 		rawText := strings.ReplaceAll(string(existingData), "\r\n", "\n")
@@ -287,24 +287,29 @@ func mergeVaultSecretsIntoEnv(root string, secrets map[string]string, overwrite 
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		k, _, ok := strings.Cut(trimmed, "=")
+		kRaw, _, ok := strings.Cut(trimmed, "=")
 		if !ok {
 			continue
 		}
-		k = strings.TrimSpace(strings.TrimPrefix(k, "export "))
+		hasExport := strings.HasPrefix(trimmed, "export ")
+		k := strings.TrimSpace(strings.TrimPrefix(kRaw, "export "))
 		val, inVault := secrets[k]
 		if !inVault || seen[k] {
 			continue
 		}
 		seen[k] = true
 		cur := existingMap[k]
+		prefix := k + "="
+		if hasExport {
+			prefix = "export " + prefix
+		}
 		if strings.TrimSpace(cur) == "" {
-			lines[i] = k + "=" + formatVal(val)
+			lines[i] = prefix + quoteEnv(val)
 			added++
 		} else if cur == val {
 			skipped++
 		} else if overwrite {
-			lines[i] = k + "=" + formatVal(val)
+			lines[i] = prefix + quoteEnv(val)
 			updated++
 		} else {
 			skipped++
@@ -319,7 +324,7 @@ func mergeVaultSecretsIntoEnv(root string, secrets map[string]string, overwrite 
 	}
 	sort.Strings(missing)
 	for _, k := range missing {
-		lines = append(lines, k+"="+formatVal(secrets[k]))
+		lines = append(lines, k+"="+quoteEnv(secrets[k]))
 		added++
 	}
 
@@ -328,7 +333,7 @@ func mergeVaultSecretsIntoEnv(root string, secrets map[string]string, overwrite 
 	}
 
 	out := strings.Join(lines, "\n") + "\n"
-	if err := os.WriteFile(envPath, []byte(out), 0o600); err != nil {
+	if err := s.writeProjectFile(ctx, root, envPath, []byte(out)); err != nil {
 		return 0, 0, 0, err
 	}
 	return added, updated, skipped, nil
@@ -492,7 +497,7 @@ func (s *Server) handleUnsealProjectVault(w http.ResponseWriter, r *http.Request
 		if cur, rErr := os.ReadFile(envPath); rErr == nil && len(cur) > 0 {
 			_ = s.backupEnv(id, ".env", cur)
 		}
-		added, updated, skipped, err := mergeVaultSecretsIntoEnv(p.Root, payload.Secrets, req.Overwrite)
+		added, updated, skipped, err := s.mergeVaultSecretsIntoEnv(r.Context(), p.Root, payload.Secrets, req.Overwrite)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return

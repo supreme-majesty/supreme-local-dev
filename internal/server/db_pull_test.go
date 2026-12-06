@@ -26,7 +26,7 @@ func TestParseStagingDSN(t *testing.T) {
 	if err != nil {
 		t.Fatalf("postgres dsn failed: %v", err)
 	}
-	if pg.Engine != "postgres" || pg.Host != "pg.staging.local:5432" || pg.Database != "shop" {
+	if pg.Engine != "postgres" || pg.Host != "pg.staging.local:5432" || pg.Database != "shop" || pg.Hostname != "pg.staging.local" || pg.Password != "pw" || !strings.Contains(pg.ConnStr, "default_transaction_read_only=on") {
 		t.Fatalf("unexpected postgres dsn: %+v", pg)
 	}
 
@@ -90,6 +90,14 @@ func TestFormatSQLLiteralEscaping(t *testing.T) {
 	}
 	if got := formatSQLLiteral("mysql", nil); got != "NULL" {
 		t.Fatalf("null literal = %s", got)
+	}
+	// Invalid UTF-8 binary blob must render as single-backslash Postgres bytea hex and 0x hex for MySQL.
+	blob := []byte{0xfe, 0xff, 0x00, 0xab}
+	if got := formatSQLLiteral("postgres", blob); got != `'\xfeff00ab'` {
+		t.Fatalf("postgres bytea literal = %s, want '\\xfeff00ab'", got)
+	}
+	if got := formatSQLLiteral("mysql", blob); got != "0xfeff00ab" {
+		t.Fatalf("mysql hex literal = %s, want 0xfeff00ab", got)
 	}
 }
 

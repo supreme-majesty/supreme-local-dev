@@ -85,8 +85,8 @@ func TestEnvVaultSealUnsealAndDelete(t *testing.T) {
 		t.Fatalf("expected 403 for wrong passphrase, got %d: %s", recBad.Code, recBad.Body.String())
 	}
 
-	// 5. Simulate fresh teammate machine with empty secret values in .env, then unseal & apply
-	_ = os.WriteFile(filepath.Join(projDir, ".env"), []byte("APP_ENV=local\nSTRIPE_SECRET=\n"), 0o600)
+	// 5. Simulate fresh teammate machine with exported & empty secret values in .env, then unseal & apply
+	_ = os.WriteFile(filepath.Join(projDir, ".env"), []byte("APP_ENV=local\nexport STRIPE_SECRET=\n"), 0o600)
 
 	unsealBody, _ := json.Marshal(map[string]any{"passphrase": keyRes.Key, "apply": true})
 	recUnseal := httptest.NewRecorder()
@@ -95,8 +95,8 @@ func TestEnvVaultSealUnsealAndDelete(t *testing.T) {
 		t.Fatalf("unseal apply status=%d body=%s", recUnseal.Code, recUnseal.Body.String())
 	}
 	envAfter, _ := os.ReadFile(filepath.Join(projDir, ".env"))
-	if !strings.Contains(string(envAfter), "STRIPE_SECRET=sk_live_teamsecret99") || !strings.Contains(string(envAfter), "DB_PASSWORD=team_db_pass") {
-		t.Fatalf("expected .env populated after unseal, got:\n%s", envAfter)
+	if !strings.Contains(string(envAfter), "export STRIPE_SECRET=sk_live_teamsecret99") || !strings.Contains(string(envAfter), "DB_PASSWORD=team_db_pass") {
+		t.Fatalf("expected .env populated with export preserved after unseal, got:\n%s", envAfter)
 	}
 
 	// 6. Delete vault cleanly

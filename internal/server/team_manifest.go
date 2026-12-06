@@ -783,7 +783,7 @@ func (s *Server) handleApplyTeamManifest(w http.ResponseWriter, r *http.Request)
 								_ = s.backupEnv(ident.ID, ".env", cur)
 							}
 						}
-						added, _, skipped, mErr := mergeVaultSecretsIntoEnv(dest, payload.Secrets, false)
+						added, _, skipped, mErr := s.mergeVaultSecretsIntoEnv(r.Context(), dest, payload.Secrets, false)
 						if mErr != nil {
 							record(teamApplyStep{Kind: "vault", Target: pr.Folder, Status: "failed", Detail: mErr.Error()})
 						} else if added == 0 {

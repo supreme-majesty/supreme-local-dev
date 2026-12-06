@@ -369,5 +369,23 @@ func TestEndToEndControlPlaneLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 on invalid staging dsn, got %d: %s", resp.StatusCode, raw)
 	}
+
+	// 17. Phase P4: Live Service Dependency Topology Map responds with router + project nodes.
+	resp, raw = doReq(http.MethodGet, "/api/v2/topology", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"infra:router"`) {
+		t.Fatalf("topology status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 18. Phase P4: Container & Dependency Security Radar responds with score & findings.
+	resp, raw = doReq(http.MethodGet, "/api/v2/security/radar", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"score"`) {
+		t.Fatalf("security radar status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 19. Phase P4: Desktop Tray & Quick Launcher endpoint responds with project list.
+	resp, raw = doReq(http.MethodGet, "/api/v2/launcher", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"quick_links"`) {
+		t.Fatalf("launcher status=%d body=%s", resp.StatusCode, raw)
+	}
 }
 

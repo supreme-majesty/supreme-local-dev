@@ -1,0 +1,14 @@
+{
+  "name": "sld-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Supreme Local Dev — Native System Tray & Global Quick Launcher (Tauri v2)",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.4.0"
+  }
+}
+

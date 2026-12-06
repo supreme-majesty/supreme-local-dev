@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capabilities for Supreme Local Dev Quick Launcher window",
+  "windows": ["launcher"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-hide",
+    "shell:allow-open"
+  ]
+}
+
