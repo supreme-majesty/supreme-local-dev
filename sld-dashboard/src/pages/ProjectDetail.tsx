@@ -43,6 +43,8 @@ import { WorkersPanel } from "@/components/projects/WorkersPanel";
 import { FailedJobsPanel } from "@/components/projects/FailedJobsPanel";
 import { DatabaseBranches } from "@/components/projects/DatabaseBranches";
 import { SQLProfilerCard } from "@/components/projects/SQLProfilerCard";
+import { StagingDBPullCard } from "@/components/projects/StagingDBPullCard";
+import { EnvVaultCard } from "@/components/projects/EnvVaultCard";
 import { ContainersHealth } from "@/components/projects/ContainersHealth";
 import { RuntimeCard } from "@/components/projects/RuntimeCard";
 import { TeamChecklistCard } from "@/components/projects/TeamChecklistCard";
@@ -258,6 +260,7 @@ export default function ProjectDetail() {
         <TabsContent value="database" className="mt-4">
           <DatabaseBranches project={project} onRestart={isUp ? () => run("restart") : undefined} />
           <SQLProfilerCard project={project} />
+          <StagingDBPullCard project={project} />
         </TabsContent>
         <TabsContent value="config" className="mt-4">
           <ConfigEditor
@@ -272,6 +275,7 @@ export default function ProjectDetail() {
           <FileBrowser projectId={project.id} onConfigSaved={refresh} />
         </TabsContent>
         <TabsContent value="env" className="mt-4">
+          <EnvVaultCard projectId={project.id} onApplied={refresh} />
           <EnvProfilesBar projectId={project.id} onRestart={isUp ? () => run("restart") : undefined} />
           <EnvEditor projectId={project.id} onRestart={isUp ? () => run("restart") : undefined} />
         </TabsContent>

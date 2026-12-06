@@ -37,6 +37,10 @@ func Scan(dir string, write bool) ([]ScanResult, error) {
 type ScanOptions struct {
 	// Write creates .sld/config.yaml for detected projects that lack one.
 	Write bool
+	// WriteConfig, when set, writes .sld/config.yaml for a project instead of
+	// calling os.MkdirAll / os.WriteFile directly (e.g. so the server can fall
+	// back to its root helper on root-owned project folders).
+	WriteConfig func(root, configPath string, data []byte) error
 	// Keep, when set, decides which projects are reported (and written). It
 	// sees the project folder and its apps (empty when the stack is unknown).
 	Keep func(root string, apps []AppInfo) bool
@@ -110,13 +114,22 @@ func ScanWith(dir string, opts ScanOptions) ([]ScanResult, error) {
 		}
 		res.Status = "new"
 		if write {
-			if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
-				return nil, err
+			var writeErr error
+			if opts.WriteConfig != nil {
+				writeErr = opts.WriteConfig(root, configPath, output)
+			} else {
+				if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+					writeErr = err
+				} else if err := os.WriteFile(configPath, output, 0o644); err != nil {
+					writeErr = fmt.Errorf("failed to write %s: %w", configPath, err)
+				}
 			}
-			if err := os.WriteFile(configPath, output, 0o644); err != nil {
-				return nil, fmt.Errorf("failed to write %s: %w", configPath, err)
+			if writeErr != nil {
+				// Never let one unwritable project folder break scanning the entire workspace.
+				res.Problems = append(res.Problems, "could not write .sld/config.yaml: "+writeErr.Error())
+			} else {
+				res.Status = "written"
 			}
-			res.Status = "written"
 		}
 		results = append(results, res)
 	}

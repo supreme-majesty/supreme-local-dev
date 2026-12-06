@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -359,6 +360,9 @@ func (o *Orchestrator) StartProject(ctx context.Context, spec *ProjectSpec) erro
 		if p.Action == reconcile.ActionCreate || p.Action == reconcile.ActionStart || p.Action == reconcile.ActionRecreate {
 			if err := o.waitForHealthy(ctx, containerID, p.ResourceName); err != nil {
 				return err
+			}
+			if p.Desired.Service == docker.ServiceDB && spec.Config.Services.Database.Type != "" {
+				o.ensureDatabaseExists(ctx, containerID, spec)
 			}
 		}
 	}
@@ -724,7 +728,7 @@ func (o *Orchestrator) serviceEnv(spec *ProjectSpec) (map[string]string, error) 
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate DB password: %w", err)
 		}
-		host, port, name, user := id.DBContainerName(), resolveDBPort(db.Type), cfg.Name, cfg.Name
+		host, port, name, user := id.DBContainerName(), resolveDBPort(db.Type), resolveProjectDBName(spec), cfg.Name
 		env["DB_CONNECTION"] = resolveDBConnection(db.Type)
 		env["DB_HOST"] = host
 		env["DB_PORT"] = port
@@ -1212,7 +1216,7 @@ func resolveDatabaseImage(dbCfg config.DatabaseConfig, spec *ProjectSpec) (strin
 		return "", nil, fmt.Errorf("failed to generate DB password: %w", err)
 	}
 
-	dbName := spec.Config.Name
+	dbName := resolveProjectDBName(spec)
 	dbUser := spec.Config.Name
 
 	switch strings.ToLower(dbCfg.Type) {
@@ -1241,5 +1245,67 @@ func resolveDatabaseImage(dbCfg config.DatabaseConfig, spec *ProjectSpec) (strin
 
 	default:
 		return "", nil, fmt.Errorf("unsupported database type: %s", dbCfg.Type)
+	}
+}
+
+var safeSQLDBNameRe = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+
+// resolveProjectDBName picks the project's canonical *_db database name:
+// explicit config name, else an existing *_db (or branch *_db__*) from .env,
+// else project.DefaultDatabaseName(cfg.Name).
+func resolveProjectDBName(spec *ProjectSpec) string {
+	if spec == nil || spec.Config == nil {
+		return "project_db"
+	}
+	if n := strings.TrimSpace(spec.Config.Services.Database.Name); n != "" {
+		return n
+	}
+	if spec.ProjectRoot != "" {
+		if raw, err := os.ReadFile(filepath.Join(spec.ProjectRoot, ".env")); err == nil {
+			for _, line := range strings.Split(string(raw), "\n") {
+				t := strings.TrimSpace(line)
+				if v, ok := strings.CutPrefix(t, "DB_DATABASE="); ok {
+					val := strings.Trim(strings.TrimSpace(v), `"'`)
+					if safeSQLDBNameRe.MatchString(val) && (strings.HasSuffix(val, "_db") || strings.Contains(val, "__")) {
+						return val
+					}
+				}
+			}
+		}
+	}
+	return project.DefaultDatabaseName(spec.Config.Name)
+}
+
+// ensureDatabaseExists makes sure the project's *_db database exists inside its
+// database container even when the data volume was previously initialized under
+// an older database name.
+func (o *Orchestrator) ensureDatabaseExists(ctx context.Context, containerID string, spec *ProjectSpec) {
+	execer, ok := o.engine.(docker.Executor)
+	if !ok {
+		return
+	}
+	dbName := resolveProjectDBName(spec)
+	dbUser := strings.TrimSpace(spec.Config.Name)
+	if !safeSQLDBNameRe.MatchString(dbName) {
+		return
+	}
+	ectx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	switch strings.ToLower(spec.Config.Services.Database.Type) {
+	case "mysql", "mariadb":
+		sqlStmt := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`;", dbName)
+		if safeSQLDBNameRe.MatchString(dbUser) {
+			sqlStmt += fmt.Sprintf(" GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'; FLUSH PRIVILEGES;", dbName, dbUser)
+		}
+		script := `cli=mysql; command -v mariadb >/dev/null 2>&1 && cli=mariadb; "$cli" -u root -p"$MYSQL_ROOT_PASSWORD" -e "$1"`
+		_, _ = execer.Exec(ectx, containerID, docker.ExecOptions{
+			Cmd: []string{"sh", "-c", script, "sh", sqlStmt},
+		})
+	case "postgres", "postgresql":
+		script := fmt.Sprintf(`psql -U "$POSTGRES_USER" -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='%s'" | grep -q 1 || psql -U "$POSTGRES_USER" -d postgres -c 'CREATE DATABASE "%s"'`, dbName, dbName)
+		_, _ = execer.Exec(ectx, containerID, docker.ExecOptions{
+			Cmd: []string{"sh", "-c", script},
+		})
 	}
 }

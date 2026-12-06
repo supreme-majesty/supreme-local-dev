@@ -622,6 +622,13 @@ func (s *Server) handleApplyTeamManifest(w http.ResponseWriter, r *http.Request)
 	cloneMissing := boolOpt(obj, "clone_missing", true)
 	applyEnv := boolOpt(obj, "apply_env_defaults", true)
 	applyAutostart := boolOpt(obj, "apply_autostart", true)
+	vaultPassphrase := ""
+	if obj != nil {
+		if vp, ok := obj["vault_passphrase"].(string); ok {
+			vaultPassphrase = strings.TrimSpace(vp)
+		}
+	}
+	unsealVaults := boolOpt(obj, "unseal_vaults", vaultPassphrase != "")
 
 	res := teamApplyResponse{DryRun: dryRun, Steps: []teamApplyStep{}}
 	record := func(step teamApplyStep) {
@@ -744,6 +751,47 @@ func (s *Server) handleApplyTeamManifest(w http.ResponseWriter, r *http.Request)
 					record(teamApplyStep{Kind: "env", Target: pr.Folder, Status: "skipped", Detail: "All env defaults already present"})
 				} else {
 					record(teamApplyStep{Kind: "env", Target: pr.Folder, Status: "applied", Detail: fmt.Sprintf("Seeded %d env key(s) in .env", added)})
+				}
+			}
+		}
+
+		// Unseal encrypted team .sld/vault.enc into .env (non-destructively).
+		if exists {
+			if vf, vErr := readVaultFile(dest); vErr == nil {
+				switch {
+				case !unsealVaults || vaultPassphrase == "":
+					record(teamApplyStep{
+						Kind:   "vault",
+						Target: pr.Folder,
+						Status: "skipped",
+						Detail: fmt.Sprintf("Encrypted .sld/vault.enc (%d key(s)) present — provide vault_passphrase to unseal", len(vf.KeyNames)),
+					})
+				case dryRun:
+					record(teamApplyStep{
+						Kind:   "vault",
+						Target: pr.Folder,
+						Status: "dry_run",
+						Detail: fmt.Sprintf("Would unseal .sld/vault.enc (%d key(s)) into .env", len(vf.KeyNames)),
+					})
+				default:
+					payload, uErr := unsealVaultFile(vf, vaultPassphrase)
+					if uErr != nil {
+						record(teamApplyStep{Kind: "vault", Target: pr.Folder, Status: "failed", Detail: "vault unseal: " + uErr.Error()})
+					} else {
+						if ident, idErr := s.opts.Env.ProjectIdentity(dest); idErr == nil {
+							if cur, rErr := os.ReadFile(filepath.Join(dest, ".env")); rErr == nil && len(cur) > 0 {
+								_ = s.backupEnv(ident.ID, ".env", cur)
+							}
+						}
+						added, _, skipped, mErr := mergeVaultSecretsIntoEnv(dest, payload.Secrets, false)
+						if mErr != nil {
+							record(teamApplyStep{Kind: "vault", Target: pr.Folder, Status: "failed", Detail: mErr.Error()})
+						} else if added == 0 {
+							record(teamApplyStep{Kind: "vault", Target: pr.Folder, Status: "skipped", Detail: fmt.Sprintf("All %d vault key(s) already set in .env", skipped)})
+						} else {
+							record(teamApplyStep{Kind: "vault", Target: pr.Folder, Status: "applied", Detail: fmt.Sprintf("Unsealed %d vault secret(s) into .env (%d kept)", added, skipped)})
+						}
+					}
 				}
 			}
 		}

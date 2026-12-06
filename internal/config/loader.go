@@ -173,7 +173,7 @@ func ApplyDefaults(cfg *Config, defaultName string) {
 		}
 	}
 	if db.Shared != "" && db.Name == "" {
-		db.Name = strings.ReplaceAll(project.Slugify(cfg.Name), "-", "_")
+		db.Name = project.DefaultDatabaseName(cfg.Name)
 	}
 
 	if cfg.Services.Redis.Enabled && cfg.Services.Redis.Version == "" {

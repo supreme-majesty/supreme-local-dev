@@ -21,6 +21,7 @@ var (
 	teamNoClone      bool
 	teamNoEnv        bool
 	teamNoAutostart  bool
+	teamVaultKey     string
 )
 
 var teamCmd = &cobra.Command{
@@ -159,6 +160,14 @@ var teamApplyCmd = &cobra.Command{
 			"clone_missing":      !teamNoClone,
 			"apply_env_defaults": !teamNoEnv,
 			"apply_autostart":    !teamNoAutostart,
+		}
+		vk := strings.TrimSpace(teamVaultKey)
+		if vk == "" {
+			vk = strings.TrimSpace(os.Getenv("SLD_VAULT_KEY"))
+		}
+		if vk != "" {
+			payload["vault_passphrase"] = vk
+			payload["unseal_vaults"] = true
 		}
 		if err := client.do(http.MethodPost, "/api/v2/team/apply", payload, &res); err != nil {
 			return err
@@ -357,6 +366,7 @@ func init() {
 	teamApplyCmd.Flags().BoolVar(&teamNoClone, "no-clone", false, "Skip cloning missing Git repositories")
 	teamApplyCmd.Flags().BoolVar(&teamNoEnv, "no-env", false, "Skip seeding missing .env defaults")
 	teamApplyCmd.Flags().BoolVar(&teamNoAutostart, "no-autostart", false, "Skip applying project autostart flags")
+	teamApplyCmd.Flags().StringVar(&teamVaultKey, "vault-key", "", "Optional team vault passphrase (or set SLD_VAULT_KEY) to unseal .sld/vault.enc files")
 	teamCmd.AddCommand(teamExportCmd, teamValidateCmd, teamApplyCmd)
 
 	failedJobsCmd.PersistentFlags().StringVar(&failedJobsSource, "source", "", "Filter/target source (sql|redis|rabbitmq)")

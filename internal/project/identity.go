@@ -11,8 +11,9 @@ import (
 )
 
 var (
-	nonAlphaNumericRegex = regexp.MustCompile(`[^a-z0-9]+`)
-	multipleHyphensRegex = regexp.MustCompile(`-+`)
+	nonAlphaNumericRegex    = regexp.MustCompile(`[^a-z0-9]+`)
+	multipleHyphensRegex    = regexp.MustCompile(`-+`)
+	multipleUnderscoresRe   = regexp.MustCompile(`_+`)
 )
 
 // Identity represents the deterministic identity of an SLD project.
@@ -74,6 +75,28 @@ func Slugify(name string) string {
 		}
 	}
 
+	return trimmed
+}
+
+// DefaultDatabaseName derives a clean SQL-safe database name ending in "_db"
+// from a project name (e.g. "insightify-pos" -> "insightify_pos_db").
+func DefaultDatabaseName(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	replaced := nonAlphaNumericRegex.ReplaceAllString(lower, "_")
+	collapsed := multipleUnderscoresRe.ReplaceAllString(replaced, "_")
+	trimmed := strings.Trim(collapsed, "_")
+	if trimmed == "" {
+		trimmed = "project"
+	}
+	if len(trimmed) > 56 {
+		trimmed = strings.Trim(trimmed[:56], "_")
+		if trimmed == "" {
+			trimmed = "project"
+		}
+	}
+	if !strings.HasSuffix(trimmed, "_db") {
+		trimmed += "_db"
+	}
 	return trimmed
 }
 

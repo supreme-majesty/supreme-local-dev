@@ -347,16 +347,21 @@ func (g *gen) services(cfg *config.Config) {
 	}
 }
 
+func (g *gen) defaultDBName() string {
+	return project.DefaultDatabaseName(g.plan.Name)
+}
+
 func (g *gen) dbService() {
 	g.envVars = append(g.envVars, [2]string{"DOCKER_DB_PASSWORD", "local-dev-only"})
 	g.assume("the database container uses user \"app\" and the password in DOCKER_DB_PASSWORD (default \"local-dev-only\"); it is not published to the host. Set a real password for anything but local development")
+	defDB := g.defaultDBName()
 	var block string
 	switch g.db {
 	case "postgres":
 		block = fmt.Sprintf(`  db:
     image: postgres:%s
     environment:
-      POSTGRES_DB: ${DB_DATABASE:-app}
+      POSTGRES_DB: ${DB_DATABASE:-%s}
       POSTGRES_USER: app
       POSTGRES_PASSWORD: ${DOCKER_DB_PASSWORD:-local-dev-only}
     volumes:
@@ -366,12 +371,12 @@ func (g *gen) dbService() {
       interval: 5s
       timeout: 3s
       retries: 20
-`, g.dbVer)
+`, g.dbVer, defDB)
 	case "mariadb":
 		block = fmt.Sprintf(`  db:
     image: mariadb:%s
     environment:
-      MARIADB_DATABASE: ${DB_DATABASE:-app}
+      MARIADB_DATABASE: ${DB_DATABASE:-%s}
       MARIADB_USER: app
       MARIADB_PASSWORD: ${DOCKER_DB_PASSWORD:-local-dev-only}
       MARIADB_RANDOM_ROOT_PASSWORD: "yes"
@@ -382,12 +387,12 @@ func (g *gen) dbService() {
       interval: 5s
       timeout: 3s
       retries: 20
-`, g.dbVer)
+`, g.dbVer, defDB)
 	default:
 		block = fmt.Sprintf(`  db:
     image: mysql:%s
     environment:
-      MYSQL_DATABASE: ${DB_DATABASE:-app}
+      MYSQL_DATABASE: ${DB_DATABASE:-%s}
       MYSQL_USER: app
       MYSQL_PASSWORD: ${DOCKER_DB_PASSWORD:-local-dev-only}
       MYSQL_RANDOM_ROOT_PASSWORD: "yes"
@@ -398,7 +403,7 @@ func (g *gen) dbService() {
       interval: 5s
       timeout: 3s
       retries: 20
-`, g.dbVer)
+`, g.dbVer, defDB)
 	}
 	g.service("db", block)
 	g.volumes = append(g.volumes, "db-data")
@@ -412,9 +417,10 @@ func (g *gen) appEnv(laravel bool) string {
 	if g.db != "" {
 		port := map[string]string{"mysql": "3306", "mariadb": "3306", "postgres": "5432"}[g.db]
 		scheme := map[string]string{"mysql": "mysql", "mariadb": "mysql", "postgres": "postgres"}[g.db]
-		fmt.Fprintf(&b, "      DB_HOST: db\n      DB_PORT: %q\n      DB_DATABASE: ${DB_DATABASE:-app}\n      DB_USERNAME: app\n      DB_PASSWORD: ${DOCKER_DB_PASSWORD:-local-dev-only}\n", port)
+		defDB := g.defaultDBName()
+		fmt.Fprintf(&b, "      DB_HOST: db\n      DB_PORT: %q\n      DB_DATABASE: ${DB_DATABASE:-%s}\n      DB_USERNAME: app\n      DB_PASSWORD: ${DOCKER_DB_PASSWORD:-local-dev-only}\n", port, defDB)
 		if !laravel {
-			fmt.Fprintf(&b, "      DATABASE_URL: %s://app:${DOCKER_DB_PASSWORD:-local-dev-only}@db:%s/${DB_DATABASE:-app}\n", scheme, port)
+			fmt.Fprintf(&b, "      DATABASE_URL: %s://app:${DOCKER_DB_PASSWORD:-local-dev-only}@db:%s/${DB_DATABASE:-%s}\n", scheme, port, defDB)
 		}
 	}
 	if g.redis {

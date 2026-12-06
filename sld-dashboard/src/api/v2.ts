@@ -1485,6 +1485,8 @@ export const v2 = {
     clone_missing?: boolean;
     apply_env_defaults?: boolean;
     apply_autostart?: boolean;
+    vault_passphrase?: string;
+    unseal_vaults?: boolean;
   }) =>
     request<TeamApplyResponse>("/team/apply", {
       method: "POST",
@@ -1594,6 +1596,53 @@ export const v2 = {
   // Phase P2: Shareable Bug-Report Bundles
   projectBugReportUrl: (id: string, format: "html" | "json" = "html", download = true) =>
     `/api/v2/projects/${encodeURIComponent(id)}/bug-report?format=${format}${download ? "&download=1" : ""}`,
+
+  // Phase P3: Encrypted Team Env Vault (.sld/vault.enc)
+  vaultKeygen: () => request<{ key: string }>("/vault/keygen", { method: "POST" }),
+  projectVault: (id: string) => request<EnvVaultStatus>(`/projects/${encodeURIComponent(id)}/vault`),
+  sealProjectVault: (
+    id: string,
+    body: { passphrase: string; keys?: string[]; secrets?: Record<string, string>; include_all?: boolean },
+  ) =>
+    request<EnvVaultStatus>(`/projects/${encodeURIComponent(id)}/vault/seal`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  unsealProjectVault: (
+    id: string,
+    body: { passphrase: string; apply?: boolean; overwrite?: boolean; reveal?: boolean },
+  ) =>
+    request<EnvVaultUnsealResponse>(`/projects/${encodeURIComponent(id)}/vault/unseal`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteProjectVault: (id: string) =>
+    request<{ deleted: boolean }>(`/projects/${encodeURIComponent(id)}/vault`, { method: "DELETE" }),
+
+  // Phase P3: Staging-to-Local Anonymized DB Pull
+  previewStagingDBPull: (id: string, dsn: string) =>
+    request<DBPullPreviewResponse>(`/projects/${encodeURIComponent(id)}/db/pull/preview`, {
+      method: "POST",
+      body: JSON.stringify({ dsn }),
+    }),
+  executeStagingDBPull: (
+    id: string,
+    body: {
+      dsn: string;
+      container?: string;
+      database?: string;
+      max_rows_per_table?: number;
+      truncate_first?: boolean;
+      take_checkpoint?: boolean;
+      create_schema?: boolean;
+      exclude_tables?: string[];
+      rules?: Record<string, Record<string, string>>;
+    },
+  ) =>
+    request<JobView>(`/projects/${encodeURIComponent(id)}/db/pull`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 
   /** Streams a job's output; returns a function that stops listening. */
   followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {
@@ -1878,4 +1927,64 @@ export interface TimeTravelSnapshot {
   storage_instance?: string;
   storage_bucket?: string;
   storage_objects?: number;
+}
+
+export interface EnvVaultStatus {
+  exists: boolean;
+  path: string;
+  cipher?: string;
+  kdf?: string;
+  iterations?: number;
+  key_count: number;
+  key_names: string[];
+  updated_at?: string;
+}
+
+export interface EnvVaultPreviewEntry {
+  key: string;
+  present_in_env: boolean;
+  differs: boolean;
+  masked_value: string;
+  value?: string;
+}
+
+export interface EnvVaultUnsealResponse {
+  ok: boolean;
+  applied: boolean;
+  key_count: number;
+  added?: number;
+  updated?: number;
+  skipped?: number;
+  entries?: EnvVaultPreviewEntry[];
+}
+
+export interface DBPullColumnRule {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  strategy: string;
+  auto_reason?: string;
+}
+
+export interface DBPullTablePreview {
+  name: string;
+  approx_rows: number;
+  columns: DBPullColumnRule[];
+  pii_count: number;
+}
+
+export interface DBPullPreviewResponse {
+  engine: string;
+  source_host: string;
+  source_db: string;
+  tables: DBPullTablePreview[];
+  total_tables: number;
+  total_pii_columns: number;
+  local_target?: {
+    container: string;
+    engine: string;
+    database: string;
+    state: string;
+  };
+  strategies: string[];
 }

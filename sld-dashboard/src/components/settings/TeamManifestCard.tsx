@@ -34,6 +34,7 @@ export function TeamManifestCard() {
   const [cloneMissing, setCloneMissing] = useState(true);
   const [applyEnv, setApplyEnv] = useState(true);
   const [applyAutostart, setApplyAutostart] = useState(true);
+  const [vaultPassphrase, setVaultPassphrase] = useState("");
 
   const handleExport = async () => {
     setLoadingExport(true);
@@ -76,6 +77,7 @@ export function TeamManifestCard() {
         clone_missing: cloneMissing,
         apply_env_defaults: applyEnv,
         apply_autostart: applyAutostart,
+        ...(vaultPassphrase.trim() ? { vault_passphrase: vaultPassphrase.trim(), unseal_vaults: true } : {}),
       });
       setApplyRes(res);
       if (!dryRun) {
@@ -230,6 +232,14 @@ export function TeamManifestCard() {
               />
               Apply autostart
             </label>
+            <input
+              type="password"
+              value={vaultPassphrase}
+              onChange={(e) => setVaultPassphrase(e.target.value)}
+              placeholder="Optional Team Vault Key (unseals .sld/vault.enc)"
+              autoComplete="off"
+              className="h-7 w-72 rounded-md border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+            />
           </div>
 
           <div className="flex items-center gap-2">

@@ -126,6 +126,11 @@ func writeProjectFile(root, path string, data []byte) error {
 		}
 		mode = info.Mode().Perm()
 	}
+	if !existed {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+	}
 	if err := os.WriteFile(path, data, mode); err != nil {
 		return err
 	}

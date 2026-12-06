@@ -327,5 +327,47 @@ func TestEndToEndControlPlaneLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || strings.Contains(string(raw), "keep-secret") {
 		t.Fatalf("bug-report json status=%d body=%s", resp.StatusCode, raw)
 	}
+
+	// 15. Phase P3: Encrypted Team Env Vault keygen -> seal -> team apply unseal -> delete.
+	resp, raw = doReq(http.MethodPost, "/api/v2/vault/keygen", nil, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("vault keygen status=%d body=%s", resp.StatusCode, raw)
+	}
+	var vk struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(raw, &vk); err != nil || !strings.HasPrefix(vk.Key, "sld_vault_") {
+		t.Fatalf("unexpected vault keygen: %s", raw)
+	}
+	resp, raw = doReq(http.MethodPost, "/api/v2/projects/"+pid+"/vault/seal", map[string]any{
+		"passphrase": vk.Key,
+		"secrets":    map[string]string{"TEAM_API_KEY": "secret-team-val-99"},
+	}, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("vault seal status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(http.MethodPost, "/api/v2/team/apply", map[string]any{
+		"yaml":             exported.YAML,
+		"dry_run":          false,
+		"install_plugins":  false,
+		"clone_missing":    false,
+		"vault_passphrase": vk.Key,
+		"unseal_vaults":    true,
+	}, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"kind":"vault"`) {
+		t.Fatalf("team apply vault unseal status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(http.MethodDelete, "/api/v2/projects/"+pid+"/vault", nil, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("vault delete status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 16. Phase P3: Staging-to-Local Anonymized DB Pull validates bad DSN cleanly.
+	resp, raw = doReq(http.MethodPost, "/api/v2/projects/"+pid+"/db/pull/preview", map[string]any{
+		"dsn": "http://invalid-scheme/db",
+	}, authHdr)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid staging dsn, got %d: %s", resp.StatusCode, raw)
+	}
 }
 

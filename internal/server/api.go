@@ -185,6 +185,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerSQLProfiler(mux)
 	s.registerSnapshots(mux)
 	s.registerBugReports(mux)
+	s.registerEnvVault(mux)
+	s.registerDBPull(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own
@@ -254,16 +256,29 @@ func (s *Server) scan(force bool) ([]v2.ScanResult, error) {
 	}
 	keep := s.keepProject() // only dockerized and parked/linked projects are detected
 	var all []v2.ScanResult
+	writeCfg := func(root, configPath string, data []byte) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		return s.writeProjectFile(ctx, root, configPath, data)
+	}
 	for _, ws := range s.opts.Workspaces {
-		// With auto setup on, newly found projects get their config written now.
-		results, err := v2.ScanWith(ws, v2.ScanOptions{Write: s.settings.Get().AutoSetup, Keep: keep})
+		// With auto setup on, newly found projects get their config written now
+		// (using the root-helper fallback when a folder is root-owned).
+		results, err := v2.ScanWith(ws, v2.ScanOptions{
+			Write:       s.settings.Get().AutoSetup,
+			WriteConfig: writeCfg,
+			Keep:        keep,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("scanning %s: %w", ws, err)
 		}
 		all = append(all, results...)
 	}
 	s.projects = map[string]v2.ScanResult{}
+	normCtx, normCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer normCancel()
 	for _, r := range all {
+		_, _, _, _ = s.ensureProjectEnvDB(normCtx, r.Root, r.Name, false)
 		if id, err := s.opts.Env.ProjectIdentity(r.Root); err == nil {
 			s.projects[id.ID] = r
 		}
@@ -459,7 +474,15 @@ func (s *Server) projectActionFunc(p v2.ScanResult, action string, removeVolumes
 	switch action {
 	case "setup":
 		fn = func(ctx context.Context, job *Job) error {
-			results, err := v2.Scan(p.Root, true)
+			if changed, oldDB, newDB, err := s.ensureProjectEnvDB(ctx, p.Root, p.Name, true); err == nil && changed && newDB != "" {
+				fmt.Fprintf(job, "[SLD] Set .env DB_DATABASE=%s (was %q)\n", newDB, oldDB)
+			}
+			results, err := v2.ScanWith(p.Root, v2.ScanOptions{
+				Write: true,
+				WriteConfig: func(root, configPath string, data []byte) error {
+					return s.writeProjectFile(ctx, root, configPath, data)
+				},
+			})
 			if err != nil {
 				return err
 			}
@@ -469,16 +492,27 @@ func (s *Server) projectActionFunc(p v2.ScanResult, action string, removeVolumes
 					if res.Status == "undetected" {
 						return errors.New("could not detect this project's stack; add .sld/config.yaml by hand")
 					}
+					if res.Status == "new" && len(res.Problems) > 0 {
+						return errors.New(strings.Join(res.Problems, "; "))
+					}
 				}
 			}
 			return nil
 		}
 	case "start":
-		fn = func(ctx context.Context, job *Job) error { return s.newRunner(job).Start(ctx, p.Root) }
+		fn = func(ctx context.Context, job *Job) error {
+			if changed, oldDB, newDB, err := s.ensureProjectEnvDB(ctx, p.Root, p.Name, false); err == nil && changed && newDB != "" {
+				fmt.Fprintf(job, "[SLD] Normalized .env DB_DATABASE: %s -> %s\n", oldDB, newDB)
+			}
+			return s.newRunner(job).Start(ctx, p.Root)
+		}
 	case "stop":
 		fn = func(ctx context.Context, job *Job) error { return s.newRunner(job).Stop(ctx, p.Root) }
 	case "restart":
 		fn = func(ctx context.Context, job *Job) error {
+			if changed, oldDB, newDB, err := s.ensureProjectEnvDB(ctx, p.Root, p.Name, false); err == nil && changed && newDB != "" {
+				fmt.Fprintf(job, "[SLD] Normalized .env DB_DATABASE: %s -> %s\n", oldDB, newDB)
+			}
 			runner := s.newRunner(job)
 			if err := runner.Stop(ctx, p.Root); err != nil {
 				return err

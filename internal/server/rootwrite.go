@@ -71,8 +71,14 @@ func (s *Server) writeAsRoot(ctx context.Context, root, path string, data []byte
 	script := `set -e
 mkdir -p "$(dirname "$1")"
 cat > "$1"
-if [ -n "$2" ]; then chown "$2" "$1"; fi
-if [ -n "$3" ]; then chown -R "$4" "$3"; chmod -R u+rwX "$3"; fi`
+if [ -n "$2" ]; then chown "$2" "$1" 2>/dev/null || true; fi
+if [ -n "$3" ]; then
+  chown -R "$4" "$3" 2>/dev/null || true
+  chmod -R u+rwX "$3" 2>/dev/null || true
+  if [ "$(stat -c '%u:%g' "$3" 2>/dev/null)" != "$4" ]; then
+    chmod -R a+rwX "$3" 2>/dev/null || true
+  fi
+fi`
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	var out bytes.Buffer

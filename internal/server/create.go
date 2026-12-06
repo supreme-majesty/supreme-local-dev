@@ -159,6 +159,11 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 			s.cleanupIncompleteScaffold(job, base, req.Name, target)
 			return err
 		}
+		if changed, oldDB, newDB, err := s.ensureProjectEnvDB(ctx, target, req.Name, true); err != nil {
+			fmt.Fprintf(job, "[SLD] ⚠️  could not normalize .env DB_DATABASE: %v\n", err)
+		} else if changed && newDB != "" {
+			fmt.Fprintf(job, "[SLD] Set .env DB_DATABASE=%s (was %q)\n", newDB, oldDB)
+		}
 		if err := s.ensureDetectedConfig(ctx, job, target); err != nil {
 			fmt.Fprintf(job, "[SLD] ⚠️  could not write .sld/config.yaml: %v\n", err)
 		}
@@ -500,6 +505,11 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 			}
 			return content
 		})
+		if changed, oldDB, newDB, err := s.ensureProjectEnvDB(ctx, target, req.TargetName, true); err != nil {
+			fmt.Fprintf(job, "[SLD] ⚠️  could not normalize .env DB_DATABASE: %v\n", err)
+		} else if changed && newDB != "" {
+			fmt.Fprintf(job, "[SLD] Set .env DB_DATABASE=%s (was %q)\n", newDB, oldDB)
+		}
 		if err := s.ensureDetectedConfig(ctx, job, target); err != nil {
 			fmt.Fprintf(job, "[SLD] ⚠️  could not detect the clone's stack: %v\n", err)
 		}

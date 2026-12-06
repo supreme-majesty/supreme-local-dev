@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -189,12 +190,22 @@ func (s *Server) dockerizeOne(ctx context.Context, job *Job, c Candidate, start 
 	if len(c.selectedApps) > 0 {
 		fmt.Fprintf(job, "[SLD] Only: %s\n", strings.Join(c.selectedApps, ", "))
 	}
+	if changed, oldDB, newDB, nErr := s.ensureProjectEnvDB(ctx, c.Path, c.Name, false); nErr == nil && changed && newDB != "" {
+		fmt.Fprintf(job, "[SLD] Normalized .env DB_DATABASE: %s -> %s\n", oldDB, newDB)
+	}
 	plan, err := dockerize.PlanProjectWith(c.Path, dockerize.Options{Apps: c.selectedApps})
 	if err != nil {
 		return err
 	}
 	if err := plan.Write(); err != nil {
-		return err
+		if !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		for _, f := range plan.Files {
+			if wErr := s.writeProjectFile(ctx, c.Path, filepath.Join(c.Path, filepath.FromSlash(f.Path)), []byte(f.Content)); wErr != nil {
+				return wErr
+			}
+		}
 	}
 	fmt.Fprintf(job, "[SLD] Profile: %s\n", plan.Profile)
 	for _, r := range plan.Matrix {
@@ -216,13 +227,27 @@ func (s *Server) dockerizeOne(ctx context.Context, job *Job, c Candidate, start 
 			backup = fmt.Sprintf("%s.%d", backup, time.Now().Unix())
 		}
 		if err := os.Rename(cfgPath, backup); err != nil {
-			return fmt.Errorf("could not back up .sld/config.yaml: %w", err)
+			if errors.Is(err, fs.ErrPermission) {
+				if oldBytes, rErr := os.ReadFile(cfgPath); rErr == nil {
+					if wErr := s.writeProjectFile(ctx, c.Path, backup, oldBytes); wErr == nil {
+						err = os.Remove(cfgPath)
+					} else {
+						err = wErr
+					}
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("could not back up .sld/config.yaml: %w", err)
+			}
 		}
 		fmt.Fprintf(job, "[SLD] Previous SLD config kept as .sld/%s\n", filepath.Base(backup))
 	}
 	results, err := v2.ScanWith(c.Path, v2.ScanOptions{
 		Write: true,
-		Keep:  func(root string, _ []v2.AppInfo) bool { return root == c.Path },
+		WriteConfig: func(root, configPath string, data []byte) error {
+			return s.writeProjectFile(ctx, root, configPath, data)
+		},
+		Keep: func(root string, _ []v2.AppInfo) bool { return root == c.Path },
 	})
 	if err != nil {
 		return err

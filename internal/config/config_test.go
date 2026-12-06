@@ -183,7 +183,7 @@ services:
 	if cfg.PrimaryApp().Name != "web" {
 		t.Errorf("primary app = %s", cfg.PrimaryApp().Name)
 	}
-	if cfg.Services.Database.Name != "shop" {
+	if cfg.Services.Database.Name != "shop_db" {
 		t.Errorf("shared database name default = %q", cfg.Services.Database.Name)
 	}
 	hosts := strings.Join(cfg.Hostnames(), ",")
