@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Play, RotateCw, Square } from "lucide-react";
+import { AlertTriangle, Cpu, Play, RefreshCw, RotateCw, Square } from "lucide-react";
 import { v2, type ContainerAction, type ContainerHealth, type ProjectView } from "@/api/v2";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
@@ -75,7 +75,7 @@ export function ContainersHealth({ project, onChanged }: Props) {
       {data && <UsageText usage={data.total} />}
       <ul className="divide-y divide-[var(--border)]">
         {containers.map((c) => (
-          <ContainerRow key={c.name} c={c} pending={pending} onAction={(a) => act(c.name, a)} />
+          <ContainerRow key={c.name} projectId={project.id} c={c} pending={pending} onAction={(a) => act(c.name, a)} />
         ))}
       </ul>
     </div>
@@ -83,15 +83,24 @@ export function ContainersHealth({ project, onChanged }: Props) {
 }
 
 function ContainerRow({
+  projectId,
   c,
   pending,
   onAction,
 }: {
+  projectId: string;
   c: ContainerHealth;
   pending: string | null;
   onAction: (a: ContainerAction) => void;
 }) {
+  const [showTop, setShowTop] = useState(false);
   const running = c.state === "running";
+  const topQuery = useQuery({
+    queryKey: ["v2", "top", projectId, c.name],
+    queryFn: () => v2.containerTop(projectId, c.name),
+    enabled: showTop && running,
+    refetchInterval: 4000,
+  });
   const memPct = c.usage && c.usage.mem_limit > 0 ? (c.usage.mem_bytes / c.usage.mem_limit) * 100 : 0;
   return (
     <li className="py-2 text-sm">
@@ -128,6 +137,15 @@ function ContainerRow({
           <span className="flex items-center">
             {running || c.state === "restarting" ? (
               <>
+                {running && (
+                  <IconAction
+                    label={`Inspect live processes (docker top) in ${c.name}`}
+                    disabled={pending !== null}
+                    onClick={() => setShowTop((v) => !v)}
+                  >
+                    <Cpu size={13} className={showTop ? "text-cyan-400" : undefined} />
+                  </IconAction>
+                )}
                 <IconAction label={`Restart ${c.name}`} disabled={pending !== null} onClick={() => onAction("restart")}>
                   <RotateCw size={13} className={pending === c.name ? "animate-spin" : undefined} />
                 </IconAction>
@@ -158,6 +176,63 @@ function ContainerRow({
           )}
           {c.last_error.line}
         </p>
+      )}
+      {showTop && running && (
+        <div className="mt-2 rounded-md border border-[var(--border)] bg-[var(--background)]/70 p-2.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-[var(--foreground)] flex items-center gap-1.5">
+              <Cpu size={12} className="text-cyan-400" />
+              Live Processes ({topQuery.data?.processes.length ?? 0})
+            </span>
+            <button
+              type="button"
+              onClick={() => topQuery.refetch()}
+              className="inline-flex items-center gap-1 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            >
+              <RefreshCw size={11} className={topQuery.isFetching ? "animate-spin" : undefined} /> Refresh
+            </button>
+          </div>
+          {topQuery.isLoading ? (
+            <p className="text-[var(--muted-foreground)]">Reading container processes…</p>
+          ) : topQuery.error ? (
+            <p className="text-red-400">{(topQuery.error as Error).message}</p>
+          ) : topQuery.data && !topQuery.data.supported ? (
+            <p className="text-[var(--muted-foreground)]">Process inspection is not supported by this Docker runtime.</p>
+          ) : (topQuery.data?.processes.length ?? 0) === 0 ? (
+            <p className="text-[var(--muted-foreground)]">No running processes reported.</p>
+          ) : (
+            <div className="overflow-x-auto max-h-52 overflow-y-auto">
+              <table className="w-full font-mono text-[11px]">
+                <thead className="text-left text-[10px] uppercase text-[var(--muted-foreground)] border-b border-[var(--border)]">
+                  <tr>
+                    {topQuery.data!.titles.map((t, i) => (
+                      <th key={i} className="py-1 pr-3 font-medium whitespace-nowrap">
+                        {t}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]/40">
+                  {topQuery.data!.processes.map((row, ri) => (
+                    <tr key={ri}>
+                      {row.map((cell, ci) => (
+                        <td
+                          key={ci}
+                          className={cn(
+                            "py-1 pr-3 align-top",
+                            ci === row.length - 1 ? "break-all text-[var(--foreground)]" : "whitespace-nowrap text-[var(--muted-foreground)]",
+                          )}
+                        >
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
     </li>
   );

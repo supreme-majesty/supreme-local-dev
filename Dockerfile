@@ -24,7 +24,7 @@ LABEL org.opencontainers.image.title="Supreme Local Dev (SLD)" \
       org.opencontainers.image.description="Local development dashboard, control plane, and database manager" \
       org.opencontainers.image.source="https://github.com/supreme-majesty/supreme-local-dev"
 
-RUN apk add --no-cache ca-certificates curl mariadb-client mariadb-connector-c postgresql-client tzdata \
+RUN apk add --no-cache ca-certificates curl git mariadb-client mariadb-connector-c postgresql-client tzdata \
     && printf "[client]\nssl-verify-server-cert=0\n" > /etc/my.cnf.d/sld-client.cnf \
     && addgroup -g 10001 -S sld \
     && adduser -u 10001 -S -G sld -h /home/sld sld \

@@ -763,6 +763,60 @@ export interface SoketiOverview {
   channels: SoketiChannel[];
 }
 
+export interface EnvProfile {
+  id: string;
+  name: string;
+  description?: string;
+  var_count: number;
+  updated_at: string;
+  active?: boolean;
+}
+
+export interface EnvCompareRow {
+  key: string;
+  status: "same" | "changed" | "only_a" | "only_b";
+  value_a?: string;
+  value_b?: string;
+  is_secret?: boolean;
+}
+
+export interface EnvCompareResponse {
+  label_a: string;
+  label_b: string;
+  counts: { same: number; changed: number; only_a: number; only_b: number };
+  rows: EnvCompareRow[];
+}
+
+export interface WorktreePreviewView {
+  slug: string;
+  branch: string;
+  project_id: string;
+  path: string;
+  domain: string;
+  url: string;
+  status: string;
+  created_at?: string;
+}
+
+export interface WorktreesListResponse {
+  supported: boolean;
+  is_worktree?: boolean;
+  parent_id?: string;
+  parent_name?: string;
+  reason?: string;
+  current_branch?: string;
+  branches: string[];
+  worktrees: WorktreePreviewView[];
+}
+
+export interface ContainerTopResponse {
+  supported: boolean;
+  container: string;
+  titles: string[];
+  processes: string[][];
+  count?: number;
+}
+
 export class ApiError extends Error {
   status: number;
   jobId?: string;
@@ -1198,6 +1252,45 @@ export const v2 = {
       duration_minutes?: number;
     },
   ) => request<ChaosRule>(`/projects/${encodeURIComponent(id)}/chaos`, { method: "PUT", body: JSON.stringify(body) }),
+
+  envProfiles: (id: string) =>
+    request<{ profiles: EnvProfile[] }>(`/projects/${encodeURIComponent(id)}/env/profiles`),
+  saveEnvProfile: (id: string, body: { name: string; description?: string; source_file?: string; content?: string }) =>
+    request<EnvProfile>(`/projects/${encodeURIComponent(id)}/env/profiles`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  applyEnvProfile: (id: string, profile: string) =>
+    request<{ applied: string; name: string; var_count: number }>(
+      `/projects/${encodeURIComponent(id)}/env/profiles/${encodeURIComponent(profile)}/apply`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  deleteEnvProfile: (id: string, profile: string) =>
+    request<{ deleted: string }>(
+      `/projects/${encodeURIComponent(id)}/env/profiles/${encodeURIComponent(profile)}`,
+      { method: "DELETE" },
+    ),
+  compareEnv: (id: string, a: string, b: string) =>
+    request<EnvCompareResponse>(
+      `/projects/${encodeURIComponent(id)}/env/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`,
+    ),
+
+  containerTop: (id: string, container: string) =>
+    request<ContainerTopResponse>(
+      `/projects/${encodeURIComponent(id)}/containers/${encodeURIComponent(container)}/top`,
+    ),
+
+  projectWorktrees: (id: string) =>
+    request<WorktreesListResponse>(`/projects/${encodeURIComponent(id)}/worktrees`),
+  createWorktree: (id: string, body: { branch: string; create_branch?: boolean; start?: boolean }) =>
+    request<{ worktree: WorktreePreviewView; job?: JobView }>(`/projects/${encodeURIComponent(id)}/worktrees`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteWorktree: (id: string, slug: string) =>
+    request<JobView>(`/projects/${encodeURIComponent(id)}/worktrees/${encodeURIComponent(slug)}`, {
+      method: "DELETE",
+    }),
 
   projectOpenAPI: (id: string, probeLive = false) =>
     request<OpenAPIDiscovery>(`/projects/${encodeURIComponent(id)}/openapi${probeLive ? "?probe_live=1" : ""}`),

@@ -6,13 +6,18 @@ package server
 // list can be read.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
@@ -24,6 +29,7 @@ import (
 func (s *Server) registerSystemLogs(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/logs/sources", s.handleLogSources)
 	mux.HandleFunc("GET /api/v2/logs/stream", s.handleLogStream)
+	mux.HandleFunc("GET /api/v2/logs/search", s.handleLogSearch)
 }
 
 // LogSource is one container whose logs can be read.
@@ -170,4 +176,204 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	_, _ = stdcopy.StdCopy(out, out, reader)
+}
+
+// LogSearchMatch is a single matched line returned by GET /api/v2/logs/search.
+type LogSearchMatch struct {
+	Container string `json:"container"`
+	Group     string `json:"group"`
+	Label     string `json:"label"`
+	Timestamp string `json:"timestamp"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+	sortTime  time.Time
+}
+
+var (
+	ansiCSIRe       = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	logLevelErrRe   = regexp.MustCompile(`(?i)\b(error|err|fatal|crit(ical)?|emerg(ency)?|alert|exception|panic)\b|"level"\s*:\s*"error"|\.error:`)
+	logLevelWarnRe  = regexp.MustCompile(`(?i)\b(warn(ing)?)\b|"level"\s*:\s*"warn|\.warning:`)
+	logLevelDebugRe = regexp.MustCompile(`(?i)\b(debug|trace)\b|"level"\s*:\s*"debug"`)
+	logLevelInfoRe  = regexp.MustCompile(`(?i)\b(info|notice)\b|"level"\s*:\s*"info"|\.info:`)
+)
+
+func inferLogLevel(msg string) string {
+	switch {
+	case logLevelErrRe.MatchString(msg):
+		return "error"
+	case logLevelWarnRe.MatchString(msg):
+		return "warning"
+	case logLevelDebugRe.MatchString(msg):
+		return "debug"
+	case logLevelInfoRe.MatchString(msg):
+		return "info"
+	default:
+		return "unknown"
+	}
+}
+
+// handleLogSearch searches the recent logs of multiple running containers
+// concurrently (projects, plugins, SLD services) with level + text/regex filtering.
+func (s *Server) handleLogSearch(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	useRegex := queryBoolDefault(r, "regex", false)
+	levelFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("level")))
+	if levelFilter == "" || levelFilter == "all" {
+		levelFilter = ""
+	}
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope"))) // "", "all", "projects", "sld"
+	tailN := 200
+	if n, err := strconv.Atoi(r.URL.Query().Get("tail")); err == nil && n > 0 && n <= 500 {
+		tailN = n
+	}
+
+	var re *regexp.Regexp
+	if useRegex && q != "" {
+		var err error
+		re, err = regexp.Compile("(?i)" + q)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid regular expression: "+err.Error())
+			return
+		}
+	}
+	qLower := strings.ToLower(q)
+
+	sources, err := s.logSources(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Optional explicit container filter (?containers=a,b)
+	explicit := map[string]bool{}
+	if raw := strings.TrimSpace(r.URL.Query().Get("containers")); raw != "" {
+		for _, c := range strings.Split(raw, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				explicit[c] = true
+			}
+		}
+	}
+
+	var targets []LogSource
+	for _, src := range sources {
+		if len(explicit) > 0 {
+			if !explicit[src.Container] {
+				continue
+			}
+		} else {
+			if src.State != "running" {
+				continue
+			}
+			if scope == "projects" && (src.Group == sldGroup || src.Group == "Shares") {
+				continue
+			}
+			if scope == "sld" && src.Group != sldGroup {
+				continue
+			}
+		}
+		targets = append(targets, src)
+		if len(targets) >= 25 {
+			break
+		}
+	}
+
+	var (
+		mu      sync.Mutex
+		wg      sync.WaitGroup
+		matches []LogSearchMatch
+	)
+	tailStr := strconv.Itoa(tailN)
+
+	for _, src := range targets {
+		wg.Add(1)
+		go func(src LogSource) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+			defer cancel()
+			rc, err := s.opts.Engine.ContainerLogs(ctx, src.Container, container.LogsOptions{
+				ShowStdout: true, ShowStderr: true, Tail: tailStr, Timestamps: true,
+			})
+			if err != nil {
+				return
+			}
+			defer rc.Close()
+
+			raw, _ := io.ReadAll(io.LimitReader(rc, 2<<20))
+			if len(raw) == 0 {
+				return
+			}
+			var buf bytes.Buffer
+			if _, err := stdcopy.StdCopy(&buf, &buf, bytes.NewReader(raw)); err != nil || buf.Len() == 0 {
+				// Fallback for TTY / non-multiplexed container log streams.
+				buf.Reset()
+				buf.Write(raw)
+			}
+
+			local := make([]LogSearchMatch, 0, 32)
+			sc := bufio.NewScanner(&buf)
+			sc.Buffer(make([]byte, 32<<10), 512<<10)
+			for sc.Scan() {
+				line := strings.TrimSpace(sc.Text())
+				if line == "" {
+					continue
+				}
+				ts := ""
+				msg := line
+				var parsedTime time.Time
+				if sp := strings.IndexByte(line, ' '); sp > 0 {
+					if t, err := time.Parse(time.RFC3339Nano, line[:sp]); err == nil {
+						ts = line[:sp]
+						msg = line[sp+1:]
+						parsedTime = t
+					}
+				}
+				msg = ansiCSIRe.ReplaceAllString(msg, "")
+				lvl := inferLogLevel(msg)
+				if levelFilter != "" && lvl != levelFilter {
+					continue
+				}
+				if q != "" {
+					if re != nil {
+						if !re.MatchString(msg) && !re.MatchString(src.Group) && !re.MatchString(src.Label) {
+							continue
+						}
+					} else if !strings.Contains(strings.ToLower(msg), qLower) &&
+						!strings.Contains(strings.ToLower(src.Group), qLower) &&
+						!strings.Contains(strings.ToLower(src.Label), qLower) {
+						continue
+					}
+				}
+				local = append(local, LogSearchMatch{
+					Container: src.Container,
+					Group:     src.Group,
+					Label:     src.Label,
+					Timestamp: ts,
+					Level:     lvl,
+					Message:   msg,
+					sortTime:  parsedTime,
+				})
+			}
+			if len(local) > 0 {
+				mu.Lock()
+				matches = append(matches, local...)
+				mu.Unlock()
+			}
+		}(src)
+	}
+	wg.Wait()
+
+	sort.SliceStable(matches, func(i, j int) bool {
+		return matches[i].sortTime.After(matches[j].sortTime)
+	})
+	if len(matches) > 500 {
+		matches = matches[:500]
+	}
+	if matches == nil {
+		matches = []LogSearchMatch{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"containers_scanned": len(targets),
+		"total":              len(matches),
+		"matches":            matches,
+	})
 }

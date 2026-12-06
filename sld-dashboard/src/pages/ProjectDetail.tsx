@@ -46,7 +46,9 @@ import { RuntimeCard } from "@/components/projects/RuntimeCard";
 import { TeamChecklistCard } from "@/components/projects/TeamChecklistCard";
 import { ChaosCard } from "@/components/projects/ChaosCard";
 import { OpenAPICard } from "@/components/projects/OpenAPICard";
+import { WorktreesCard } from "@/components/projects/WorktreesCard";
 import { ProjectBundleCard } from "@/components/projects/ProjectBundleCard";
+import { EnvProfilesBar } from "@/components/projects/EnvProfilesBar";
 import { CaTrustNotice, HttpsSwitch } from "@/components/projects/HttpsCard";
 import { useSetHttps } from "@/hooks/use-https";
 import { usePlugins } from "@/hooks/use-daemon";
@@ -264,6 +266,7 @@ export default function ProjectDetail() {
           <FileBrowser projectId={project.id} onConfigSaved={refresh} />
         </TabsContent>
         <TabsContent value="env" className="mt-4">
+          <EnvProfilesBar projectId={project.id} onRestart={isUp ? () => run("restart") : undefined} />
           <EnvEditor projectId={project.id} onRestart={isUp ? () => run("restart") : undefined} />
         </TabsContent>
         <TabsContent value="logs" className="mt-4">
@@ -383,6 +386,7 @@ function Overview({ project, onChanged }: { project: ProjectView; onChanged: () 
       <HttpsSection project={project} />
       <RuntimeCard project={project} onChanged={onChanged} />
       <ChaosCard project={project} />
+      <WorktreesCard project={project} />
       <OpenAPICard project={project} />
       <ProjectBundleCard project={project} onImported={onChanged} />
       <TeamChecklistCard project={project} />

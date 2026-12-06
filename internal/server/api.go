@@ -172,6 +172,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerChaos(mux)
 	s.registerMocks(mux)
 	s.registerOpenAPI(mux)
+	s.registerWorktrees(mux)
+	s.registerContainerTop(mux)
 	s.registerBundles(mux)
 	s.registerDoctorTools(mux)
 	s.registerMetricsHistory(mux)
