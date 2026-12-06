@@ -40,6 +40,7 @@ import { JobConsole } from "@/components/projects/JobConsole";
 import { LogViewer } from "@/components/projects/LogViewer";
 import { TasksPanel } from "@/components/projects/TasksPanel";
 import { WorkersPanel } from "@/components/projects/WorkersPanel";
+import { FailedJobsPanel } from "@/components/projects/FailedJobsPanel";
 import { DatabaseBranches } from "@/components/projects/DatabaseBranches";
 import { ContainersHealth } from "@/components/projects/ContainersHealth";
 import { RuntimeCard } from "@/components/projects/RuntimeCard";
@@ -236,6 +237,7 @@ export default function ProjectDetail() {
             onChanged={refresh}
             onOpenLogs={() => setTab("logs")}
           />
+          <FailedJobsPanel project={project} />
         </TabsContent>
         <TabsContent value="shell" className="mt-4">
           {tab === "shell" && (

@@ -28,10 +28,10 @@ jobs:
           fi
 
       - name: Go Vet
-        run: go vet ./...
+        run: go vet ./cmd/... ./internal/... ./pkg/...
 
       - name: Go Test
-        run: go test -v ./...
+        run: go test -count=1 -v ./cmd/... ./internal/... ./pkg/...
 
       # Security Scan (Go)
       - name: Run Trivy vulnerability scanner (Repo)
@@ -110,3 +110,28 @@ jobs:
       # If there's a type-check script (tsk), run it. Assuming standard vite setup often has `tsc -b` in build `build`.
       - name: Type Check
         run: npx tsc --noEmit
+
+      - name: Production Build & Bundle Integrity Check
+        run: |
+          npm run build
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = path.join("dist", "assets");
+            const files = fs.readdirSync(dir);
+            for (const f of files) {
+              if (!f.endsWith(".js")) continue;
+              const full = path.join(dir, f);
+              const sizeKB = fs.statSync(full).size / 1024;
+              if (sizeKB > 500) {
+                throw new Error(`JS chunk ${f} exceeds 500 kB (${sizeKB.toFixed(1)} kB)`);
+              }
+              if (f.startsWith("vendor-react-")) {
+                const head = fs.readFileSync(full, "utf8").slice(0, 120);
+                if (/^\s*import\b/.test(head)) {
+                  throw new Error(`vendor-react chunk ${f} starts with a static ES import`);
+                }
+              }
+            }
+            console.log(`Verified ${files.length} built assets (all JS chunks <= 500 kB).`);
+          '

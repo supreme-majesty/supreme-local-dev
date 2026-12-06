@@ -1444,6 +1444,59 @@ export const v2 = {
       { method: "DELETE" },
     ),
 
+  // Tier 10: Team Onboarding Manifest (sld.team.yaml)
+  teamManifest: () =>
+    request<{ filename: string; yaml: string; manifest: TeamManifest }>("/team/manifest"),
+  teamManifestDownloadUrl: () => "/api/v2/team/manifest?format=yaml",
+  validateTeamManifest: (yaml: string) =>
+    request<TeamValidateResponse>("/team/validate", {
+      method: "POST",
+      body: JSON.stringify({ yaml }),
+    }),
+  applyTeamManifest: (body: {
+    yaml: string;
+    dry_run?: boolean;
+    install_plugins?: boolean;
+    clone_missing?: boolean;
+    apply_env_defaults?: boolean;
+    apply_autostart?: boolean;
+  }) =>
+    request<TeamApplyResponse>("/team/apply", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  // Tier 10: Failed Jobs & Dead-Letter Queue (DLQ) Viewer
+  projectFailedJobs: (id: string, opts?: { source?: string; q?: string; limit?: number }) => {
+    const p = new URLSearchParams();
+    if (opts?.source && opts.source !== "all") p.set("source", opts.source);
+    if (opts?.q) p.set("q", opts.q);
+    if (opts?.limit) p.set("limit", String(opts.limit));
+    const qs = p.toString();
+    return request<FailedJobsResponse>(`/projects/${encodeURIComponent(id)}/failed-jobs${qs ? `?${qs}` : ""}`);
+  },
+  retryFailedJob: (
+    id: string,
+    body: { source: string; source_ref?: string; id?: string; uuid?: string; all?: boolean },
+  ) =>
+    request<{ ok: boolean; output?: string; requeued?: string }>(
+      `/projects/${encodeURIComponent(id)}/failed-jobs/retry`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  forgetFailedJob: (
+    id: string,
+    body: { source: string; source_ref?: string; id?: string; uuid?: string },
+  ) =>
+    request<{ ok: boolean }>(`/projects/${encodeURIComponent(id)}/failed-jobs/forget`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  flushFailedJobs: (id: string, body: { source: string; source_ref?: string }) =>
+    request<{ ok: boolean }>(`/projects/${encodeURIComponent(id)}/failed-jobs/flush`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
   /** Streams a job's output; returns a function that stops listening. */
   followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {
     const source = new EventSource(`/api/v2/jobs/${encodeURIComponent(id)}/events`);
@@ -1491,3 +1544,101 @@ export const v2 = {
     return container;
   },
 };
+
+export interface TeamManifestProject {
+  name: string;
+  folder: string;
+  repo?: string;
+  branch?: string;
+  autostart?: boolean;
+  env_profile?: string;
+  env_defaults?: Record<string, string>;
+}
+
+export interface TeamManifest {
+  version: number;
+  name?: string;
+  description?: string;
+  tld?: string;
+  plugins?: string[];
+  projects?: TeamManifestProject[];
+}
+
+export interface TeamPluginPlan {
+  id: string;
+  status: "running" | "stopped" | "missing" | "unknown";
+  action: "none" | "start" | "install" | "warn";
+  detail: string;
+}
+
+export interface TeamProjectPlan {
+  name: string;
+  folder: string;
+  project_id?: string;
+  repo?: string;
+  branch?: string;
+  status: "ready" | "needs_setup" | "missing_clone" | "missing_no_repo";
+  action: "none" | "setup" | "clone" | "manual";
+  missing_env_keys?: string[];
+  detail: string;
+}
+
+export interface TeamValidateResponse {
+  valid: boolean;
+  errors?: string[];
+  warnings?: string[];
+  manifest?: TeamManifest;
+  tld?: { desired: string; current: string; match: boolean };
+  plugins: TeamPluginPlan[];
+  projects: TeamProjectPlan[];
+  summary: { ready: number; actions_needed: number; warnings: number };
+}
+
+export interface TeamApplyStep {
+  kind: string;
+  target: string;
+  status: "applied" | "skipped" | "failed" | "dry_run";
+  detail: string;
+}
+
+export interface TeamApplyResponse {
+  dry_run: boolean;
+  applied: number;
+  skipped: number;
+  failed: number;
+  steps: TeamApplyStep[];
+}
+
+export interface FailedJobSource {
+  kind: "sql" | "redis" | "rabbitmq";
+  ref: string;
+  label: string;
+  count: number;
+  can_retry: boolean;
+  can_forget: boolean;
+  can_flush: boolean;
+  error?: string;
+}
+
+export interface FailedJobItem {
+  id: string;
+  uuid?: string;
+  source: "sql" | "redis" | "rabbitmq";
+  source_ref: string;
+  connection?: string;
+  queue: string;
+  job_name: string;
+  payload: string;
+  exception?: string;
+  failed_at?: string;
+  can_retry: boolean;
+  can_forget: boolean;
+}
+
+export interface FailedJobsResponse {
+  project_id: string;
+  has_artisan: boolean;
+  sources: FailedJobSource[];
+  jobs: FailedJobItem[];
+  total: number;
+}

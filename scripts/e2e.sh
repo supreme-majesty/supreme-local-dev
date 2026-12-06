@@ -264,6 +264,13 @@ classic /plugins | grep -q '"id":"postgres"' && ok "plugins list" || bad "plugin
 classic /system/doctor | grep -q '"name":"Docker","status":"pass"' && ok "doctor" || bad "doctor: $(classic /system/doctor | head -c 200)"
 classic /metrics | grep -q '"services_total"' && ok "metrics" || bad "metrics: $(classic /metrics | head -c 200)"
 
+log "Tier 7-10 Control-Plane API smoke checks"
+api GET /team/manifest | grep -q '"filename":"sld.team.yaml"' && ok "team manifest export" || bad "team manifest export failed"
+api POST /team/validate '{"yaml":"version: 1\nname: e2e\nplugins:\n  - redis\n"}' | grep -q '"valid":true' && ok "team manifest validate" || bad "team manifest validate failed"
+api GET /mocks | grep -q '"routes":' && ok "local mock API list" || bad "local mock API list failed"
+api GET /chaos | grep -q '"rules":' && ok "chaos simulator status" || bad "chaos simulator status failed"
+api GET '/logs/search?q=SLD' | grep -q '"matches":' && ok "cross-project log search" || bad "cross-project log search failed"
+
 log "Result: $pass passed, $fail failed"
 if [ "$fail" -gt 0 ]; then
   echo "--- control plane log (tail) ---"

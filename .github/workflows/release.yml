@@ -47,33 +47,60 @@ jobs:
           git commit -m "chore: bump version to ${{ github.ref_name }} [skip ci]" || exit 0
           git push origin main
 
-  build-daemon:
-    name: Build Daemon (${{ matrix.os }})
+  build-frontend:
+    name: Build Embedded Dashboard UI
     needs: validate
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sld-dashboard
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+          cache: "npm"
+          cache-dependency-path: sld-dashboard/package-lock.json
+
+      - name: Install & Build Dashboard
+        run: |
+          npm ci --no-audit --no-fund
+          npx vite build
+
+      - name: Upload Dashboard Dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-dist
+          path: sld-dashboard/dist
+
+  build-daemon:
+    name: Build CLI & Server (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: [validate, build-frontend]
+    runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            goos: linux
+          - goos: linux
             goarch: amd64
             output_name: sld-linux-amd64
-          - os: ubuntu-latest
-            goos: linux
+          - goos: linux
             goarch: arm64
             output_name: sld-linux-arm64
-          - os: macos-latest
-            goos: darwin
+          - goos: darwin
             goarch: amd64
             output_name: sld-darwin-amd64
-          - os: windows-latest
-            goos: windows
-            goarch: amd64
-            output_name: sld-windows-amd64.exe
-          - os: macos-latest
-            goos: darwin
+          - goos: darwin
             goarch: arm64
             output_name: sld-darwin-arm64
+          - goos: windows
+            goarch: amd64
+            output_name: sld-windows-amd64.exe
+          - goos: windows
+            goarch: arm64
+            output_name: sld-windows-arm64.exe
     steps:
       - uses: actions/checkout@v4
 
@@ -82,10 +109,19 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Clear Embedded GUI Directory
+        run: rm -rf pkg/assets/gui/*
+
+      - name: Embed Built Dashboard
+        uses: actions/download-artifact@v4
+        with:
+          name: dashboard-dist
+          path: pkg/assets/gui
+
       - name: Build Binary
-        working-directory: cmd/sld
         run: |
-          go build -ldflags "-X main.Version=${{ github.ref_name }}" -o ../../bin/${{ matrix.output_name }} .
+          mkdir -p bin
+          go build -trimpath -ldflags "-s -w -X main.Version=${{ github.ref_name }}" -o bin/${{ matrix.output_name }} ./cmd/sld
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -195,7 +231,7 @@ jobs:
       - name: Checksums
         run: |
           mkdir -p dist
-          find all-artifacts -path '*daemon-*' -type f -exec cp {} dist/ ;
+          find all-artifacts -path '*daemon-*' -type f -exec cp {} dist/ \;
           (cd dist && sha256sum * > SHA256SUMS)
           cat dist/SHA256SUMS
 

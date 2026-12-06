@@ -1,4 +1,4 @@
-.PHONY: build build-fast frontend install clean test e2e serve \
+.PHONY: build build-fast frontend install clean test test-e2e-api verify-ui release-binaries e2e serve \
         start stop status scan doctor \
         docker-config docker-up docker-up-pg docker-app docker-stop docker-down docker-logs docker-build docker-ps docker-shell docker-clean \
         docker-images docker-image-app docker-image-router docker-image-nginx docker-image-php docker-publish token
@@ -45,9 +45,21 @@ clean:
 install:
 	go install $(MAIN_PATH)
 
-# Run the Go tests
+# Run the Go tests (scoped to Go packages so node_modules is skipped)
 test:
-	go test ./...
+	go test -count=1 ./cmd/... ./internal/... ./pkg/...
+
+# Run the authenticated HTTP end-to-end API suite
+test-e2e-api:
+	go test -count=1 -v -run TestEndToEnd ./internal/server
+
+# Type-check and build the dashboard, verifying JS chunk budgets
+verify-ui:
+	cd sld-dashboard && npx tsc --noEmit && npx vite build
+
+# Cross-compile all 6 multi-arch CLI/server binaries with embedded dashboard + SHA256SUMS
+release-binaries:
+	VERSION=$(VERSION) bash scripts/release-build.sh
 
 # End-to-end test of an SLD image against fixture projects (uses its own router
 # and network, so it can run next to a real SLD). Usage: make e2e [SLD_IMAGE=sld:local]
