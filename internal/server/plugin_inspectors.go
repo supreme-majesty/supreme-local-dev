@@ -27,6 +27,8 @@ func (s *Server) registerPluginInspectors(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/rabbit/overview", s.handleRabbitOverview)
 	mux.HandleFunc("POST /api/v2/rabbit/publish", s.handleRabbitPublish)
 	mux.HandleFunc("POST /api/v2/rabbit/queues/purge", s.handleRabbitPurge)
+
+	s.registerSoketi(mux)
 }
 
 func (s *Server) ensureSLDOnGlobalNet(ctx context.Context) {

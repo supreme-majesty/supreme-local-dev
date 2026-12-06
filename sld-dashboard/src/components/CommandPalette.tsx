@@ -27,6 +27,7 @@ import {
   Bug,
   FlaskConical,
   Gauge,
+  Server,
   Activity,
   Wrench,
   FileText,
@@ -223,6 +224,15 @@ export function CommandPalette() {
       category: "navigation",
       action: () => navigate("/xray?mode=bench"),
       keywords: ["benchmark", "load", "perf", "latency", "rps", "stress"],
+    },
+    {
+      id: "nav-mocks",
+      label: "Go to Local Mock API Server",
+      description: "Stub third-party APIs on mock.sld.<tld>",
+      icon: Server,
+      category: "navigation",
+      action: () => navigate("/xray?mode=mocks"),
+      keywords: ["mock", "stub", "fake", "stripe", "paystack", "webhook", "api"],
     },
     {
       id: "nav-mail",

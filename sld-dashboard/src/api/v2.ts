@@ -688,6 +688,81 @@ export interface BundleImportResult {
   summary: string[];
 }
 
+export interface MockRoute {
+  id: string;
+  name: string;
+  enabled: boolean;
+  method: string;
+  path: string;
+  status: number;
+  delay_ms: number;
+  content_type: string;
+  headers?: Record<string, string>;
+  body: string;
+  hits: number;
+  updated_at: string;
+}
+
+export interface MockHit {
+  id: string;
+  time: string;
+  method: string;
+  path: string;
+  query?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  matched_id?: string;
+  matched_name?: string;
+  status: number;
+  duration_ms: number;
+}
+
+export interface MocksListResponse {
+  mock_host: string;
+  mock_url: string;
+  routes: MockRoute[];
+  hits: MockHit[];
+}
+
+export interface OpenAPIEndpoint {
+  method: string;
+  path: string;
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  operation_id?: string;
+  deprecated?: boolean;
+  sample_body?: string;
+}
+
+export interface OpenAPIDiscovery {
+  found: boolean;
+  source?: string;
+  spec_version?: string;
+  title?: string;
+  version?: string;
+  description?: string;
+  base_path?: string;
+  host?: string;
+  scheme?: string;
+  endpoints: OpenAPIEndpoint[];
+  error?: string;
+}
+
+export interface SoketiChannel {
+  name: string;
+  subscription_count: number;
+  user_count: number;
+}
+
+export interface SoketiOverview {
+  available: boolean;
+  error?: string;
+  app_id?: string;
+  app_key?: string;
+  channels: SoketiChannel[];
+}
+
 export class ApiError extends Error {
   status: number;
   jobId?: string;
@@ -1085,6 +1160,31 @@ export const v2 = {
   rabbitPurgeQueue: (body: { vhost?: string; name: string }) =>
     request<{ purged: boolean; name: string }>("/rabbit/queues/purge", { method: "POST", body: JSON.stringify(body) }),
 
+  soketiOverview: () => request<SoketiOverview>("/soketi/overview"),
+  soketiTrigger: (body: { channel: string; event: string; data: string }) =>
+    request<{ triggered: boolean; channel: string; event: string }>("/soketi/trigger", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  soketiStreamUrl: (channel: string) => `/api/v2/soketi/stream?channel=${encodeURIComponent(channel)}`,
+
+  mocks: () => request<MocksListResponse>("/mocks"),
+  saveMock: (body: {
+    id?: string;
+    name: string;
+    enabled?: boolean;
+    method: string;
+    path: string;
+    status: number;
+    delay_ms?: number;
+    content_type?: string;
+    headers?: Record<string, string>;
+    body: string;
+  }) => request<MockRoute>("/mocks", { method: "POST", body: JSON.stringify(body) }),
+  deleteMock: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/mocks/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  clearMockHits: () => request<{ cleared: boolean }>("/mocks/hits", { method: "DELETE" }),
+
   chaosList: () => request<{ rules: ChaosRule[] }>("/chaos"),
   projectChaos: (id: string) => request<ChaosRule>(`/projects/${encodeURIComponent(id)}/chaos`),
   setProjectChaos: (
@@ -1098,6 +1198,9 @@ export const v2 = {
       duration_minutes?: number;
     },
   ) => request<ChaosRule>(`/projects/${encodeURIComponent(id)}/chaos`, { method: "PUT", body: JSON.stringify(body) }),
+
+  projectOpenAPI: (id: string, probeLive = false) =>
+    request<OpenAPIDiscovery>(`/projects/${encodeURIComponent(id)}/openapi${probeLive ? "?probe_live=1" : ""}`),
 
   projectBundleExportUrl: (id: string, includeDb = true) =>
     `/api/v2/projects/${encodeURIComponent(id)}/bundle?include_db=${includeDb ? "1" : "0"}`,

@@ -45,6 +45,7 @@ import { ContainersHealth } from "@/components/projects/ContainersHealth";
 import { RuntimeCard } from "@/components/projects/RuntimeCard";
 import { TeamChecklistCard } from "@/components/projects/TeamChecklistCard";
 import { ChaosCard } from "@/components/projects/ChaosCard";
+import { OpenAPICard } from "@/components/projects/OpenAPICard";
 import { ProjectBundleCard } from "@/components/projects/ProjectBundleCard";
 import { CaTrustNotice, HttpsSwitch } from "@/components/projects/HttpsCard";
 import { useSetHttps } from "@/hooks/use-https";
@@ -382,6 +383,7 @@ function Overview({ project, onChanged }: { project: ProjectView; onChanged: () 
       <HttpsSection project={project} />
       <RuntimeCard project={project} onChanged={onChanged} />
       <ChaosCard project={project} />
+      <OpenAPICard project={project} />
       <ProjectBundleCard project={project} onImported={onChanged} />
       <TeamChecklistCard project={project} />
       <Section title="Apps">

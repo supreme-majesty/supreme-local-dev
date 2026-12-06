@@ -1,22 +1,39 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Search, Trash2, Send, RefreshCw, Loader2, Eraser, Inbox } from "lucide-react";
+import { Search, Trash2, Send, RefreshCw, Loader2, Eraser, Inbox, Radio, Square } from "lucide-react";
 import { v2 } from "@/api/v2";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 
+interface SoketiLiveEvent {
+  id: string;
+  time: string;
+  event: string;
+  channel: string;
+  data: unknown;
+}
+
 export function PluginInspectors({
   hasMeili,
   hasRabbit,
+  hasSoketi = false,
 }: {
   hasMeili: boolean;
   hasRabbit: boolean;
+  hasSoketi?: boolean;
 }) {
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
-  const [tab, setTab] = useState<"meili" | "rabbit">(hasMeili ? "meili" : "rabbit");
-  // Derive the active tab so stopping the currently shown plugin automatically switches to the other running one.
-  const activeTab: "meili" | "rabbit" = (tab === "meili" && hasMeili) || !hasRabbit ? "meili" : "rabbit";
+  const [tab, setTab] = useState<"meili" | "rabbit" | "soketi">(hasMeili ? "meili" : hasRabbit ? "rabbit" : "soketi");
+  // Derive the active tab so stopping the currently shown plugin automatically switches to another running one.
+  const activeTab: "meili" | "rabbit" | "soketi" =
+    (tab === "meili" && hasMeili) || (tab === "rabbit" && hasRabbit) || (tab === "soketi" && hasSoketi)
+      ? tab
+      : hasMeili
+        ? "meili"
+        : hasRabbit
+          ? "rabbit"
+          : "soketi";
 
   // Two-click confirmation for destructive Meilisearch / RabbitMQ actions.
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
@@ -60,6 +77,32 @@ export function PluginInspectors({
   const [pubPayload, setPubPayload] = useState('{"event":"test"}');
   const [publishing, setPublishing] = useState(false);
 
+  // Soketi state
+  const [soketiChannel, setSoketiChannel] = useState("orders");
+  const [soketiEvent, setSoketiEvent] = useState("OrderUpdated");
+  const [soketiData, setSoketiData] = useState('{"id":42,"status":"paid"}');
+  const [triggering, setTriggering] = useState(false);
+  const [listeningChannel, setListeningChannel] = useState<string | null>(null);
+  const [liveEvents, setLiveEvents] = useState<SoketiLiveEvent[]>([]);
+  const sseRef = useRef<EventSource | null>(null);
+
+  useEffect(
+    () => () => {
+      sseRef.current?.close();
+      sseRef.current = null;
+    },
+    [],
+  );
+
+  // Automatically close any open Soketi EventSource when Soketi is stopped.
+  useEffect(() => {
+    if (!hasSoketi && sseRef.current) {
+      sseRef.current.close();
+      sseRef.current = null;
+      setListeningChannel(null);
+    }
+  }, [hasSoketi]);
+
   const meiliQuery = useQuery({
     queryKey: ["v2", "meili", "overview"],
     queryFn: v2.meiliOverview,
@@ -74,7 +117,14 @@ export function PluginInspectors({
     refetchInterval: 15000,
   });
 
-  if (!hasMeili && !hasRabbit) return null;
+  const soketiQuery = useQuery({
+    queryKey: ["v2", "soketi", "overview"],
+    queryFn: v2.soketiOverview,
+    enabled: hasSoketi && activeTab === "soketi",
+    refetchInterval: 15000,
+  });
+
+  if (!hasMeili && !hasRabbit && !hasSoketi) return null;
 
   const indexes = meiliQuery.data?.indexes ?? [];
   const activeIndex = indexes.some((i) => i.uid === selectedIndex) ? selectedIndex : indexes[0]?.uid || "";
@@ -146,6 +196,52 @@ export function PluginInspectors({
     ]),
   );
 
+  const stopSoketiStream = () => {
+    sseRef.current?.close();
+    sseRef.current = null;
+    setListeningChannel(null);
+  };
+
+  const startSoketiStream = (channel: string) => {
+    const ch = channel.trim();
+    if (!ch) return;
+    stopSoketiStream();
+    const es = new EventSource(v2.soketiStreamUrl(ch));
+    sseRef.current = es;
+    setListeningChannel(ch);
+    es.addEventListener("message", (evt) => {
+      try {
+        const parsed = JSON.parse((evt as MessageEvent).data) as Omit<SoketiLiveEvent, "id">;
+        setLiveEvents((prev) => [{ ...parsed, id: Math.random().toString(36).slice(2, 10) }, ...prev].slice(0, 60));
+      } catch {
+        /* ignore */
+      }
+    });
+    es.onerror = () => {
+      stopSoketiStream();
+      toastError("WebSocket stream disconnected", "Check that Soketi is running and the channel is public.");
+    };
+  };
+
+  const handleSoketiTrigger = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!soketiChannel.trim() || !soketiEvent.trim()) return;
+    setTriggering(true);
+    try {
+      await v2.soketiTrigger({
+        channel: soketiChannel.trim(),
+        event: soketiEvent.trim(),
+        data: soketiData,
+      });
+      queryClient.invalidateQueries({ queryKey: ["v2", "soketi", "overview"] });
+      success("Event broadcast", `${soketiEvent} → ${soketiChannel}`);
+    } catch (err) {
+      toastError("Trigger failed", (err as Error).message);
+    } finally {
+      setTriggering(false);
+    }
+  };
+
   return (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[var(--border)] bg-[var(--background)]/40">
@@ -176,13 +272,25 @@ export function PluginInspectors({
                 🐇 RabbitMQ
               </button>
             )}
+            {hasSoketi && (
+              <button
+                type="button"
+                onClick={() => setTab("soketi")}
+                className={cn(
+                  "px-3 py-1 rounded-md font-medium transition-colors",
+                  activeTab === "soketi" ? "bg-[var(--primary)] text-primary-foreground" : "text-[var(--muted-foreground)]",
+                )}
+              >
+                🔌 Soketi
+              </button>
+            )}
           </div>
         </div>
         <button
           type="button"
           onClick={() =>
             queryClient.invalidateQueries({
-              queryKey: ["v2", activeTab === "meili" ? "meili" : "rabbit", "overview"],
+              queryKey: ["v2", activeTab, "overview"],
             })
           }
           className="p-1.5 rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -403,6 +511,136 @@ export function PluginInspectors({
                   className="w-full p-2 rounded-md bg-[var(--background)] border border-[var(--border)] text-xs font-mono"
                 />
               </form>
+            </>
+          )}
+        </div>
+      )}
+      {activeTab === "soketi" && hasSoketi && (
+        <div className="p-4 space-y-4">
+          {!soketiQuery.data?.available ? (
+            <div className="text-xs text-[var(--muted-foreground)]">
+              {soketiQuery.isLoading ? "Connecting to Soketi…" : soketiQuery.data?.error || "Soketi unavailable."}
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold">
+                  Active Channels ({soketiQuery.data.channels.length})
+                  <span className="ml-2 font-mono font-normal text-[var(--muted-foreground)]">
+                    app: {soketiQuery.data.app_id} · key: {soketiQuery.data.app_key}
+                  </span>
+                </span>
+                <div className="flex items-center gap-2">
+                  {listeningChannel ? (
+                    <button
+                      type="button"
+                      onClick={stopSoketiStream}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-500/15 text-red-300 border border-red-500/30 font-medium"
+                    >
+                      <Square size={11} /> Stop listening ({listeningChannel})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => startSoketiStream(soketiChannel)}
+                      disabled={!soketiChannel.trim()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-medium disabled:opacity-50"
+                    >
+                      <Radio size={12} /> Watch “{soketiChannel || "channel"}” live
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {soketiQuery.data.channels.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {soketiQuery.data.channels.map((ch) => (
+                    <button
+                      key={ch.name}
+                      type="button"
+                      onClick={() => setSoketiChannel(ch.name)}
+                      className={cn(
+                        "inline-flex items-center gap-2 px-3 py-1 rounded-lg border text-xs font-mono",
+                        soketiChannel === ch.name
+                          ? "bg-[var(--primary)]/15 border-[var(--primary)]/50 text-[var(--primary)]"
+                          : "bg-[var(--background)] border-[var(--border)]",
+                      )}
+                    >
+                      <span className="font-semibold">{ch.name}</span>
+                      <span className="opacity-70">{ch.subscription_count} sub(s)</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleSoketiTrigger} className="rounded-lg border border-[var(--border)] bg-[var(--background)]/40 p-3 space-y-2">
+                <div className="text-xs font-semibold">Trigger Test Broadcast Event</div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={soketiChannel}
+                    onChange={(e) => setSoketiChannel(e.target.value)}
+                    placeholder="Channel (e.g. orders)"
+                    required
+                    className="h-8 px-2.5 rounded-md bg-[var(--background)] border border-[var(--border)] text-xs font-mono"
+                  />
+                  <input
+                    type="text"
+                    value={soketiEvent}
+                    onChange={(e) => setSoketiEvent(e.target.value)}
+                    placeholder="Event name (e.g. OrderUpdated)"
+                    required
+                    className="h-8 px-2.5 rounded-md bg-[var(--background)] border border-[var(--border)] text-xs font-mono"
+                  />
+                  <button
+                    type="submit"
+                    disabled={triggering || !soketiChannel.trim() || !soketiEvent.trim()}
+                    className="h-8 px-3 rounded-md bg-[var(--primary)] text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                  >
+                    {triggering ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
+                    Broadcast Event
+                  </button>
+                </div>
+                <textarea
+                  rows={2}
+                  value={soketiData}
+                  onChange={(e) => setSoketiData(e.target.value)}
+                  className="w-full p-2 rounded-md bg-[var(--background)] border border-[var(--border)] text-xs font-mono"
+                />
+              </form>
+
+              {liveEvents.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold">Live Event Stream ({liveEvents.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => setLiveEvents([])}
+                      className="text-[var(--muted-foreground)] hover:text-red-400"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border)] divide-y divide-[var(--border)]/50 max-h-56 overflow-y-auto font-mono text-xs">
+                    {liveEvents.map((ev) => (
+                      <div key={ev.id} className="px-3 py-2 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-emerald-400 font-semibold">
+                            {ev.event}
+                            {ev.channel && <span className="ml-2 text-[var(--muted-foreground)]">@{ev.channel}</span>}
+                          </span>
+                          <span className="text-[10px] text-[var(--muted-foreground)]">
+                            {new Date(ev.time).toLocaleTimeString()}
+                          </span>
+                        </div>
+                        <pre className="text-[11px] text-[var(--muted-foreground)] whitespace-pre-wrap break-words">
+                          {typeof ev.data === "string" ? ev.data : JSON.stringify(ev.data)}
+                        </pre>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

@@ -77,10 +77,12 @@ func (s *Server) handleSetTLD(w http.ResponseWriter, r *http.Request) {
 			}
 			fmt.Fprintf(job, "[SLD] Restoring previous TLD (.%s)…\n", prevTLD)
 			_ = s.newRunner(job).Init(context.Background())
+			_ = s.syncMockRoutes(context.Background())
 			s.invalidateScan()
 			return fmt.Errorf("could not switch to .%s (restored .%s): %w", normalized, prevTLD, err)
 		}
 
+		_ = s.syncMockRoutes(ctx)
 		s.invalidateScan()
 
 		projects, scanErr := s.scan(true)

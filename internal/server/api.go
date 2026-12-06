@@ -50,12 +50,14 @@ type Server struct {
 	s3EndpointURL string      // optional test override for S3/MinIO endpoint URL
 	meiliURL         string             // optional test override for Meilisearch endpoint URL
 	rabbitURL        string             // optional test override for RabbitMQ Management URL
+	soketiURL        string             // optional test override for Soketi endpoint URL
 	chaosUpstreamURL string             // optional test override for Chaos proxy upstream URL
 	activity         *activityTracker   // router traffic per host, for auto-sleep
 	captures         *captureStore      // requests captured on Share tunnels (memory only)
 	dumps            *dumpStore         // live debug dumps from local apps (memory only)
 	wake             *autoWakeState     // Traefik fallback auto-wake state
 	chaos            *chaosState        // Traefik chaos fault/latency simulator state
+	mocks            *mockStore         // local Mock API routes + hit log
 	savedReqs     *savedRequestStore // saved API Lab / webhook requests
 	schedules     *scheduleStore     // scheduled maintenance & project tasks
 	profiles      *profileStore      // saved multi-project workspace profiles
@@ -100,6 +102,7 @@ func New(opts Options) *Server {
 	srv := &Server{opts: opts, jobs: NewJobs(), settings: settings, shareTunnels: shareTunnels, usage: &usageCache{}, activity: newActivityTracker(), captures: &captureStore{}, dumps: &dumpStore{}, wake: newAutoWakeState(), chaos: newChaosState(), savedReqs: savedReqs, schedules: schedules, profiles: profiles, alerts: newAlertStore(), metrics: newMetricsHistory(), projects: map[string]v2.ScanResult{}}
 	srv.initAutoWake()
 	srv.initChaos()
+	srv.initMocks()
 	return srv
 }
 
@@ -167,6 +170,8 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerProfiles(mux)
 	s.registerAlerts(mux)
 	s.registerChaos(mux)
+	s.registerMocks(mux)
+	s.registerOpenAPI(mux)
 	s.registerBundles(mux)
 	s.registerDoctorTools(mux)
 	s.registerMetricsHistory(mux)

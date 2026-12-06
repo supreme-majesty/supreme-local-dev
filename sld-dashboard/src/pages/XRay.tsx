@@ -20,6 +20,7 @@ import {
   Bug,
   FlaskConical,
   Gauge,
+  Server,
 } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { v2 } from "@/api/v2";
@@ -27,6 +28,7 @@ import { CaptureInspector } from "@/components/xray/CaptureInspector";
 import { DumpsInspector } from "@/components/xray/DumpsInspector";
 import { WebhookLab } from "@/components/xray/WebhookLab";
 import { BenchmarkRunner } from "@/components/xray/BenchmarkRunner";
+import { MockServerPanel } from "@/components/xray/MockServerPanel";
 import { cn } from "@/lib/utils";
 
 interface XRayLog {
@@ -79,14 +81,19 @@ export default function XRay() {
   const [searchParams, setSearchParams] = useSearchParams();
   const captureSite = searchParams.get("site") || undefined;
   const modeParam = searchParams.get("mode");
-  const mode: "http" | "database" | "captures" | "dumps" | "lab" | "bench" =
-    modeParam === "captures" || modeParam === "database" || modeParam === "dumps" || modeParam === "lab" || modeParam === "bench"
+  const mode: "http" | "database" | "captures" | "dumps" | "lab" | "bench" | "mocks" =
+    modeParam === "captures" ||
+    modeParam === "database" ||
+    modeParam === "dumps" ||
+    modeParam === "lab" ||
+    modeParam === "bench" ||
+    modeParam === "mocks"
       ? modeParam
       : "http";
-  const setMode = (next: "http" | "database" | "captures" | "dumps" | "lab" | "bench") => {
+  const setMode = (next: "http" | "database" | "captures" | "dumps" | "lab" | "bench" | "mocks") => {
     if (next === "http") {
       setSearchParams({});
-    } else if (next === "database" || next === "dumps" || next === "lab" || next === "bench") {
+    } else if (next === "database" || next === "dumps" || next === "lab" || next === "bench" || next === "mocks") {
       setSearchParams({ mode: next });
     } else {
       const nextParams: Record<string, string> = { mode: "captures" };
@@ -314,6 +321,16 @@ export default function XRay() {
             >
               <Gauge size={14} /> Bench
             </button>
+            <button
+              onClick={() => setMode("mocks")}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
+                mode === "mocks" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
+              )}
+              title="Stub local third-party APIs on mock.sld.<tld> and inspect incoming calls"
+            >
+              <Server size={14} /> Mocks
+            </button>
           </div>
 
           {/* Search */}
@@ -331,7 +348,7 @@ export default function XRay() {
             />
           </div>
 
-          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && mode !== "bench" && (
+          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && mode !== "bench" && mode !== "mocks" && (
           <>
           <div className="h-6 w-px bg-[var(--border)] mx-1" />
 
@@ -429,6 +446,8 @@ export default function XRay() {
           <WebhookLab search={search} />
         ) : mode === "bench" ? (
           <BenchmarkRunner />
+        ) : mode === "mocks" ? (
+          <MockServerPanel search={search} />
         ) : mode === "http" ? (
           <>
             {/* Main Log List */}

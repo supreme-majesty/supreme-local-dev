@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 )
 
@@ -94,3 +97,96 @@ func TestMeilisearchAndRabbitMQInspectors(t *testing.T) {
 	}
 }
 
+
+func TestSoketiInspectorOverviewAndTrigger(t *testing.T) {
+	var triggeredEvent string
+	var triggeredChannel string
+	var sawSig bool
+
+	soketi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("auth_signature") != "" && r.URL.Query().Get("auth_key") == "sld-key" {
+			sawSig = true
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/apps/sld/channels":
+			_, _ = w.Write([]byte(`{"channels":{"orders":{"subscription_count":3,"user_count":2}}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/apps/sld/events":
+			var body struct {
+				Name    string `json:"name"`
+				Channel string `json:"channel"`
+				Data    string `json:"data"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			triggeredEvent = body.Name
+			triggeredChannel = body.Channel
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer soketi.Close()
+
+	srv := New(Options{Engine: &fakeEngine{}, Env: hostenv.Host(t.TempDir())})
+	srv.soketiURL = soketi.URL
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	ovRec := httptest.NewRecorder()
+	mux.ServeHTTP(ovRec, httptest.NewRequest(http.MethodGet, "/api/v2/soketi/overview", nil))
+	if ovRec.Code != http.StatusOK || !strings.Contains(ovRec.Body.String(), `"orders"`) || !sawSig {
+		t.Fatalf("soketi overview: code=%d sig=%v body=%s", ovRec.Code, sawSig, ovRec.Body.String())
+	}
+
+	trigRec := httptest.NewRecorder()
+	mux.ServeHTTP(trigRec, httptest.NewRequest(http.MethodPost, "/api/v2/soketi/trigger", strings.NewReader(`{"channel":"orders","event":"OrderPaid","data":"{\"id\":9}"}`)))
+	if trigRec.Code != http.StatusOK || triggeredEvent != "OrderPaid" || triggeredChannel != "orders" {
+		t.Fatalf("soketi trigger: code=%d ev=%q ch=%q body=%s", trigRec.Code, triggeredEvent, triggeredChannel, trigRec.Body.String())
+	}
+}
+
+func TestSoketiLiveStreamSSE(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// 1. Send connection_established
+		_ = conn.WriteJSON(map[string]any{"event": "pusher:connection_established", "data": "{}"})
+		// 2. Read pusher:subscribe
+		var sub struct {
+			Event string `json:"event"`
+			Data  struct {
+				Channel string `json:"channel"`
+			} `json:"data"`
+		}
+		if err := conn.ReadJSON(&sub); err != nil {
+			return
+		}
+		if sub.Event == "pusher:subscribe" && sub.Data.Channel == "orders" {
+			_ = conn.WriteJSON(map[string]any{
+				"event":   "OrderShipped",
+				"channel": "orders",
+				"data":    `{"order_id":77}`,
+			})
+		}
+	}))
+	defer wsSrv.Close()
+
+	srv := New(Options{Engine: &fakeEngine{}, Env: hostenv.Host(t.TempDir())})
+	srv.soketiURL = wsSrv.URL
+	mux := http.NewServeMux()
+	srv.Register(mux)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/soketi/stream?channel=orders", nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "OrderShipped") || !strings.Contains(body, "order_id") {
+		t.Fatalf("expected OrderShipped SSE event, got code=%d body=%s", rec.Code, body)
+	}
+}

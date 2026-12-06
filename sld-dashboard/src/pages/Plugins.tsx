@@ -294,10 +294,11 @@ export default function Plugins() {
         ))}
       </div>
 
-      {/* Live Meilisearch & RabbitMQ Inspectors */}
+      {/* Live Meilisearch, RabbitMQ & Soketi Inspectors */}
       <PluginInspectors
         hasMeili={plugins.some((p) => p.id === "meilisearch" && p.status === "running")}
         hasRabbit={plugins.some((p) => p.id === "rabbitmq" && p.status === "running")}
+        hasSoketi={plugins.some((p) => p.id === "soketi" && p.status === "running")}
       />
 
       {plugins.length === 0 && (

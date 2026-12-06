@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Send,
@@ -122,6 +123,7 @@ function prettyBody(raw: string, contentType: string): string {
 }
 
 export function WebhookLab({ search }: { search: string }) {
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
 
@@ -153,13 +155,16 @@ export function WebhookLab({ search }: { search: string }) {
 
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [name, setName] = useState("");
-  const [host, setHost] = useState("");
-  const [scheme, setScheme] = useState<"http" | "https" | null>(null);
-  const [method, setMethod] = useState<string>("POST");
-  const [uri, setUri] = useState("/api/webhook");
+  const [host, setHost] = useState(() => searchParams.get("host") || "");
+  const [scheme, setScheme] = useState<"http" | "https" | null>(() => {
+    const s = searchParams.get("scheme");
+    return s === "https" || s === "http" ? s : null;
+  });
+  const [method, setMethod] = useState<string>(() => (searchParams.get("method") || "POST").toUpperCase());
+  const [uri, setUri] = useState(() => searchParams.get("uri") || "/api/webhook");
   const [contentType, setContentType] = useState("application/json");
   const [headersText, setHeadersText] = useState("Accept: application/json");
-  const [body, setBody] = useState('{\n  "event": "test"\n}');
+  const [body, setBody] = useState(() => searchParams.get("body") || '{\n  "event": "test"\n}');
   const [signProvider, setSignProvider] = useState<WebhookSignConfig["provider"]>("none");
   const [signHeader, setSignHeader] = useState("X-Webhook-Signature");
   const [signSecret, setSignSecret] = useState("");

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
@@ -157,6 +158,12 @@ func TestAutoWakeSyncAndHandler(t *testing.T) {
 	}
 	if _, err := os.Stat(wakeFile); !os.IsNotExist(err) {
 		t.Fatalf("expected %s to be removed when disabled", autoWakeFileName)
+	}
+
+	// Wait for the background wake job to finish before TempDir cleanup removes dataDir.
+	deadline := time.Now().Add(5 * time.Second)
+	for srv.jobs.Running(id.ID) != "" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

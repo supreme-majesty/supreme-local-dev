@@ -59,6 +59,10 @@ type Auth struct {
 	// chaosSecret and chaosHandler handle Traefik chaos-proxy requests exclusively.
 	chaosSecret  string
 	chaosHandler http.Handler
+
+	// mockSecret and mockHandler handle Traefik mock-API requests exclusively.
+	mockSecret  string
+	mockHandler http.Handler
 }
 
 // SetWakeHandler registers the handler for Traefik auto-wake fallback requests
@@ -76,6 +80,15 @@ func (a *Auth) SetChaosHandler(secret string, h http.Handler) {
 	a.mu.Lock()
 	a.chaosSecret = secret
 	a.chaosHandler = h
+	a.mu.Unlock()
+}
+
+// SetMockHandler registers the handler for Traefik local mock-API requests
+// carrying X-SLD-Mock matching secret.
+func (a *Auth) SetMockHandler(secret string, h http.Handler) {
+	a.mu.Lock()
+	a.mockSecret = secret
+	a.mockHandler = h
 	a.mu.Unlock()
 }
 
@@ -303,7 +316,14 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		a.mu.Lock()
 		wakeSecret, wakeHandler := a.wakeSecret, a.wakeHandler
 		chaosSecret, chaosHandler := a.chaosSecret, a.chaosHandler
+		mockSecret, mockHandler := a.mockSecret, a.mockHandler
 		a.mu.Unlock()
+		if mockHandler != nil && mockSecret != "" {
+			if hdr := r.Header.Get(mockHeader); hdr != "" && subtle.ConstantTimeCompare([]byte(hdr), []byte(mockSecret)) == 1 {
+				mockHandler.ServeHTTP(w, r)
+				return
+			}
+		}
 		if chaosHandler != nil && chaosSecret != "" {
 			if hdr := r.Header.Get(chaosHeader); hdr != "" && subtle.ConstantTimeCompare([]byte(hdr), []byte(chaosSecret)) == 1 {
 				chaosHandler.ServeHTTP(w, r)

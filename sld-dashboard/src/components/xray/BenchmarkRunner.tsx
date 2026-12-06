@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Gauge, Play, Loader2, ArrowDownRight, ArrowUpRight, AlertTriangle } from "lucide-react";
 import { v2, type BenchmarkResult } from "@/api/v2";
@@ -29,6 +30,7 @@ function DeltaBadge({ current, previous, lowerIsBetter = true, unit = "ms" }: { 
 }
 
 export function BenchmarkRunner() {
+  const [searchParams] = useSearchParams();
   const { data: projects = [] } = useQuery({
     queryKey: ["v2", "projects"],
     queryFn: () => v2.projects(),
@@ -49,15 +51,18 @@ export function BenchmarkRunner() {
     return opts;
   }, [projects]);
 
-  const [host, setHost] = useState("");
-  const [scheme, setScheme] = useState<"http" | "https" | null>(null);
-  const [method, setMethod] = useState<string>("GET");
-  const [uri, setUri] = useState("/");
+  const [host, setHost] = useState(() => searchParams.get("host") || "");
+  const [scheme, setScheme] = useState<"http" | "https" | null>(() => {
+    const s = searchParams.get("scheme");
+    return s === "https" || s === "http" ? s : null;
+  });
+  const [method, setMethod] = useState<string>(() => (searchParams.get("method") || "GET").toUpperCase());
+  const [uri, setUri] = useState(() => searchParams.get("uri") || "/");
   const [requests, setRequests] = useState(50);
   const [concurrency, setConcurrency] = useState(5);
   const [headersText, setHeadersText] = useState("");
   const [contentType, setContentType] = useState("application/json");
-  const [body, setBody] = useState("");
+  const [body, setBody] = useState(() => searchParams.get("body") || "");
 
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -171,6 +171,9 @@ func (s *Server) isKnownSLDDomain(host string) bool {
 	if target == "" {
 		return false
 	}
+	if target == mockHost() {
+		return true
+	}
 	results, err := s.scan(false)
 	if err != nil {
 		return false
