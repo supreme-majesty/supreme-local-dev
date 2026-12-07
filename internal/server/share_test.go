@@ -389,3 +389,60 @@ func TestSharePerAppTargetingInMultiAppProject(t *testing.T) {
 	}
 }
 
+func TestShareAccessGatePolicyAndNginxRendering(t *testing.T) {
+	cfg := shareTunnelConfig{
+		Mode:          shareModeQuick,
+		Capture:       true,
+		BasicAuthUser: "demo",
+		BasicAuthPass: "s3cr3t!",
+		IPAllowlist:   []string{"203.0.113.10", "198.51.100.0/24"},
+		CustomHeaders: map[string]string{"X-SLD-Env": "preview"},
+	}
+	conf := shareProxyConfigFull("shop.test", 80, 443, cfg)
+	if !strings.Contains(conf, "real_ip_header CF-Connecting-IP;") {
+		t.Errorf("missing real_ip_header:\n%s", conf)
+	}
+	if !strings.Contains(conf, "allow 203.0.113.10;") || !strings.Contains(conf, "allow 198.51.100.0/24;") || !strings.Contains(conf, "deny all;") {
+		t.Errorf("missing IP allowlist directives:\n%s", conf)
+	}
+	if !strings.Contains(conf, "location @sld_basic_auth") || !strings.Contains(conf, "error_page 401 = @sld_basic_auth;") || !strings.Contains(conf, `WWW-Authenticate 'Basic realm="SLD Share"'`) {
+		t.Errorf("missing basic auth gate:\n%s", conf)
+	}
+	if !strings.Contains(conf, `proxy_set_header X-SLD-Env "preview";`) {
+		t.Errorf("missing custom header:\n%s", conf)
+	}
+
+	// API validation & secret masking test.
+	auth, token := newAuth(t)
+	srv := New(Options{Engine: &fakeEngine{}, Env: hostenv.Host(t.TempDir()), Auth: auth, Workspaces: []string{t.TempDir()}, Version: "test"})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	h := auth.Middleware(mux)
+
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:2025"
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Reject invalid CIDR.
+	if rec := call("PUT", "/api/share/config", `{"site":"shop","mode":"quick","ip_allowlist":["not-an-ip"]}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid CIDR should return 400, got %d: %s", rec.Code, rec.Body)
+	}
+	// Reject Host header override.
+	if rec := call("PUT", "/api/share/config", `{"site":"shop","mode":"quick","custom_headers":{"Host":"evil.com"}}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("Host header override should return 400, got %d", rec.Code)
+	}
+	// Save valid policy and confirm password is never echoed back.
+	rec := call("PUT", "/api/share/config", `{"site":"shop","mode":"quick","basic_auth_user":"reviewer","basic_auth_pass":"topsecret","ip_allowlist":["203.0.113.5"],"custom_headers":{"X-Reviewer":"1"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save access gate = %d: %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "topsecret") || !strings.Contains(rec.Body.String(), `"has_basic_auth":true`) {
+		t.Fatalf("secret leaked or has_basic_auth missing: %s", rec.Body)
+	}
+}
+

@@ -75,6 +75,8 @@ type App struct {
 	Xdebug         bool              `yaml:"xdebug,omitempty"`          // php only (legacy toggle; sets debug_mode: debug)
 	DebugMode      string            `yaml:"debug_mode,omitempty"`      // off | debug | profile (php, node, python, go)
 	DebugPort      int               `yaml:"debug_port,omitempty"`      // optional debug/profiler host port (9003/9229/5678/6060)
+	PHPIni         map[string]string `yaml:"php_ini,omitempty"`         // php only: per-project php.ini overrides
+	PHPExtensions  []string          `yaml:"php_extensions,omitempty"`  // php only: extra PHP extensions to enable/install
 	Image          string            `yaml:"image,omitempty"`           // image runtime
 	Dockerfile     string            `yaml:"dockerfile,omitempty"`      // dockerfile runtime, relative to context
 	Context        string            `yaml:"context,omitempty"`         // dockerfile runtime build context

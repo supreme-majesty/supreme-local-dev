@@ -201,4 +201,15 @@ tasks:
 	if rec := call("POST", "/api/artisan/run", `{"project_path":"/elsewhere","command":"list"}`); rec.Code != 404 {
 		t.Errorf("unknown project path: %d", rec.Code)
 	}
+
+	// Running `php artisan test` via the task runner isolates DB_DATABASE=testing
+	// and unsets DATABASE_URL/DB_URL so RefreshDatabase cannot wipe the primary DB.
+	v = runJob(`{"task":"test","app":"web"}`)
+	if v.Status != JobSucceeded {
+		t.Fatalf("test task failed: %+v", v)
+	}
+	testExec := engine.execs[len(engine.execs)-1]
+	if !strings.Contains(testExec, "unset DATABASE_URL DB_URL") || !strings.Contains(testExec, "export DB_DATABASE='testing'") {
+		t.Errorf("test task was not isolated: %q", testExec)
+	}
 }

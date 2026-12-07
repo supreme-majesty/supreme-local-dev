@@ -17,6 +17,7 @@ import (
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
+	"github.com/supreme-majesty/supreme-local-dev/internal/testenv"
 	v2 "github.com/supreme-majesty/supreme-local-dev/internal/v2"
 )
 
@@ -242,11 +243,23 @@ func (s *Server) runInApp(ctx context.Context, out io.Writer, root string, cfg *
 	if !ok {
 		return errors.New("docker engine cannot run commands in containers")
 	}
-	opts := docker.ExecOptions{Cmd: []string{"sh", "-c", command}, Stdout: out, Stderr: out}
+	testDir := root
+	if cfg != nil {
+		if appName := c.Labels[docker.LabelApp]; appName != "" {
+			if a, ok := cfg.App(appName); ok && a.Path != "" && a.Path != "." {
+				testDir = filepath.Join(root, filepath.FromSlash(a.Path))
+			}
+		}
+	}
+	shellCmd, isolated, isoSummary := testenv.WrapShellCommand(testDir, command)
+	opts := docker.ExecOptions{Cmd: []string{"sh", "-c", shellCmd}, Stdout: out, Stderr: out}
 	if runsAsOwner(c) {
 		opts.User = projectOwner(root)
 		// An arbitrary UID may have no home directory in the image.
 		opts.Env = []string{"HOME=/tmp", "COMPOSER_HOME=/tmp/.composer", "npm_config_cache=/tmp/.npm"}
+	}
+	if isolated {
+		fmt.Fprintf(out, "[SLD] Test DB isolation: %s\n", isoSummary)
 	}
 	fmt.Fprintf(out, "[SLD] %s $ %s\n", c.Name, command)
 	code, err := executor.Exec(ctx, c.Name, opts)

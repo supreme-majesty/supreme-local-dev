@@ -338,7 +338,9 @@ func (s *Server) handleShareCapture(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, proxyName, _ := shareContainerNames(site)
-		conf := shareProxyConfigWithCapture(app.Domain, s.opts.Env.HTTPPort(), s.opts.Env.HTTPSPort(), req.Enabled)
+		savedCfg := s.shareTunnels.Get(site)
+		savedCfg.Capture = req.Enabled
+		conf := shareProxyConfigFull(app.Domain, s.opts.Env.HTTPPort(), s.opts.Env.HTTPSPort(), savedCfg)
 		if _, err := s.startShareProxy(ctx, site, proxyName, conf, req.Enabled); err != nil {
 			writeError(w, http.StatusInternalServerError, "capture saved, but the share proxy could not restart: "+err.Error()+" (stop and start the share)")
 			return

@@ -354,6 +354,10 @@ func (o *Orchestrator) StartProject(ctx context.Context, spec *ProjectSpec) erro
 		if err != nil {
 			return fmt.Errorf("failed to apply plan for %s: %w", p.ResourceName, err)
 		}
+		if p.Action == reconcile.ActionNoOp && p.Desired != nil && p.Desired.Service == docker.ServiceDB && spec.Config.Services.Database.Type != "" && p.Actual != nil && p.Actual.State == "running" {
+			o.ensureDatabaseExists(ctx, p.Actual.ID, spec)
+			continue
+		}
 		if containerID == "" || p.Desired == nil || p.Desired.SkipHealthWait {
 			continue
 		}
@@ -523,6 +527,7 @@ func (o *Orchestrator) planProject(spec *ProjectSpec) (*projectPlan, error) {
 		StaticImage:    StaticImage,
 		StaticConfig:   o.staticNginxConfig,
 		PHPNginxConfig: o.phpNginxConfig,
+		PHPPerfMounts:  o.phpPerfMounts,
 	}
 	for i := range cfg.Apps {
 		appPlan, err := appruntime.PlanApp(rctx, &cfg.Apps[i])
@@ -830,6 +835,11 @@ func (o *Orchestrator) buildDatabase(spec *ProjectSpec) (*reconcile.DesiredConta
 		ports = []string{o.env.PublishPort(dbCfg.ExposePort, resolveDBPort(dbCfg.Type))}
 	}
 
+	var mounts []reconcile.Mount
+	if initMount, err := o.dbInitMount(dbCfg.Type); err == nil && initMount.Target != "" {
+		mounts = append(mounts, initMount)
+	}
+
 	return &reconcile.DesiredContainer{
 		Name:        id.DBContainerName(),
 		Service:     docker.ServiceDB,
@@ -839,6 +849,7 @@ func (o *Orchestrator) buildDatabase(spec *ProjectSpec) (*reconcile.DesiredConta
 		Environment: env,
 		Ports:       ports,
 		Networks:    []string{id.NetworkName()},
+		Mounts:      mounts,
 		Volumes: []string{
 			fmt.Sprintf("%s:%s", id.DBVolumeName(), resolveDBDataDir(dbCfg.Type)),
 		},
@@ -1248,7 +1259,15 @@ func resolveDatabaseImage(dbCfg config.DatabaseConfig, spec *ProjectSpec) (strin
 	}
 }
 
-var safeSQLDBNameRe = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+var (
+	safeSQLDBNameRe = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	safeSQLUserRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+)
+
+// DefaultTestingDBName is the isolated database auto-provisioned alongside each
+// project's primary database so Laravel RefreshDatabase / PHPUnit / Pest tests
+// never touch development data.
+const DefaultTestingDBName = "testing"
 
 // resolveProjectDBName picks the project's canonical *_db database name:
 // explicit config name, else an existing *_db (or branch *_db__*) from .env,
@@ -1276,9 +1295,10 @@ func resolveProjectDBName(spec *ProjectSpec) string {
 	return project.DefaultDatabaseName(spec.Config.Name)
 }
 
-// ensureDatabaseExists makes sure the project's *_db database exists inside its
-// database container even when the data volume was previously initialized under
-// an older database name.
+// ensureDatabaseExists makes sure both the project's primary *_db database AND
+// its isolated `testing` database exist with full privileges for the project's
+// database user — even when the data volume was previously initialized before
+// the /docker-entrypoint-initdb.d script existed.
 func (o *Orchestrator) ensureDatabaseExists(ctx context.Context, containerID string, spec *ProjectSpec) {
 	execer, ok := o.engine.(docker.Executor)
 	if !ok {
@@ -1294,18 +1314,28 @@ func (o *Orchestrator) ensureDatabaseExists(ctx context.Context, containerID str
 
 	switch strings.ToLower(spec.Config.Services.Database.Type) {
 	case "mysql", "mariadb":
-		sqlStmt := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`;", dbName)
-		if safeSQLDBNameRe.MatchString(dbUser) {
-			sqlStmt += fmt.Sprintf(" GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'; FLUSH PRIVILEGES;", dbName, dbUser)
+		sqlStmt := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`; CREATE DATABASE IF NOT EXISTS `%s`;", dbName, DefaultTestingDBName)
+		if safeSQLUserRe.MatchString(dbUser) {
+			sqlStmt += fmt.Sprintf(
+				" GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'; FLUSH PRIVILEGES;",
+				dbName, dbUser, DefaultTestingDBName, dbUser,
+			)
 		}
-		script := `cli=mysql; command -v mariadb >/dev/null 2>&1 && cli=mariadb; "$cli" -u root -p"$MYSQL_ROOT_PASSWORD" -e "$1"`
+		script := `cli=mysql; command -v mariadb >/dev/null 2>&1 && cli=mariadb; pw="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; "$cli" -u root -p"$pw" -e "$1"`
 		_, _ = execer.Exec(ectx, containerID, docker.ExecOptions{
 			Cmd: []string{"sh", "-c", script, "sh", sqlStmt},
 		})
 	case "postgres", "postgresql":
-		script := fmt.Sprintf(`psql -U "$POSTGRES_USER" -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='%s'" | grep -q 1 || psql -U "$POSTGRES_USER" -d postgres -c 'CREATE DATABASE "%s"'`, dbName, dbName)
+		dbs := []string{dbName, DefaultTestingDBName}
+		var parts []string
+		for _, target := range dbs {
+			parts = append(parts,
+				fmt.Sprintf(`(psql -U "$POSTGRES_USER" -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='%s'" | grep -q 1 || psql -U "$POSTGRES_USER" -d postgres -c 'CREATE DATABASE "%s"')`, target, target),
+				fmt.Sprintf(`psql -U "$POSTGRES_USER" -d postgres -c 'GRANT ALL PRIVILEGES ON DATABASE "%s" TO "'"$POSTGRES_USER"'"'`, target),
+			)
+		}
 		_, _ = execer.Exec(ectx, containerID, docker.ExecOptions{
-			Cmd: []string{"sh", "-c", script},
+			Cmd: []string{"sh", "-c", strings.Join(parts, " && ")},
 		})
 	}
 }

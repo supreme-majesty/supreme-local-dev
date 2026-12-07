@@ -339,12 +339,23 @@ export interface SavedAPIRequest {
   updated_at: string;
 }
 
+export interface RayLock {
+  hash: string;
+  label?: string;
+  active: boolean;
+  stop_execution: boolean;
+  created_at: string;
+}
+
 export interface DumpEntry {
   id: string;
+  uuid?: string;
   time: string;
   project?: string;
   label?: string;
   color?: string;
+  payload_type?: string;
+  lock_hash?: string;
   file?: string;
   line?: number;
   payload: unknown;
@@ -352,8 +363,10 @@ export interface DumpEntry {
 
 export interface DumpsListResponse {
   dumps: DumpEntry[];
+  active_locks?: RayLock[];
   dump_key: string;
   ingest_url: string;
+  ray_url?: string;
 }
 
 export interface ShareCapture {
@@ -605,6 +618,9 @@ export interface AppRuntimeView {
   debug_port?: number;
   memory?: string;
   cpus?: number;
+  php_ini?: Record<string, string>;
+  php_extensions?: string[];
+  available_php_extensions?: string[];
   supports_version: boolean;
   supports_xdebug: boolean;
   supports_debug?: boolean;
@@ -1389,6 +1405,11 @@ export const v2 = {
     request<{ success: boolean }>(`/dumps${project ? `?project=${encodeURIComponent(project)}` : ""}`, {
       method: "DELETE",
     }),
+  releaseRayLock: (hash: string, stop_execution = false) =>
+    request<{ ok: boolean; released: boolean; hash: string; stop_execution: boolean }>(
+      `/dumps/locks/${encodeURIComponent(hash)}/release`,
+      { method: "POST", body: JSON.stringify({ stop_execution }) },
+    ),
 
   mailSummary: () => request<MailSummary>("/mail/summary"),
   mailMessages: (opts?: { limit?: number; start?: number; query?: string }) => {
@@ -1432,6 +1453,8 @@ export const v2 = {
       debug_port?: number;
       memory?: string;
       cpus?: number;
+      php_ini?: Record<string, string>;
+      php_extensions?: string[];
     },
   ) =>
     request<{ apps: AppRuntimeView[]; job?: JobView }>(`/projects/${encodeURIComponent(id)}/runtime`, {
@@ -1654,6 +1677,81 @@ export const v2 = {
     return request<SecurityRadarResponse>(`/security/radar${qs ? `?${qs}` : ""}`);
   },
   launcher: () => request<LauncherResponse>("/launcher"),
+
+  // Phase P5: DB Studio Pro (Staged Diff Commit, Schema Diff, SQLite, Saved Queries), Structured App Logs, REPL
+  savedSQLQueries: (project?: string) =>
+    request<{ queries: SavedSQLQuery[] }>(`/db/saved-queries${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+  saveSQLQuery: (body: Omit<SavedSQLQuery, "id" | "updated_at"> & { id?: string }) =>
+    request<SavedSQLQuery>("/db/saved-queries", { method: "POST", body: JSON.stringify(body) }),
+  deleteSavedSQLQuery: (id: string) =>
+    request<{ deleted: boolean; id: string }>(`/db/saved-queries/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  dbCommitEdits: (
+    id: string,
+    body: {
+      container?: string;
+      database?: string;
+      engine?: string;
+      preview?: boolean;
+      read_only?: boolean;
+      operations: StagedEditOp[];
+    },
+  ) =>
+    request<{
+      preview?: boolean;
+      committed?: boolean;
+      engine: string;
+      database?: string;
+      statements: string[];
+      transaction_sql: string;
+      operation_count: number;
+    }>(`/projects/${encodeURIComponent(id)}/db/commit-edits`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dbSchemaDiff: (id: string, body: { container?: string; source_db: string; target_db: string }) =>
+    request<SchemaDiffResult>(`/projects/${encodeURIComponent(id)}/db/schema-diff`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dbSqliteFiles: (id: string) =>
+    request<{ sqlite_available: boolean; files: SQLiteFileInfo[] }>(`/projects/${encodeURIComponent(id)}/db/sqlite`),
+  dbSqliteQuery: (id: string, body: { path: string; sql: string; read_only?: boolean }) =>
+    request<{ columns: string[]; rows: Record<string, unknown>[]; row_count: number; duration_ms: number }>(
+      `/projects/${encodeURIComponent(id)}/db/sqlite/query`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  projectAppLogs: (id: string, opts?: { file?: string; level?: string; limit?: number }) => {
+    const p = new URLSearchParams();
+    if (opts?.file) p.set("file", opts.file);
+    if (opts?.level) p.set("level", opts.level);
+    if (opts?.limit) p.set("limit", String(opts.limit));
+    const qs = p.toString();
+    return request<StructuredAppLogsResponse>(`/projects/${encodeURIComponent(id)}/app-logs${qs ? `?${qs}` : ""}`);
+  },
+  truncateProjectAppLog: (id: string, file: string) =>
+    request<{ truncated: boolean; file: string }>(
+      `/projects/${encodeURIComponent(id)}/app-logs?file=${encodeURIComponent(file)}`,
+      { method: "DELETE" },
+    ),
+
+  replEval: (id: string, body: { app?: string; mode: string; code: string }) =>
+    request<ReplEvalResult>(`/projects/${encodeURIComponent(id)}/repl/eval`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  replSnippets: (id: string) =>
+    request<{ snippets: ReplSnippet[] }>(`/projects/${encodeURIComponent(id)}/repl/snippets`),
+  saveReplSnippet: (id: string, body: { id?: string; name: string; mode: string; code: string }) =>
+    request<ReplSnippet>(`/projects/${encodeURIComponent(id)}/repl/snippets`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteReplSnippet: (id: string, sid: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/projects/${encodeURIComponent(id)}/repl/snippets/${encodeURIComponent(sid)}`,
+      { method: "DELETE" },
+    ),
 
   /** Streams a job's output; returns a function that stops listening. */
   followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {
@@ -2089,4 +2187,94 @@ export interface LauncherResponse {
     configured: boolean;
   }[];
   quick_links: { label: string; path: string }[];
+}
+
+export interface SavedSQLQuery {
+  id: string;
+  name: string;
+  project?: string;
+  database?: string;
+  engine?: string;
+  sql: string;
+  description?: string;
+  updated_at: string;
+}
+
+export interface StagedEditOp {
+  op: "update" | "insert" | "delete";
+  table: string;
+  set?: Record<string, unknown>;
+  where?: Record<string, unknown>;
+  values?: Record<string, unknown>;
+}
+
+export interface SchemaDiffResult {
+  engine: string;
+  source_db: string;
+  target_db: string;
+  added_tables: string[];
+  removed_tables: string[];
+  column_diffs: {
+    table: string;
+    column: string;
+    kind: "added" | "removed" | "modified";
+    sql: string;
+  }[];
+  migration_sql: string;
+  in_sync: boolean;
+}
+
+export interface SQLiteFileInfo {
+  path: string;
+  size: number;
+  mod_time: string;
+  tables: string[];
+}
+
+export interface StructuredLogEntry {
+  id: string;
+  timestamp?: string;
+  channel?: string;
+  level: "error" | "warning" | "info" | "debug";
+  message: string;
+  exception?: string;
+  file?: string;
+  line?: number;
+  workspace_file?: string;
+  host_file?: string;
+  stack_frames?: {
+    index: number;
+    file: string;
+    line?: number;
+    call?: string;
+    workspace_file?: string;
+    host_file?: string;
+  }[];
+  raw?: string;
+}
+
+export interface StructuredAppLogsResponse {
+  files: { path: string; size: number; updated_at: string }[];
+  selected_file: string;
+  truncated?: boolean;
+  counts: { error: number; warning: number; info: number; debug: number };
+  entries: StructuredLogEntry[];
+}
+
+export interface ReplEvalResult {
+  container: string;
+  mode: string;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+}
+
+export interface ReplSnippet {
+  id: string;
+  project: string;
+  name: string;
+  mode: string;
+  code: string;
+  updated_at: string;
 }

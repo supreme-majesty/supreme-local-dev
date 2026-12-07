@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bug, CheckCircle2, Copy, Cpu, Download, Flame, Loader2, Trash2 } from "lucide-react";
+import { Bug, CheckCircle2, Copy, Cpu, Download, Flame, Loader2, SlidersHorizontal, Trash2 } from "lucide-react";
 import { v2, type AppRuntimeView, type ProjectView } from "@/api/v2";
 import { JobConsole } from "@/components/projects/JobConsole";
 import { useToast } from "@/hooks/useToast";
@@ -18,6 +18,9 @@ export function RuntimeCard({ project, onChanged }: Props) {
   const [job, setJob] = useState<{ id: string; title: string } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showIdeHelp, setShowIdeHelp] = useState<string | null>(null);
+  const [showPhpPanel, setShowPhpPanel] = useState<string | null>(null);
+  const [iniDrafts, setIniDrafts] = useState<Record<string, Record<string, string>>>({});
+  const [extDrafts, setExtDrafts] = useState<Record<string, string[]>>({});
 
   const { data } = useQuery({
     queryKey: ["v2", "runtime", project.id],
@@ -35,7 +38,16 @@ export function RuntimeCard({ project, onChanged }: Props) {
 
   const updateApp = async (
     app: AppRuntimeView,
-    patch: { version?: string; xdebug?: boolean; debug_mode?: "off" | "debug" | "profile"; debug_port?: number; memory?: string; cpus?: number },
+    patch: {
+      version?: string;
+      xdebug?: boolean;
+      debug_mode?: "off" | "debug" | "profile";
+      debug_port?: number;
+      memory?: string;
+      cpus?: number;
+      php_ini?: Record<string, string>;
+      php_extensions?: string[];
+    },
     label: string,
   ) => {
     setBusyApp(app.name);
@@ -234,8 +246,119 @@ export function RuntimeCard({ project, onChanged }: Props) {
                       </label>
                     </>
                   )}
+                  {app.runtime === "php" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (showPhpPanel === app.name) {
+                          setShowPhpPanel(null);
+                        } else {
+                          setIniDrafts((d) => ({ ...d, [app.name]: { ...(app.php_ini ?? {}) } }));
+                          setExtDrafts((d) => ({ ...d, [app.name]: [...(app.php_extensions ?? [])] }));
+                          setShowPhpPanel(app.name);
+                        }
+                      }}
+                      className={cn(
+                        "inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs border transition-colors",
+                        showPhpPanel === app.name
+                          ? "border-blue-500/40 bg-blue-500/15 text-blue-300"
+                          : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                      )}
+                    >
+                      <SlidersHorizontal size={12} /> php.ini &amp; Exts
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {app.runtime === "php" && showPhpPanel === app.name && (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-3 text-xs">
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                    {[
+                      ["memory_limit", "Memory Limit", "512M"],
+                      ["upload_max_filesize", "Upload Max", "64M"],
+                      ["post_max_size", "Post Max", "64M"],
+                      ["max_execution_time", "Max Exec (s)", "120"],
+                      ["max_input_vars", "Max Input Vars", "3000"],
+                      ["date.timezone", "Timezone", "UTC"],
+                    ].map(([key, label, ph]) => (
+                      <label key={key} className="space-y-1">
+                        <span className="text-[11px] text-[var(--muted-foreground)] block">{label}</span>
+                        <input
+                          value={iniDrafts[app.name]?.[key] ?? ""}
+                          placeholder={ph}
+                          onChange={(e) =>
+                            setIniDrafts((prev) => ({
+                              ...prev,
+                              [app.name]: { ...(prev[app.name] ?? {}), [key]: e.target.value },
+                            }))
+                          }
+                          className="w-full h-7 rounded border border-[var(--border)] bg-[var(--card)] px-2 font-mono text-xs"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-[var(--muted-foreground)] block">PHP Extensions</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(app.available_php_extensions ?? ["redis", "imagick", "gd", "intl", "bcmath", "zip", "opcache", "exif", "pcntl", "pdo_mysql", "pdo_pgsql"]).map((ext) => {
+                        const active = (extDrafts[app.name] ?? []).includes(ext);
+                        return (
+                          <button
+                            key={ext}
+                            type="button"
+                            onClick={() =>
+                              setExtDrafts((prev) => {
+                                const cur = prev[app.name] ?? [];
+                                return {
+                                  ...prev,
+                                  [app.name]: cur.includes(ext) ? cur.filter((x) => x !== ext) : [...cur, ext],
+                                };
+                              })
+                            }
+                            className={cn(
+                              "px-2 py-0.5 rounded-full border font-mono text-[11px] transition-colors",
+                              active
+                                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                                : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                            )}
+                          >
+                            {active ? "✓ " : "+ "}
+                            {ext}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowPhpPanel(null)}
+                      className="px-2.5 py-1 rounded text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        updateApp(
+                          app,
+                          {
+                            php_ini: iniDrafts[app.name] ?? {},
+                            php_extensions: extDrafts[app.name] ?? [],
+                          },
+                          "php.ini & extensions updated",
+                        );
+                        setShowPhpPanel(null);
+                      }}
+                      className="px-3 py-1 rounded-md text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)] disabled:opacity-50"
+                    >
+                      Save &amp; Apply
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {(app.supports_debug || app.supports_xdebug) && activeMode !== "off" && (
                 <div className="rounded-md border border-amber-500/25 bg-amber-500/5 px-3 py-2 text-xs space-y-2">

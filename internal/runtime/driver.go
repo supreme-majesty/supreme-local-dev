@@ -45,6 +45,9 @@ type Context struct {
 	// X-Forwarded-Proto from SLD's router sets FastCGI HTTPS=on and SERVER_PORT=443
 	// even on already-published sld-nginx images.
 	PHPNginxConfig func() (reconcile.Mount, error)
+	// PHPPerfMounts returns read-only OPcache, PHP-FPM pool, and dynamic Xdebug
+	// mounts applied to PHP-FPM containers (even on already-published sld-php images).
+	PHPPerfMounts func(debugActive bool) ([]reconcile.Mount, error)
 }
 
 // Build describes an image to build from the project before containers start.

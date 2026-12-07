@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
@@ -183,4 +184,144 @@ func (o *Orchestrator) phpNginxConfig() (reconcile.Mount, error) {
 		}
 	}
 	return o.env.MountFor(dir, "/etc/nginx/templates", true)
+}
+
+const mysqlTestingInitScript = `#!/bin/sh
+set -e
+cli=mysql
+command -v mariadb >/dev/null 2>&1 && cli=mariadb
+pw="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"
+user="${MYSQL_USER:-$MARIADB_USER}"
+"$cli" -u root -p"$pw" -e "CREATE DATABASE IF NOT EXISTS ` + "`testing`" + `;"
+if [ -n "$user" ]; then
+    "$cli" -u root -p"$pw" -e "GRANT ALL PRIVILEGES ON ` + "`testing`" + `.* TO '${user}'@'%'; FLUSH PRIVILEGES;"
+fi
+`
+
+const postgresTestingInitScript = `#!/bin/sh
+set -e
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "postgres" <<-EOSQL
+    SELECT 'CREATE DATABASE testing'
+    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'testing')\gexec
+    GRANT ALL PRIVILEGES ON DATABASE testing TO "$POSTGRES_USER";
+EOSQL
+`
+
+// dbInitMount writes a /docker-entrypoint-initdb.d/ script into SLD's data
+// directory so newly initialized MySQL, MariaDB, and PostgreSQL containers
+// automatically provision a dedicated `testing` database with full privileges
+// for the project's database user.
+func (o *Orchestrator) dbInitMount(dbType string) (reconcile.Mount, error) {
+	var subdir, content string
+	switch strings.ToLower(dbType) {
+	case "postgres", "postgresql":
+		subdir = "db-init-postgres"
+		content = postgresTestingInitScript
+	case "mysql", "mariadb":
+		subdir = "db-init-mysql"
+		content = mysqlTestingInitScript
+	default:
+		return reconcile.Mount{}, nil
+	}
+	dir := filepath.Join(o.env.DataDir(), subdir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return reconcile.Mount{}, err
+	}
+	path := filepath.Join(dir, "99-sld-testing.sh")
+	if existing, err := os.ReadFile(path); err != nil || string(existing) != content {
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			return reconcile.Mount{}, fmt.Errorf("failed to write database init script: %w", err)
+		}
+	}
+	return o.env.MountFor(dir, "/docker-entrypoint-initdb.d", true)
+}
+
+// phpOpcacheIni is mounted into PHP containers at
+// /usr/local/etc/php/conf.d/90-sld-opcache.ini so both freshly built and
+// already-published insightifytech/sld-php:* images get tuned OPcache and
+// realpath_cache defaults (eliminating multi-second stat() storms on Windows
+// and macOS Docker Desktop bind mounts). Overridable via OPCACHE_* / PHP_* env
+// vars or .sld/config.yaml php_ini (which mounts at 99-sld-custom.ini).
+const phpOpcacheIni = `; SLD tuned development defaults (override via env vars or .sld/config.yaml php_ini)
+opcache.enable=1
+opcache.enable_cli=0
+opcache.memory_consumption=${OPCACHE_MEMORY_CONSUMPTION}
+opcache.interned_strings_buffer=${OPCACHE_INTERNED_STRINGS_BUFFER}
+opcache.max_accelerated_files=${OPCACHE_MAX_ACCELERATED_FILES}
+opcache.validate_timestamps=${OPCACHE_VALIDATE_TIMESTAMPS}
+opcache.revalidate_freq=${OPCACHE_REVALIDATE_FREQ}
+opcache.enable_file_override=${OPCACHE_ENABLE_FILE_OVERRIDE}
+opcache.fast_shutdown=1
+realpath_cache_size=${PHP_REALPATH_CACHE_SIZE}
+realpath_cache_ttl=${PHP_REALPATH_CACHE_TTL}
+`
+
+const phpFPMPoolConf = `; SLD tuned PHP-FPM pool defaults (override via PHP_FPM_PM_* env vars)
+[www]
+pm = dynamic
+pm.max_children = ${PHP_FPM_PM_MAX_CHILDREN}
+pm.start_servers = ${PHP_FPM_PM_START_SERVERS}
+pm.min_spare_servers = ${PHP_FPM_PM_MIN_SPARE_SERVERS}
+pm.max_spare_servers = ${PHP_FPM_PM_MAX_SPARE_SERVERS}
+pm.max_requests = 500
+`
+
+const phpXdebugDisabledIni = `; Xdebug extension is disabled while debug_mode is off (zero idle overhead)
+`
+
+const phpXdebugEnabledIni = `; Xdebug enabled dynamically by SLD (debug_mode=debug or profile)
+zend_extension=xdebug.so
+xdebug.mode=${XDEBUG_MODE}
+xdebug.start_with_request=yes
+xdebug.client_host=host.docker.internal
+`
+
+// phpPerfMounts writes tuned OPcache, PHP-FPM pool, and dynamic Xdebug config
+// files into SLD's data directory and returns read-only mounts for PHP-FPM
+// containers.
+func (o *Orchestrator) phpPerfMounts(debugActive bool) ([]reconcile.Mount, error) {
+	dir := filepath.Join(o.env.DataDir(), "php-perf")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	writeIfChanged := func(name, content string) (string, error) {
+		p := filepath.Join(dir, name)
+		if existing, err := os.ReadFile(p); err != nil || string(existing) != content {
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				return "", fmt.Errorf("failed to write %s: %w", name, err)
+			}
+		}
+		return p, nil
+	}
+
+	opcachePath, err := writeIfChanged("90-sld-opcache.ini", phpOpcacheIni)
+	if err != nil {
+		return nil, err
+	}
+	fpmPath, err := writeIfChanged("zz-sld-pool.conf", phpFPMPoolConf)
+	if err != nil {
+		return nil, err
+	}
+	xdebugName, xdebugContent := "xdebug-off.ini", phpXdebugDisabledIni
+	if debugActive {
+		xdebugName, xdebugContent = "xdebug-on.ini", phpXdebugEnabledIni
+	}
+	xdebugPath, err := writeIfChanged(xdebugName, xdebugContent)
+	if err != nil {
+		return nil, err
+	}
+
+	opcacheMount, err := o.env.MountFor(opcachePath, "/usr/local/etc/php/conf.d/90-sld-opcache.ini", true)
+	if err != nil {
+		return nil, err
+	}
+	fpmMount, err := o.env.MountFor(fpmPath, "/usr/local/etc/php-fpm.d/zz-sld-pool.conf", true)
+	if err != nil {
+		return nil, err
+	}
+	xdebugMount, err := o.env.MountFor(xdebugPath, "/usr/local/etc/php/conf.d/docker-php-ext-xdebug.ini", true)
+	if err != nil {
+		return nil, err
+	}
+	return []reconcile.Mount{opcacheMount, fpmMount, xdebugMount}, nil
 }

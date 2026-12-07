@@ -5,7 +5,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -71,20 +73,36 @@ var (
 // names it: "C:\Users\me\app", "/run/desktop/mnt/host/c/Users/me/app",
 // "\\wsl$\Ubuntu\home\me\app" or "/home/me/app".
 func editorLink(ed editorScheme, hostPath string) string {
+	return editorLinkWithLine(ed, hostPath, 0)
+}
+
+func editorLinkWithLine(ed editorScheme, hostPath string, line int) string {
 	p := strings.ReplaceAll(hostPath, `\`, "/")
+	var link string
 	if m := wslShare.FindStringSubmatch(p); m != nil {
 		rest := m[2]
 		if rest == "" {
 			rest = "/"
 		}
 		if ed.wsl != nil {
-			return ed.wsl(m[1], rest)
+			link = ed.wsl(m[1], rest)
 		}
 	}
-	if m := desktopMount.FindStringSubmatch(p); m != nil {
-		p = strings.ToUpper(m[1]) + ":" + m[2]
+	if link == "" {
+		if m := desktopMount.FindStringSubmatch(p); m != nil {
+			p = strings.ToUpper(m[1]) + ":" + m[2]
+		}
+		link = ed.build(p)
 	}
-	return ed.build(p)
+	if line > 0 {
+		switch ed.ID {
+		case "phpstorm", "idea", "webstorm", "pycharm", "sublime":
+			link += "&line=" + strconv.Itoa(line)
+		default:
+			link += ":" + strconv.Itoa(line)
+		}
+	}
+	return link
 }
 
 // handleEditors lists editors: GET /api/system/editors.
@@ -92,26 +110,45 @@ func (s *Server) handleEditors(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, editorSchemes)
 }
 
-// handleOpenEditor returns the link that opens a project folder in an editor:
-// POST /api/system/open-editor {path, editor} -> {success, url}. The dashboard
+// handleOpenEditor returns the link that opens a project folder or file:line in an editor:
+// POST /api/system/open-editor {path, editor, line, project} -> {success, url}. The dashboard
 // navigates to it.
 func (s *Server) handleOpenEditor(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path   string `json:"path"`
-		Editor string `json:"editor"`
+		Path    string `json:"path"`
+		Editor  string `json:"editor"`
+		Line    int    `json:"line"`
+		Project string `json:"project"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&body); err != nil || body.Path == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&body); err != nil || strings.TrimSpace(body.Path) == "" {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	path, err := s.inWorkspace(body.Path)
+	reqPath := strings.TrimSpace(body.Path)
+	// Map container-side /app/... or project-relative paths when project is provided.
+	if body.Project != "" {
+		if projRoot := s.resolveProjectRootByIDOrName(body.Project); projRoot != "" {
+			if rel, ok := strings.CutPrefix(reqPath, "/app/"); ok {
+				reqPath = filepath.Join(projRoot, filepath.FromSlash(rel))
+			} else if rel, ok := strings.CutPrefix(reqPath, "/var/www/html/"); ok {
+				reqPath = filepath.Join(projRoot, filepath.FromSlash(rel))
+			} else if !filepath.IsAbs(reqPath) {
+				reqPath = filepath.Join(projRoot, filepath.FromSlash(reqPath))
+			}
+		}
+	}
+	path, err := s.inWorkspace(reqPath)
 	if err != nil {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	wantedEditor := strings.TrimSpace(body.Editor)
+	if wantedEditor == "" && s.settings != nil {
+		wantedEditor = s.settings.Get().DefaultEditor
+	}
 	ed := editorSchemes[0]
 	for _, e := range editorSchemes {
-		if e.ID == body.Editor {
+		if e.ID == wantedEditor {
 			ed = e
 		}
 	}
@@ -124,5 +161,30 @@ func (s *Server) handleOpenEditor(w http.ResponseWriter, r *http.Request) {
 		}
 		hostPath = hp
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "url": editorLink(ed, hostPath), "host_path": hostPath})
+	if body.Line < 0 {
+		body.Line = 0
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"url":       editorLinkWithLine(ed, hostPath, body.Line),
+		"host_path": hostPath,
+	})
+}
+
+func (s *Server) resolveProjectRootByIDOrName(projectRef string) string {
+	ref := strings.TrimSpace(projectRef)
+	if ref == "" {
+		return ""
+	}
+	if p, ok := s.lookup(ref); ok {
+		return p.Root
+	}
+	if results, err := s.scan(false); err == nil {
+		for _, res := range results {
+			if strings.EqualFold(res.Name, ref) || strings.EqualFold(filepath.Base(res.Root), ref) {
+				return res.Root
+			}
+		}
+	}
+	return ""
 }

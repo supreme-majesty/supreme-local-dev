@@ -106,6 +106,22 @@ apps:
 		t.Fatalf("PUT resource limits = %d: %s", rec.Code, rec.Body)
 	}
 
+	// PHP php_ini and php_extensions save cleanly and reject invalid keys/extensions.
+	rec = call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"web","php_ini":{"memory_limit":"512M","upload_max_filesize":"64M"},"php_extensions":["redis","imagick"]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT php_ini/php_extensions = %d: %s", rec.Code, rec.Body)
+	}
+	raw, _ = os.ReadFile(filepath.Join(ws, "shop", ".sld", "config.yaml"))
+	if !strings.Contains(string(raw), "memory_limit: 512M") || !strings.Contains(string(raw), "imagick") {
+		t.Errorf("config missing php_ini or php_extensions:\n%s", raw)
+	}
+	if rec := call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"web","php_ini":{"auto_prepend_file":"/etc/passwd"}}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("disallowed php_ini key = %d, want 400", rec.Code)
+	}
+	if rec := call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"frontend","php_extensions":["redis"]}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("php_extensions on node = %d, want 400", rec.Code)
+	}
+
 	// Node debug_mode ("profile") saves cleanly, creates .sld/profiles, and does NOT report xdebug:true.
 	rec = call("PUT", "/api/v2/projects/"+projID.ID+"/runtime", `{"app":"frontend","debug_mode":"profile"}`)
 	if rec.Code != http.StatusOK {

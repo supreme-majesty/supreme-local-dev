@@ -12,11 +12,13 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -87,7 +89,7 @@ type tunnelView struct {
 }
 
 // shareTunnelConfig holds a project's saved Share configuration in
-// <data>/share-tunnels.json (0600). Token is never returned in API responses.
+// <data>/share-tunnels.json (0600). Token & BasicAuthPass are never returned in API responses.
 type shareTunnelConfig struct {
 	Mode      string `json:"mode"`
 	PublicURL string `json:"public_url,omitempty"`
@@ -95,19 +97,30 @@ type shareTunnelConfig struct {
 	// Capture records request bodies and webhook headers passing through the
 	// share proxy (in memory only) for X-Ray replay.
 	Capture bool `json:"capture,omitempty"`
+	// Phase P5: ngrok Pro-style Tunnel Access Gate (Basic Auth, IP Allowlist, Custom Headers).
+	BasicAuthUser string            `json:"basic_auth_user,omitempty"`
+	BasicAuthPass string            `json:"basic_auth_pass,omitempty"`
+	IPAllowlist   []string          `json:"ip_allowlist,omitempty"`
+	CustomHeaders map[string]string `json:"custom_headers,omitempty"`
 }
 
 // shareConfigView is the safe API view of a project's Share configuration.
 type shareConfigView struct {
-	SiteName   string `json:"site_name"`
-	AppName    string `json:"app_name,omitempty"`
-	Domain     string `json:"domain,omitempty"`
-	Mode       string `json:"mode"`
-	PublicURL  string `json:"public_url,omitempty"`
-	HasToken   bool   `json:"has_token"`
-	ServiceURL string `json:"service_url"`
-	Capture    bool   `json:"capture"`
+	SiteName      string            `json:"site_name"`
+	AppName       string            `json:"app_name,omitempty"`
+	Domain        string            `json:"domain,omitempty"`
+	Mode          string            `json:"mode"`
+	PublicURL     string            `json:"public_url,omitempty"`
+	HasToken      bool              `json:"has_token"`
+	ServiceURL    string            `json:"service_url"`
+	Capture       bool              `json:"capture"`
+	HasBasicAuth  bool              `json:"has_basic_auth,omitempty"`
+	BasicAuthUser string            `json:"basic_auth_user,omitempty"`
+	IPAllowlist   []string          `json:"ip_allowlist,omitempty"`
+	CustomHeaders map[string]string `json:"custom_headers,omitempty"`
 }
+
+var shareHeaderNameRe = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
 
 type shareTunnelStore struct {
 	path  string
@@ -361,14 +374,18 @@ func (s *Server) handleShareConfigs(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _, svcURL := shareContainerNames(name)
 		out = append(out, shareConfigView{
-			SiteName:   name,
-			AppName:    meta.appName,
-			Domain:     meta.domain,
-			Mode:       mode,
-			PublicURL:  cfg.PublicURL,
-			HasToken:   cfg.Token != "",
-			Capture:    cfg.Capture,
-			ServiceURL: svcURL,
+			SiteName:      name,
+			AppName:       meta.appName,
+			Domain:        meta.domain,
+			Mode:          mode,
+			PublicURL:     cfg.PublicURL,
+			HasToken:      cfg.Token != "",
+			Capture:       cfg.Capture,
+			ServiceURL:    svcURL,
+			HasBasicAuth:  cfg.BasicAuthUser != "" && cfg.BasicAuthPass != "",
+			BasicAuthUser: cfg.BasicAuthUser,
+			IPAllowlist:   cfg.IPAllowlist,
+			CustomHeaders: cfg.CustomHeaders,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SiteName < out[j].SiteName })
@@ -377,13 +394,18 @@ func (s *Server) handleShareConfigs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Site       string `json:"site"`
-		Mode       string `json:"mode"`
-		PublicURL  string `json:"public_url"`
-		Token      string `json:"token"`
-		ClearToken bool   `json:"clear_token"`
+		Site           string             `json:"site"`
+		Mode           string             `json:"mode"`
+		PublicURL      string             `json:"public_url"`
+		Token          string             `json:"token"`
+		ClearToken     bool               `json:"clear_token"`
+		BasicAuthUser  *string            `json:"basic_auth_user"`
+		BasicAuthPass  *string            `json:"basic_auth_pass"`
+		ClearBasicAuth bool               `json:"clear_basic_auth"`
+		IPAllowlist    *[]string          `json:"ip_allowlist"`
+		CustomHeaders  *map[string]string `json:"custom_headers"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
@@ -410,10 +432,84 @@ func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 
 	existing := s.shareTunnels.Get(site)
 	next := shareTunnelConfig{
-		Mode:      mode,
-		PublicURL: existing.PublicURL,
-		Token:     existing.Token,
-		Capture:   existing.Capture,
+		Mode:          mode,
+		PublicURL:     existing.PublicURL,
+		Token:         existing.Token,
+		Capture:       existing.Capture,
+		BasicAuthUser: existing.BasicAuthUser,
+		BasicAuthPass: existing.BasicAuthPass,
+		IPAllowlist:   existing.IPAllowlist,
+		CustomHeaders: existing.CustomHeaders,
+	}
+
+	if req.ClearBasicAuth {
+		next.BasicAuthUser = ""
+		next.BasicAuthPass = ""
+	} else {
+		if req.BasicAuthUser != nil {
+			u := strings.TrimSpace(*req.BasicAuthUser)
+			if strings.ContainsAny(u, ":\r\n") {
+				writeError(w, http.StatusBadRequest, "basic_auth_user cannot contain ':' or newlines")
+				return
+			}
+			next.BasicAuthUser = u
+		}
+		if req.BasicAuthPass != nil && *req.BasicAuthPass != "" {
+			if strings.ContainsAny(*req.BasicAuthPass, "\r\n") {
+				writeError(w, http.StatusBadRequest, "basic_auth_pass cannot contain newlines")
+				return
+			}
+			next.BasicAuthPass = *req.BasicAuthPass
+		}
+		if next.BasicAuthUser == "" {
+			next.BasicAuthPass = ""
+		} else if next.BasicAuthPass == "" {
+			writeError(w, http.StatusBadRequest, "basic_auth_pass is required when basic_auth_user is set")
+			return
+		}
+	}
+
+	if req.IPAllowlist != nil {
+		cleanIPs := []string{}
+		seen := map[string]bool{}
+		for _, raw := range *req.IPAllowlist {
+			entry := strings.TrimSpace(raw)
+			if entry == "" || seen[entry] {
+				continue
+			}
+			if _, _, cidrErr := net.ParseCIDR(entry); cidrErr != nil && net.ParseIP(entry) == nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid IP or CIDR in ip_allowlist: %q", entry))
+				return
+			}
+			seen[entry] = true
+			cleanIPs = append(cleanIPs, entry)
+		}
+		next.IPAllowlist = cleanIPs
+	}
+
+	if req.CustomHeaders != nil {
+		cleanHdrs := map[string]string{}
+		for k, v := range *req.CustomHeaders {
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			if k == "" {
+				continue
+			}
+			if !shareHeaderNameRe.MatchString(k) || len(k) > 64 {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid header name %q", k))
+				return
+			}
+			if strings.EqualFold(k, "Host") {
+				writeError(w, http.StatusBadRequest, "cannot override Host header via custom_headers")
+				return
+			}
+			if len(v) > 512 || strings.ContainsAny(v, "\r\n\"';$") {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid value for header %q", k))
+				return
+			}
+			cleanHdrs[k] = v
+		}
+		next.CustomHeaders = cleanHdrs
 	}
 
 	if req.ClearToken {
@@ -455,14 +551,18 @@ func (s *Server) handleShareSaveConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _, svcURL := shareContainerNames(site)
 	writeJSON(w, http.StatusOK, shareConfigView{
-		SiteName:   site,
-		AppName:    appName,
-		Domain:     domain,
-		Mode:       next.Mode,
-		PublicURL:  next.PublicURL,
-		HasToken:   next.Token != "",
-		Capture:    next.Capture,
-		ServiceURL: svcURL,
+		SiteName:      site,
+		AppName:       appName,
+		Domain:        domain,
+		Mode:          next.Mode,
+		PublicURL:     next.PublicURL,
+		HasToken:      next.Token != "",
+		Capture:       next.Capture,
+		ServiceURL:    svcURL,
+		HasBasicAuth:  next.BasicAuthUser != "" && next.BasicAuthPass != "",
+		BasicAuthUser: next.BasicAuthUser,
+		IPAllowlist:   next.IPAllowlist,
+		CustomHeaders: next.CustomHeaders,
 	})
 }
 
@@ -487,7 +587,7 @@ func (s *Server) handleShareStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	proxyConf := shareProxyConfigWithCapture(domain, s.opts.Env.HTTPPort(), s.opts.Env.HTTPSPort(), cfg.Capture)
+	proxyConf := shareProxyConfigFull(domain, s.opts.Env.HTTPPort(), s.opts.Env.HTTPSPort(), cfg)
 	proxyHash := shortHash(proxyConf)
 	tunnelCfgHash := shortHash(cfg.Mode, cfg.PublicURL, cfg.Token)
 
@@ -679,6 +779,14 @@ func shareCaptureLogFormat() string {
 // shareProxyConfigWithCapture is shareProxyConfig, optionally logging every
 // non-GET/HEAD/OPTIONS request (webhooks, form posts) with its body to stdout.
 func shareProxyConfigWithCapture(domain string, httpPort, httpsPort int, capture bool) string {
+	return shareProxyConfigFull(domain, httpPort, httpsPort, shareTunnelConfig{Capture: capture})
+}
+
+// shareProxyConfigFull generates the nginx config for a Share tunnel proxy
+// including capture logging and ngrok Pro-style Access Gate policies (Basic Auth,
+// IP allowlist, and custom upstream headers).
+func shareProxyConfigFull(domain string, httpPort, httpsPort int, cfg shareTunnelConfig) string {
+	capture := cfg.Capture
 	d := strings.ReplaceAll(domain, ".", `\.`)
 	var subs strings.Builder
 	type portRule struct {
@@ -711,18 +819,57 @@ func shareProxyConfigWithCapture(domain string, httpPort, httpsPort int, capture
 		fmt.Fprintf(&subs, "        sub_filter '%s:\\\\/\\\\/%s' 'https:\\\\/\\\\/$host';\n", scheme, domain)
 	}
 	fmt.Fprintf(&subs, "        sub_filter '//%s' '//$host';\n", domain)
-	head, inServer := "", ""
+
+	head := ""
+	var serverExtra, locPrefix, customHdrs strings.Builder
 	if capture {
 		head = "map $request_method $sld_capture {\n    default 1;\n    GET 0;\n    HEAD 0;\n    OPTIONS 0;\n}\n" +
 			shareCaptureLogFormat() + "\n"
-		inServer = "    client_body_buffer_size 1m;\n    client_body_in_single_buffer on;\n" +
-			"    access_log /dev/stdout sld_capture if=$sld_capture;\n"
+		serverExtra.WriteString("    client_body_buffer_size 1m;\n    client_body_in_single_buffer on;\n")
+		serverExtra.WriteString("    access_log /dev/stdout sld_capture if=$sld_capture;\n")
 	}
+
+	// IP Allowlist (trust CF-Connecting-IP from internal Docker bridge / cloudflared).
+	if len(cfg.IPAllowlist) > 0 {
+		serverExtra.WriteString("    set_real_ip_from 10.0.0.0/8;\n")
+		serverExtra.WriteString("    set_real_ip_from 172.16.0.0/12;\n")
+		serverExtra.WriteString("    set_real_ip_from 192.168.0.0/16;\n")
+		serverExtra.WriteString("    set_real_ip_from 127.0.0.1;\n")
+		serverExtra.WriteString("    real_ip_header CF-Connecting-IP;\n")
+		serverExtra.WriteString("    real_ip_recursive on;\n")
+		for _, ip := range cfg.IPAllowlist {
+			fmt.Fprintf(&locPrefix, "        allow %s;\n", ip)
+		}
+		locPrefix.WriteString("        deny all;\n")
+	}
+
+	// Basic Auth gate (zero external htpasswd files; pure Base64 comparison).
+	// Uses error_page + named location so WWW-Authenticate is reliably emitted on 401.
+	basicAuthLoc := ""
+	if cfg.BasicAuthUser != "" && cfg.BasicAuthPass != "" {
+		b64 := base64.StdEncoding.EncodeToString([]byte(cfg.BasicAuthUser + ":" + cfg.BasicAuthPass))
+		locPrefix.WriteString("        error_page 401 = @sld_basic_auth;\n")
+		fmt.Fprintf(&locPrefix, "        if ($http_authorization != \"Basic %s\") {\n            return 401;\n        }\n", b64)
+		basicAuthLoc = "    location @sld_basic_auth {\n        add_header WWW-Authenticate 'Basic realm=\"SLD Share\"' always;\n        return 401 \"Unauthorized\\n\";\n    }\n"
+	}
+
+	// Custom upstream request headers.
+	if len(cfg.CustomHeaders) > 0 {
+		keys := make([]string, 0, len(cfg.CustomHeaders))
+		for k := range cfg.CustomHeaders {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			fmt.Fprintf(&customHdrs, "        proxy_set_header %s \"%s\";\n", k, cfg.CustomHeaders[k])
+		}
+	}
+
 	return head + fmt.Sprintf(`server {
     listen 8080;
     client_max_body_size 100m;
-%s    location / {
-        proxy_pass http://%s:80;
+%s%s    location / {
+%s        proxy_pass http://%s:80;
         proxy_http_version 1.1;
         proxy_set_header Host %s;
         proxy_set_header X-Forwarded-Host $host;
@@ -732,14 +879,14 @@ func shareProxyConfigWithCapture(domain string, httpPort, httpsPort int, capture
         proxy_set_header Accept-Encoding "";
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $http_connection;
-        proxy_read_timeout 300s;
+%s        proxy_read_timeout 300s;
         proxy_redirect ~^https?://%s(?::\d+)?(.*)$ https://$host$1;
         proxy_cookie_domain %s $host;
         sub_filter_types *;
         sub_filter_once off;
 %s    }
 }
-`, inServer, orchestrate.RouterContainer, domain, d, domain, subs.String())
+`, serverExtra.String(), basicAuthLoc, locPrefix.String(), orchestrate.RouterContainer, domain, customHdrs.String(), d, domain, subs.String())
 }
 
 // tunnelURLOf reads the public URL cloudflared prints when the tunnel is up.

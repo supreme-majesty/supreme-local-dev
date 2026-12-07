@@ -39,6 +39,22 @@ interface ShareConfig {
   has_token: boolean;
   service_url: string;
   capture?: boolean; // request bodies/webhook headers recorded for X-Ray
+  has_basic_auth?: boolean;
+  basic_auth_user?: string;
+  ip_allowlist?: string[];
+  custom_headers?: Record<string, string>;
+}
+
+interface ShareConfigPayload {
+  mode: "quick" | "named";
+  public_url: string;
+  token: string;
+  clear_token?: boolean;
+  basic_auth_user?: string;
+  basic_auth_pass?: string;
+  clear_basic_auth?: boolean;
+  ip_allowlist?: string[];
+  custom_headers?: Record<string, string>;
 }
 
 function appShareKey(projectName: string, appIndex: number, appName: string): string {
@@ -203,7 +219,7 @@ export default function Share() {
 
   const saveConfig = async (
     name: string,
-    payload: { mode: "quick" | "named"; public_url: string; token: string; clear_token?: boolean },
+    payload: ShareConfigPayload,
     restartActive: boolean,
   ) => {
     await shareRequest<ShareConfig>("config", {
@@ -825,7 +841,7 @@ function TunnelConfigPanel({
   onCopy: (text: string, key: string) => void;
   onCancel: () => void;
   onSave: (
-    payload: { mode: "quick" | "named"; public_url: string; token: string; clear_token?: boolean },
+    payload: ShareConfigPayload,
     restartActive: boolean,
   ) => Promise<void>;
 }) {
@@ -833,6 +849,15 @@ function TunnelConfigPanel({
   const [publicUrl, setPublicUrl] = useState(config.public_url || "");
   const [token, setToken] = useState("");
   const [clearToken, setClearToken] = useState(false);
+  const [basicUser, setBasicUser] = useState(config.basic_auth_user || "");
+  const [basicPass, setBasicPass] = useState("");
+  const [clearBasicAuth, setClearBasicAuth] = useState(false);
+  const [ipAllowText, setIpAllowText] = useState((config.ip_allowlist ?? []).join(", "));
+  const [headersText, setHeadersText] = useState(
+    Object.entries(config.custom_headers ?? {})
+      .map(([k, v]) => `${k}: ${v}`)
+      .join("\n"),
+  );
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -840,7 +865,34 @@ function TunnelConfigPanel({
     setErr(null);
     setSaving(true);
     try {
-      await onSave({ mode, public_url: publicUrl, token, clear_token: clearToken }, restartActive);
+      const ip_allowlist = ipAllowText
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const custom_headers: Record<string, string> = {};
+      for (const line of headersText.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const idx = trimmed.indexOf(":");
+        if (idx <= 0) {
+          throw new Error(`Invalid custom header line "${trimmed}" (use Header-Name: value)`);
+        }
+        custom_headers[trimmed.slice(0, idx).trim()] = trimmed.slice(idx + 1).trim();
+      }
+      await onSave(
+        {
+          mode,
+          public_url: publicUrl,
+          token,
+          clear_token: clearToken,
+          basic_auth_user: clearBasicAuth ? "" : basicUser.trim(),
+          basic_auth_pass: clearBasicAuth ? "" : basicPass,
+          clear_basic_auth: clearBasicAuth,
+          ip_allowlist,
+          custom_headers,
+        },
+        restartActive,
+      );
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -952,6 +1004,83 @@ function TunnelConfigPanel({
           )}
         </div>
       )}
+
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-3 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]">
+            <ShieldCheck size={14} className="text-emerald-400" />
+            Access Gate &amp; Traffic Policy
+            <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+              ngrok Pro-Style
+            </span>
+          </div>
+          {config.has_basic_auth && !clearBasicAuth && (
+            <span className="text-[11px] text-emerald-400">Basic Auth active ({config.basic_auth_user})</span>
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-xs">
+            <span className="text-[var(--muted-foreground)]">Basic Auth Username (optional)</span>
+            <input
+              value={basicUser}
+              onChange={(e) => {
+                setBasicUser(e.target.value);
+                setClearBasicAuth(false);
+              }}
+              placeholder="client-demo"
+              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-mono"
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="text-[var(--muted-foreground)]">Basic Auth Password</span>
+            <input
+              type="password"
+              value={basicPass}
+              onChange={(e) => {
+                setBasicPass(e.target.value);
+                setClearBasicAuth(false);
+              }}
+              placeholder={config.has_basic_auth && !clearBasicAuth ? "Saved — leave blank to keep" : "Set password"}
+              autoComplete="new-password"
+              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-mono"
+            />
+          </label>
+        </div>
+
+        {config.has_basic_auth && (
+          <label className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+            <input
+              type="checkbox"
+              checked={clearBasicAuth}
+              onChange={(e) => setClearBasicAuth(e.target.checked)}
+            />
+            Remove Basic Auth protection
+          </label>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-xs">
+            <span className="text-[var(--muted-foreground)]">IP / CIDR Allowlist (comma-separated)</span>
+            <input
+              value={ipAllowText}
+              onChange={(e) => setIpAllowText(e.target.value)}
+              placeholder="203.0.113.10, 198.51.100.0/24"
+              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-mono"
+            />
+          </label>
+          <label className="block text-xs">
+            <span className="text-[var(--muted-foreground)]">Custom Upstream Headers (one per line)</span>
+            <textarea
+              value={headersText}
+              onChange={(e) => setHeadersText(e.target.value)}
+              rows={2}
+              placeholder="X-Preview-Reviewer: client"
+              className="mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-mono"
+            />
+          </label>
+        </div>
+      </div>
 
       {err && <p className="text-xs text-red-400">{err}</p>}
 

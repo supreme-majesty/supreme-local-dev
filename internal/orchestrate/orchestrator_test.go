@@ -3,6 +3,8 @@ package orchestrate
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
+	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/project"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 )
@@ -579,5 +582,158 @@ func TestImageRegistryOverride(t *testing.T) {
 	t.Setenv("SLD_IMAGE_REGISTRY", " ghcr.io/supreme-majesty/ ")
 	if got := imageRegistry(); got != "ghcr.io/supreme-majesty" {
 		t.Errorf("override = %q", got)
+	}
+}
+
+type execCaptureEngine struct {
+	*mockEngine
+	execCmds [][]string
+}
+
+func (e *execCaptureEngine) Exec(_ context.Context, _ string, opts docker.ExecOptions) (int, error) {
+	e.execCmds = append(e.execCmds, append([]string(nil), opts.Cmd...))
+	return 0, nil
+}
+
+func (e *execCaptureEngine) RunEphemeral(_ context.Context, _ *reconcile.DesiredContainer, _ docker.ExecOptions) (int, error) {
+	return 0, nil
+}
+
+func TestTestingDBProvisioningAndPHPPerfTuning(t *testing.T) {
+	for _, dbType := range []string{"mysql", "mariadb", "postgres"} {
+		t.Run(dbType, func(t *testing.T) {
+			engine := &execCaptureEngine{mockEngine: newMockEngine()}
+			orch := NewOrchestrator(engine)
+			orch.SetEnv(hostenv.Host(t.TempDir()))
+			root := t.TempDir()
+
+			ver := "8.0"
+			if dbType == "mariadb" {
+				ver = "11.4"
+			} else if dbType == "postgres" {
+				ver = "16"
+			}
+			apps := phpApps("8.4")
+			apps[0].Environment = map[string]string{"OPCACHE_REVALIDATE_FREQ": "5"}
+
+			spec := &ProjectSpec{
+				Identity: &project.Identity{
+					ID:            "laravel-shop-12345678",
+					Slug:          "laravel-shop",
+					Hash:          "12345678",
+					CanonicalPath: root,
+				},
+				Config: &config.Config{
+					Version: 2,
+					Name:    "laravel-shop",
+					Apps:    apps,
+					Domain:  config.DomainConfig{Name: "laravel-shop.test"},
+					Services: config.ServicesConfig{
+						Database: config.DatabaseConfig{Type: dbType, Version: ver},
+					},
+				},
+				ConfigHash:  "perfhash",
+				ProjectRoot: root,
+			}
+
+			containers, err := orch.buildDesiredContainers(spec)
+			if err != nil {
+				t.Fatalf("buildDesiredContainers(%s) failed: %v", dbType, err)
+			}
+
+			var dbC, phpC *reconcile.DesiredContainer
+			for _, c := range containers {
+				if c.Service == docker.ServiceDB {
+					dbC = c
+				}
+				if c.Service == docker.ServicePHP {
+					phpC = c
+				}
+			}
+			if dbC == nil || phpC == nil {
+				t.Fatalf("missing db (%v) or php (%v) container", dbC != nil, phpC != nil)
+			}
+
+			// 1. DB container mounts /docker-entrypoint-initdb.d with 99-sld-testing.sh.
+			var initMount *reconcile.Mount
+			for i := range dbC.Mounts {
+				if dbC.Mounts[i].Target == "/docker-entrypoint-initdb.d" {
+					initMount = &dbC.Mounts[i]
+					break
+				}
+			}
+			if initMount == nil || !initMount.ReadOnly {
+				t.Fatalf("expected read-only /docker-entrypoint-initdb.d mount on %s DB container, got %+v", dbType, dbC.Mounts)
+			}
+			scriptRaw, err := os.ReadFile(filepath.Join(initMount.Source, "99-sld-testing.sh"))
+			if err != nil {
+				t.Fatalf("init script not written: %v", err)
+			}
+			if !strings.Contains(string(scriptRaw), "testing") || !strings.Contains(string(scriptRaw), "GRANT ALL PRIVILEGES") {
+				t.Errorf("init script missing testing DB creation/grant:\n%s", scriptRaw)
+			}
+
+			// 2. ensureDatabaseExists provisions both primary *_db and testing DB with hyphenated user grants.
+			orch.ensureDatabaseExists(context.Background(), "cid-db", spec)
+			if len(engine.execCmds) == 0 {
+				t.Fatalf("ensureDatabaseExists did not execute SQL for %s", dbType)
+			}
+			joined := strings.Join(engine.execCmds[0], " ")
+			if !strings.Contains(joined, "laravel_shop_db") || !strings.Contains(joined, "testing") {
+				t.Errorf("ensureDatabaseExists(%s) missing primary or testing DB: %s", dbType, joined)
+			}
+			if dbType != "postgres" && !strings.Contains(joined, "'laravel-shop'@'%'") {
+				t.Errorf("ensureDatabaseExists(%s) missing hyphenated user grant: %s", dbType, joined)
+			}
+
+			// 3. PHP container has tuned OPcache, realpath, FPM pool defaults, and preserves app.Environment overrides.
+			if phpC.Environment["OPCACHE_MEMORY_CONSUMPTION"] != "256" ||
+				phpC.Environment["OPCACHE_MAX_ACCELERATED_FILES"] != "30000" ||
+				phpC.Environment["OPCACHE_ENABLE_FILE_OVERRIDE"] != "1" ||
+				phpC.Environment["PHP_REALPATH_CACHE_SIZE"] != "16M" ||
+				phpC.Environment["PHP_FPM_PM_MAX_CHILDREN"] != "12" {
+				t.Errorf("PHP perf env defaults missing: %+v", phpC.Environment)
+			}
+			if phpC.Environment["OPCACHE_REVALIDATE_FREQ"] != "5" {
+				t.Errorf("app.Environment override for OPCACHE_REVALIDATE_FREQ lost: got %q", phpC.Environment["OPCACHE_REVALIDATE_FREQ"])
+			}
+
+			mountTargets := map[string]reconcile.Mount{}
+			for _, m := range phpC.Mounts {
+				mountTargets[m.Target] = m
+			}
+			for _, wantTarget := range []string{
+				"/usr/local/etc/php/conf.d/90-sld-opcache.ini",
+				"/usr/local/etc/php-fpm.d/zz-sld-pool.conf",
+				"/usr/local/etc/php/conf.d/docker-php-ext-xdebug.ini",
+			} {
+				if _, ok := mountTargets[wantTarget]; !ok {
+					t.Errorf("missing PHP perf/xdebug mount %s (mounts=%+v)", wantTarget, phpC.Mounts)
+				}
+			}
+			xdbgOff, _ := os.ReadFile(mountTargets["/usr/local/etc/php/conf.d/docker-php-ext-xdebug.ini"].Source)
+			if strings.Contains(string(xdbgOff), "zend_extension") {
+				t.Errorf("xdebug should not load zend_extension when debug_mode is off:\n%s", xdbgOff)
+			}
+
+			// 4. Enabling debug_mode mounts xdebug-on.ini with zend_extension=xdebug.so.
+			spec.Config.Apps[0].DebugMode = "debug"
+			containersDbg, err := orch.buildDesiredContainers(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range containersDbg {
+				if c.Service == docker.ServicePHP {
+					for _, m := range c.Mounts {
+						if m.Target == "/usr/local/etc/php/conf.d/docker-php-ext-xdebug.ini" {
+							xdbgOn, _ := os.ReadFile(m.Source)
+							if !strings.Contains(string(xdbgOn), "zend_extension=xdebug.so") {
+								t.Errorf("xdebug-on.ini missing zend_extension=xdebug.so:\n%s", xdbgOn)
+							}
+						}
+					}
+				}
+			}
+		})
 	}
 }

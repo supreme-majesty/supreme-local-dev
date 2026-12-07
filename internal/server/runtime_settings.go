@@ -17,6 +17,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -40,22 +42,53 @@ type profileFileInfo struct {
 }
 
 type appRuntimeView struct {
-	Name            string   `json:"name"`
-	Runtime         string   `json:"runtime"`
-	Version         string   `json:"version,omitempty"`
-	Xdebug          bool     `json:"xdebug"`
-	DebugMode       string   `json:"debug_mode"` // off | debug | profile
-	DebugPort       int      `json:"debug_port,omitempty"`
-	Memory          string   `json:"memory,omitempty"`
-	CPUs            float64  `json:"cpus,omitempty"`
-	SupportsVersion bool     `json:"supports_version"`
-	SupportsXdebug  bool     `json:"supports_xdebug"`
-	SupportsDebug   bool     `json:"supports_debug"`
-	SupportsProfile bool     `json:"supports_profile"`
-	SupportsLimits  bool     `json:"supports_limits"`
-	Versions        []string `json:"versions,omitempty"`
-	HostPath        string   `json:"host_path,omitempty"`
+	Name                   string            `json:"name"`
+	Runtime                string            `json:"runtime"`
+	Version                string            `json:"version,omitempty"`
+	Xdebug                 bool              `json:"xdebug"`
+	DebugMode              string            `json:"debug_mode"` // off | debug | profile
+	DebugPort              int               `json:"debug_port,omitempty"`
+	Memory                 string            `json:"memory,omitempty"`
+	CPUs                   float64           `json:"cpus,omitempty"`
+	PHPIni                 map[string]string `json:"php_ini,omitempty"`
+	PHPExtensions          []string          `json:"php_extensions,omitempty"`
+	AvailablePHPExtensions []string          `json:"available_php_extensions,omitempty"`
+	SupportsVersion        bool              `json:"supports_version"`
+	SupportsXdebug         bool              `json:"supports_xdebug"`
+	SupportsDebug          bool              `json:"supports_debug"`
+	SupportsProfile        bool              `json:"supports_profile"`
+	SupportsLimits         bool              `json:"supports_limits"`
+	Versions               []string          `json:"versions,omitempty"`
+	HostPath               string            `json:"host_path,omitempty"`
 }
+
+var allowedPHPIniKeys = map[string]bool{
+	"memory_limit":                    true,
+	"upload_max_filesize":             true,
+	"post_max_size":                   true,
+	"max_execution_time":              true,
+	"max_input_time":                  true,
+	"max_input_vars":                  true,
+	"display_errors":                  true,
+	"error_reporting":                 true,
+	"date.timezone":                   true,
+	"opcache.enable":                  true,
+	"opcache.memory_consumption":      true,
+	"opcache.interned_strings_buffer": true,
+	"opcache.max_accelerated_files":   true,
+	"opcache.validate_timestamps":     true,
+	"opcache.revalidate_freq":         true,
+	"opcache.enable_file_override":    true,
+	"realpath_cache_size":             true,
+	"realpath_cache_ttl":              true,
+}
+
+var commonPHPExtensions = []string{
+	"redis", "imagick", "gd", "intl", "bcmath", "zip", "soap", "exif",
+	"pcntl", "sockets", "opcache", "pdo_mysql", "pdo_pgsql", "mongodb", "amqp", "swoole",
+}
+
+var phpExtNameRe = regexp.MustCompile(`^[a-z0-9_]{2,32}$`)
 
 func versionsForRuntime(rt string) []string {
 	switch rt {
@@ -115,22 +148,29 @@ func (s *Server) buildRuntimeViews(root string, cfg *config.Config) []appRuntime
 			dbgMode = "off"
 		}
 		supportsDebug := app.Runtime == config.RuntimePHP || app.Runtime == config.RuntimeNode || app.Runtime == config.RuntimePython || app.Runtime == config.RuntimeGo
+		var availExts []string
+		if app.Runtime == config.RuntimePHP {
+			availExts = commonPHPExtensions
+		}
 		out = append(out, appRuntimeView{
-			Name:            app.Name,
-			Runtime:         app.Runtime,
-			Version:         effectiveVersion,
-			Xdebug:          app.Runtime == config.RuntimePHP && (app.Xdebug || dbgMode != "off"),
-			DebugMode:       dbgMode,
-			DebugPort:       app.EffectiveDebugPort(),
-			Memory:          app.Memory,
-			CPUs:            app.CPUs,
-			SupportsVersion: len(versions) > 0,
-			SupportsXdebug:  app.Runtime == config.RuntimePHP,
-			SupportsDebug:   supportsDebug,
-			SupportsProfile: supportsDebug,
-			SupportsLimits:  supportsLimits,
-			Versions:        versions,
-			HostPath:        hostPath,
+			Name:                   app.Name,
+			Runtime:                app.Runtime,
+			Version:                effectiveVersion,
+			Xdebug:                 app.Runtime == config.RuntimePHP && (app.Xdebug || dbgMode != "off"),
+			DebugMode:              dbgMode,
+			DebugPort:              app.EffectiveDebugPort(),
+			Memory:                 app.Memory,
+			CPUs:                   app.CPUs,
+			PHPIni:                 app.PHPIni,
+			PHPExtensions:          app.PHPExtensions,
+			AvailablePHPExtensions: availExts,
+			SupportsVersion:        len(versions) > 0,
+			SupportsXdebug:         app.Runtime == config.RuntimePHP,
+			SupportsDebug:          supportsDebug,
+			SupportsProfile:        supportsDebug,
+			SupportsLimits:         supportsLimits,
+			Versions:               versions,
+			HostPath:               hostPath,
 		})
 	}
 	return out
@@ -237,7 +277,7 @@ func (s *Server) handleDeleteProfileFile(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": filepath.Base(full)})
 }
 
-func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *bool, debugMode *string, debugPort *int, memory *string, cpus *float64) ([]byte, error) {
+func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *bool, debugMode *string, debugPort *int, memory *string, cpus *float64, phpIni *map[string]string, phpExtensions *[]string) ([]byte, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("invalid YAML configuration: %w", err)
@@ -339,6 +379,70 @@ func setAppRuntimeYAML(data []byte, appName string, version *string, xdebug *boo
 			setScalar("cpus", "!!float", strconv.FormatFloat(*cpus, 'f', -1, 64))
 		}
 	}
+	if phpIni != nil {
+		if len(*phpIni) == 0 {
+			delKey("php_ini")
+		} else {
+			mapNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			keys := make([]string, 0, len(*phpIni))
+			for k := range *phpIni {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				v := strings.TrimSpace((*phpIni)[k])
+				if v == "" {
+					continue
+				}
+				mapNode.Content = append(mapNode.Content,
+					&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k},
+					&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v},
+				)
+			}
+			if len(mapNode.Content) == 0 {
+				delKey("php_ini")
+			} else {
+				replaced := false
+				for i := 0; i+1 < len(appNode.Content); i += 2 {
+					if appNode.Content[i].Value == "php_ini" {
+						appNode.Content[i+1] = mapNode
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					appNode.Content = append(appNode.Content,
+						&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "php_ini"},
+						mapNode,
+					)
+				}
+			}
+		}
+	}
+	if phpExtensions != nil {
+		if len(*phpExtensions) == 0 {
+			delKey("php_extensions")
+		} else {
+			seqNode := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+			for _, ext := range *phpExtensions {
+				seqNode.Content = append(seqNode.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: ext})
+			}
+			replaced := false
+			for i := 0; i+1 < len(appNode.Content); i += 2 {
+				if appNode.Content[i].Value == "php_extensions" {
+					appNode.Content[i+1] = seqNode
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				appNode.Content = append(appNode.Content,
+					&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "php_extensions"},
+					seqNode,
+				)
+			}
+		}
+	}
 
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -358,15 +462,17 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		App       string   `json:"app"`
-		Version   *string  `json:"version"`
-		Xdebug    *bool    `json:"xdebug"`
-		DebugMode *string  `json:"debug_mode"`
-		DebugPort *int     `json:"debug_port"`
-		Memory    *string  `json:"memory"`
-		CPUs      *float64 `json:"cpus"`
+		App           string             `json:"app"`
+		Version       *string            `json:"version"`
+		Xdebug        *bool              `json:"xdebug"`
+		DebugMode     *string            `json:"debug_mode"`
+		DebugPort     *int               `json:"debug_port"`
+		Memory        *string            `json:"memory"`
+		CPUs          *float64           `json:"cpus"`
+		PHPIni        *map[string]string `json:"php_ini"`
+		PHPExtensions *[]string          `json:"php_extensions"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
@@ -375,8 +481,8 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "app is required")
 		return
 	}
-	if req.Version == nil && req.Xdebug == nil && req.DebugMode == nil && req.DebugPort == nil && req.Memory == nil && req.CPUs == nil {
-		writeError(w, http.StatusBadRequest, "version, xdebug, debug_mode, debug_port, memory, or cpus must be provided")
+	if req.Version == nil && req.Xdebug == nil && req.DebugMode == nil && req.DebugPort == nil && req.Memory == nil && req.CPUs == nil && req.PHPIni == nil && req.PHPExtensions == nil {
+		writeError(w, http.StatusBadRequest, "version, xdebug, debug_mode, debug_port, memory, cpus, php_ini, or php_extensions must be provided")
 		return
 	}
 	if req.DebugMode != nil {
@@ -427,6 +533,48 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Xdebug is only supported for PHP apps")
 		return
 	}
+	if (req.PHPIni != nil || req.PHPExtensions != nil) && foundApp.Runtime != config.RuntimePHP {
+		writeError(w, http.StatusBadRequest, "php_ini and php_extensions are only supported for PHP apps")
+		return
+	}
+	if req.PHPIni != nil {
+		clean := map[string]string{}
+		for k, v := range *req.PHPIni {
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			if v == "" {
+				continue
+			}
+			if !allowedPHPIniKeys[k] {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("unsupported php.ini directive %q", k))
+				return
+			}
+			if len(v) > 64 || strings.ContainsAny(v, "\r\n;`\"'") {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid value for php.ini directive %q", k))
+				return
+			}
+			clean[k] = v
+		}
+		req.PHPIni = &clean
+	}
+	if req.PHPExtensions != nil {
+		seen := map[string]bool{}
+		clean := []string{}
+		for _, ext := range *req.PHPExtensions {
+			ext = strings.ToLower(strings.TrimSpace(ext))
+			if ext == "" || seen[ext] {
+				continue
+			}
+			if !phpExtNameRe.MatchString(ext) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid PHP extension name %q", ext))
+				return
+			}
+			seen[ext] = true
+			clean = append(clean, ext)
+		}
+		sort.Strings(clean)
+		req.PHPExtensions = &clean
+	}
 	if req.DebugMode != nil || req.DebugPort != nil {
 		switch foundApp.Runtime {
 		case config.RuntimePHP, config.RuntimeNode, config.RuntimePython, config.RuntimeGo:
@@ -440,7 +588,7 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := setAppRuntimeYAML(old, req.App, req.Version, req.Xdebug, req.DebugMode, req.DebugPort, req.Memory, req.CPUs)
+	updated, err := setAppRuntimeYAML(old, req.App, req.Version, req.Xdebug, req.DebugMode, req.DebugPort, req.Memory, req.CPUs, req.PHPIni, req.PHPExtensions)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return

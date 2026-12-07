@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
+	"github.com/supreme-majesty/supreme-local-dev/internal/testenv"
 )
 
 // RegisterExecCommands adds exec, shell, and passthrough commands to the V2 subcommand.
@@ -78,6 +80,8 @@ as an argument or with --service.`,
 		{"php", "Run PHP CLI in the project's PHP container", docker.ServicePHP, []string{"php"}},
 		{"composer", "Run Composer in the project's PHP container", docker.ServicePHP, []string{"composer"}},
 		{"artisan", "Run Laravel Artisan in the project's PHP container", docker.ServicePHP, []string{"php", "artisan"}},
+		{"phpunit", "Run PHPUnit in the project's PHP container (isolated testing DB)", docker.ServicePHP, []string{"./vendor/bin/phpunit"}},
+		{"pest", "Run Pest in the project's PHP container (isolated testing DB)", docker.ServicePHP, []string{"./vendor/bin/pest"}},
 		{"python", "Run Python in the project's Python app", config.RuntimePython, []string{"python"}},
 		{"pip", "Run pip in the project's Python app", config.RuntimePython, []string{"pip"}},
 		{"bundle", "Run Bundler in the project's Ruby app", config.RuntimeRuby, []string{"bundle"}},
@@ -239,8 +243,27 @@ func execInService(projectRoot, target string, command []string) error {
 		user = uid + ":" + gid
 	}
 
+	// Isolate Laravel/PHPUnit/Pest test runs from container-injected primary DB
+	// env vars (DB_DATABASE, DATABASE_URL) so RefreshDatabase never wipes dev data.
+	testDir := projectRoot
+	if cfg != nil {
+		if appName := c.Labels[docker.LabelApp]; appName != "" {
+			if a, ok := cfg.App(appName); ok && a.Path != "" && a.Path != "." {
+				testDir = filepath.Join(projectRoot, filepath.FromSlash(a.Path))
+			}
+		}
+	}
+	var callerTestEnv []string
+	if v := strings.TrimSpace(os.Getenv("SLD_TEST_DB_DATABASE")); v != "" {
+		callerTestEnv = append(callerTestEnv, "DB_DATABASE="+v)
+	}
+	execCmd, isolated, isoSummary := testenv.WrapExecCommand(testDir, command, callerTestEnv)
+	if isolated {
+		fmt.Fprintf(os.Stderr, "[SLD] Test DB isolation: %s\n", isoSummary)
+	}
+
 	fmt.Fprintf(os.Stderr, "[SLD] Executing in %s: %s\n", c.Name, formatCommand(command))
-	code, err := runAttached(command, func(ctx context.Context, opts docker.ExecOptions) (int, error) {
+	code, err := runAttached(execCmd, func(ctx context.Context, opts docker.ExecOptions) (int, error) {
 		opts.User = user
 		return executor.Exec(ctx, c.Name, opts)
 	})

@@ -42,8 +42,11 @@ import { TasksPanel } from "@/components/projects/TasksPanel";
 import { WorkersPanel } from "@/components/projects/WorkersPanel";
 import { FailedJobsPanel } from "@/components/projects/FailedJobsPanel";
 import { DatabaseBranches } from "@/components/projects/DatabaseBranches";
+import { DBStudioProCard } from "@/components/projects/DBStudioProCard";
 import { SQLProfilerCard } from "@/components/projects/SQLProfilerCard";
 import { StagingDBPullCard } from "@/components/projects/StagingDBPullCard";
+import { StructuredLogsCard } from "@/components/projects/StructuredLogsCard";
+import { ReplCard } from "@/components/projects/ReplCard";
 import { EnvVaultCard } from "@/components/projects/EnvVaultCard";
 import { ContainersHealth } from "@/components/projects/ContainersHealth";
 import { RuntimeCard } from "@/components/projects/RuntimeCard";
@@ -225,7 +228,7 @@ export default function ProjectDetail() {
           <TabsTrigger value="config">Config</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
           <TabsTrigger value="env">Environment</TabsTrigger>
-          <TabsTrigger value="logs" disabled={project.containers === 0}>
+          <TabsTrigger value="logs">
             Logs
           </TabsTrigger>
         </TabsList>
@@ -235,6 +238,7 @@ export default function ProjectDetail() {
         </TabsContent>
         <TabsContent value="tasks" className="mt-4">
           <TasksPanel project={project} />
+          <ReplCard project={project} />
         </TabsContent>
         <TabsContent value="workers" className="mt-4">
           <WorkersPanel
@@ -259,6 +263,7 @@ export default function ProjectDetail() {
         </TabsContent>
         <TabsContent value="database" className="mt-4">
           <DatabaseBranches project={project} onRestart={isUp ? () => run("restart") : undefined} />
+          <DBStudioProCard project={project} />
           <SQLProfilerCard project={project} />
           <StagingDBPullCard project={project} />
         </TabsContent>
@@ -280,6 +285,7 @@ export default function ProjectDetail() {
           <EnvEditor projectId={project.id} onRestart={isUp ? () => run("restart") : undefined} />
         </TabsContent>
         <TabsContent value="logs" className="mt-4">
+          <StructuredLogsCard project={project} />
           <LogViewer project={project} onClose={() => setTab("overview")} />
         </TabsContent>
       </Tabs>

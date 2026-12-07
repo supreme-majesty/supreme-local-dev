@@ -304,7 +304,10 @@ func publicPath(path string) bool {
 		return true
 	}
 	switch path {
-	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status", "/api/dumps", "/api/otel/v1/traces", "/v1/traces":
+	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status", "/api/dumps", "/api/ray", "/api/otel/v1/traces", "/v1/traces":
+		return true
+	}
+	if strings.HasPrefix(path, "/api/ray/locks/") {
 		return true
 	}
 	return false

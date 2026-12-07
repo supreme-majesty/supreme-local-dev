@@ -387,5 +387,66 @@ func TestEndToEndControlPlaneLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"quick_links"`) {
 		t.Fatalf("launcher status=%d body=%s", resp.StatusCode, raw)
 	}
+
+	// 20. Phase P5: Spatie Ray protocol lock lifecycle + DB Studio Pro + Structured Logs + REPL + Share Access Gate.
+	resp, raw = doReq(http.MethodPost, "/api/ray", map[string]any{
+		"uuid": "e2e-ray-lock",
+		"payloads": []map[string]any{{
+			"type":    "create_lock",
+			"content": map[string]any{"name": "e2e-lock-1"},
+			"origin":  map[string]any{"file": "/app/index.php", "line_number": 7},
+		}},
+	}, nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/ray status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(http.MethodGet, "/api/ray/locks/e2e-lock-1", nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"active":true`) {
+		t.Fatalf("GET /api/ray/locks/e2e-lock-1 status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doReq(http.MethodPost, "/api/v2/dumps/locks/e2e-lock-1/release", map[string]any{"stop_execution": false}, authHdr)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("release ray lock status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = doReq(http.MethodPost, "/api/v2/projects/"+pid+"/db/commit-edits", map[string]any{
+		"preview": true,
+		"engine":  "mysql",
+		"operations": []map[string]any{{
+			"op":    "update",
+			"table": "users",
+			"set":   map[string]any{"name": "SLD"},
+			"where": map[string]any{"id": 1},
+		}},
+	}, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "START TRANSACTION;") {
+		t.Fatalf("db commit-edits preview status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = doReq(http.MethodGet, "/api/v2/projects/"+pid+"/app-logs", nil, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"entries"`) {
+		t.Fatalf("app-logs status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = doReq(http.MethodPost, "/api/v2/projects/"+pid+"/repl/snippets", map[string]any{
+		"name": "E2E Check",
+		"mode": "php",
+		"code": "echo 1+1;",
+	}, authHdr)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("repl snippet save status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	resp, raw = doReq(http.MethodPut, "/api/share/config", map[string]any{
+		"site":            "demo",
+		"mode":            "quick",
+		"basic_auth_user": "client",
+		"basic_auth_pass": "pass123",
+		"ip_allowlist":    []string{"203.0.113.10"},
+		"custom_headers":  map[string]string{"X-SLD-Gate": "1"},
+	}, authHdr)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"has_basic_auth":true`) || strings.Contains(string(raw), "pass123") {
+		t.Fatalf("share access gate status=%d body=%s", resp.StatusCode, raw)
+	}
 }
 

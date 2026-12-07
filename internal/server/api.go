@@ -66,6 +66,11 @@ type Server struct {
 	metrics       *metricsHistory    // 30-min resource + HTTP latency ring buffer
 	otel          *otelStore         // OpenTelemetry local trace collector ring buffer
 
+	savedQueriesOnce sync.Once
+	savedQueries     *savedQueryStore
+	replSnippetsOnce sync.Once
+	replSnippets     *replSnippetStore
+
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
 	scannedAt time.Time
@@ -191,6 +196,9 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerTopology(mux)
 	s.registerSecurityRadar(mux)
 	s.registerLauncher(mux)
+	s.registerDBStudioPro(mux)
+	s.registerStructuredLogs(mux)
+	s.registerRepl(mux)
 }
 
 // newRunner creates a runner whose output goes to w. Each job gets its own
