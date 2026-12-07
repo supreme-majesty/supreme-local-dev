@@ -334,6 +334,10 @@ func acceptsHTML(accept string) bool {
 	return strings.Contains(strings.ToLower(accept), "text/html")
 }
 
+func isHTTPSRequest(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
 // handleAutoWake serves fallback requests routed by Traefik when a project's
 // containers are stopped or asleep.
 func (s *Server) handleAutoWake(w http.ResponseWriter, r *http.Request) {
@@ -347,6 +351,16 @@ func (s *Server) handleAutoWake(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeError(w, http.StatusNotFound, "no configured SLD project matches host "+host)
 		return
+	}
+	// If the browser hit https://<host> for an HTTP-only project (tls: false),
+	// Traefik's live container only registers on the `web` (HTTP) entrypoint.
+	// Never emit a 302 HTTPS->HTTP redirect here: Traefik's `sld-https`
+	// middleware (upgrade-insecure-requests) or cached browser HSTS would
+	// immediately bounce http:// back to https:// and trigger ERR_TOO_MANY_REDIRECTS.
+	httpOrigin := ""
+	schemeMismatch := isHTTPSRequest(r) && !res.TLS
+	if schemeMismatch {
+		httpOrigin = s.opts.Env.SiteURL(host, false)
 	}
 
 	if r.URL.Path == "/_sld/wake/status" {
@@ -369,15 +383,18 @@ func (s *Server) handleAutoWake(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"project_id": id,
-			"project":    res.Name,
-			"host":       host,
-			"status":     view.Status,
-			"ready":      ready,
-			"job_id":     jid,
-			"job_status": jobStatus,
-			"last_line":  lastLine,
-			"error":      jobErr,
+			"project_id":      id,
+			"project":         res.Name,
+			"host":            host,
+			"status":          view.Status,
+			"ready":           ready,
+			"tls":             res.TLS,
+			"scheme_mismatch": schemeMismatch,
+			"http_origin":     httpOrigin,
+			"job_id":          jid,
+			"job_status":      jobStatus,
+			"last_line":       lastLine,
+			"error":           jobErr,
 		})
 		return
 	}
@@ -402,9 +419,12 @@ func (s *Server) handleAutoWake(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			return
 		}
-		_ = wakePageTmpl.Execute(w, map[string]string{
-			"Project": res.Name,
-			"Host":    host,
+		_ = wakePageTmpl.Execute(w, map[string]any{
+			"Project":        res.Name,
+			"ProjectID":      id,
+			"Host":           host,
+			"HTTPURL":        httpOrigin + r.URL.RequestURI(),
+			"SchemeMismatch": schemeMismatch && view.Status == "running",
 		})
 		return
 	}
@@ -454,37 +474,49 @@ var wakePageTmpl = htmltmpl.Must(htmltmpl.New("wake").Parse(`<!doctype html>
   }
   .meta { margin-top: 12px; display: flex; justify-content: space-between; font-size: 12px; color: #6b7280; }
   .err { color: #f87171; border-color: rgba(248,113,113,.35); }
-  button {
-    margin-top: 14px; padding: 7px 14px; border-radius: 8px; border: 0;
-    background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; display: none;
+  .actions { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px; }
+  a.btn, button {
+    padding: 8px 14px; border-radius: 8px; border: 0; text-decoration: none;
+    background: #2563eb; color: #fff; font-size: 13px; cursor: pointer; display: inline-block;
   }
+  a.btn.sec { background: #1f2937; color: #e5e7eb; border: 1px solid #374151; }
+  #retry { display: none; }
 </style>
 </head>
 <body>
   <div class="card">
     <div class="row">
-      <div class="spinner" id="spin"></div>
+      {{if not .SchemeMismatch}}<div class="spinner" id="spin"></div>{{end}}
       <div>
-        <h1>Waking {{.Project}}…</h1>
+        <h1 id="title">{{if .SchemeMismatch}}{{.Project}} is running over HTTP{{else}}Waking {{.Project}}…{{end}}</h1>
         <p class="host">{{.Host}}</p>
       </div>
     </div>
-    <div class="log" id="log">Starting containers via Supreme Local Dev…</div>
+    <div class="log" id="log">{{if .SchemeMismatch}}HTTPS (domain.tls) is disabled for this project, so https://{{.Host}} has no live TLS route. Open the HTTP URL below or enable HTTPS in SLD.{{else}}Starting containers via Supreme Local Dev…{{end}}</div>
     <div class="meta">
-      <span id="state">starting</span>
-      <span id="elapsed">0s</span>
+      <span id="state">{{if .SchemeMismatch}}running (HTTP only){{else}}starting{{end}}</span>
+      <span id="elapsed">{{if not .SchemeMismatch}}0s{{end}}</span>
     </div>
-    <button id="retry" onclick="window.location.reload()">Retry</button>
+    <div class="actions" id="actions">
+      {{if .SchemeMismatch}}
+      <a class="btn" href="{{.HTTPURL}}" rel="noreferrer">Open {{.HTTPURL}}</a>
+      <a class="btn sec" href="http://127.0.0.1:2025/projects/{{.ProjectID}}">Enable HTTPS in SLD</a>
+      {{end}}
+      <button id="retry" onclick="window.location.reload()">Retry</button>
+    </div>
   </div>
+{{if not .SchemeMismatch}}
 <script>
 (function(){
   var started = Date.now();
+  var titleEl = document.getElementById('title');
   var logEl = document.getElementById('log');
   var stateEl = document.getElementById('state');
   var elapsedEl = document.getElementById('elapsed');
+  var actionsEl = document.getElementById('actions');
   var retryBtn = document.getElementById('retry');
   var spinEl = document.getElementById('spin');
-  setInterval(function(){
+  var timer = setInterval(function(){
     elapsedEl.textContent = Math.floor((Date.now() - started) / 1000) + 's';
   }, 500);
 
@@ -493,8 +525,6 @@ var wakePageTmpl = htmltmpl.Must(htmltmpl.New("wake").Parse(`<!doctype html>
     var nextDelay = 1200;
     try {
       var res = await fetch('/_sld/wake/status', { cache: 'no-store' });
-      // Once Traefik switches over to the live app container, the response no
-      // longer carries SLD's X-SLD-Wake-Status header: reload immediately.
       if (res.headers.get('X-SLD-Wake-Status') !== '1') {
         stateEl.textContent = 'ready — reloading…';
         window.location.reload();
@@ -504,6 +534,18 @@ var wakePageTmpl = htmltmpl.Must(htmltmpl.New("wake").Parse(`<!doctype html>
       if (data.last_line) logEl.textContent = data.last_line;
       stateEl.textContent = data.job_status || data.status || 'starting';
       if (data.ready) {
+        if (data.scheme_mismatch && data.http_origin) {
+          clearInterval(timer);
+          if (spinEl) spinEl.style.display = 'none';
+          titleEl.textContent = data.project + ' is running over HTTP';
+          stateEl.textContent = 'running (HTTP only)';
+          var httpUrl = data.http_origin + window.location.pathname + window.location.search + window.location.hash;
+          logEl.textContent = 'HTTPS (domain.tls) is disabled for this project. Open the HTTP URL below or enable HTTPS in SLD.';
+          actionsEl.innerHTML =
+            '<a class="btn" href="' + httpUrl + '" rel="noreferrer">Open ' + httpUrl + '</a>' +
+            '<a class="btn sec" href="http://127.0.0.1:2025/projects/' + encodeURIComponent(data.project_id) + '">Enable HTTPS in SLD</a>';
+          return;
+        }
         if (!readySince) readySince = Date.now();
         stateEl.textContent = 'containers ready — waiting for router…';
         nextDelay = 500;
@@ -515,7 +557,8 @@ var wakePageTmpl = htmltmpl.Must(htmltmpl.New("wake").Parse(`<!doctype html>
         readySince = 0;
       }
       if (data.job_status === 'failed') {
-        spinEl.style.display = 'none';
+        clearInterval(timer);
+        if (spinEl) spinEl.style.display = 'none';
         logEl.className = 'log err';
         logEl.textContent = data.error || 'Project failed to start. Check SLD dashboard logs.';
         retryBtn.style.display = 'inline-block';
@@ -529,6 +572,7 @@ var wakePageTmpl = htmltmpl.Must(htmltmpl.New("wake").Parse(`<!doctype html>
   setTimeout(poll, 900);
 })();
 </script>
+{{end}}
 </body>
 </html>
 `))

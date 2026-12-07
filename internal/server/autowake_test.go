@@ -149,6 +149,32 @@ func TestAutoWakeSyncAndHandler(t *testing.T) {
 		t.Fatalf("expected ready=true when container running, got %v", stBody2)
 	}
 
+	// 8b. Visiting HTTPS for a running HTTP-only (tls: false) project renders a
+	// non-looping 200 status page with direct HTTP + Enable HTTPS actions (never a
+	// 302 redirect that loops under HSTS / upgrade-insecure-requests).
+	httpsReq := httptest.NewRequest(http.MethodGet, "https://shop.test/orders?page=2", nil)
+	httpsReq.Host = "shop.test"
+	httpsReq.Header.Set("Accept", "text/html")
+	httpsReq.Header.Set("X-Forwarded-Proto", "https")
+	httpsReq.Header.Set(autoWakeHeader, srv.wake.secret)
+	httpsRec := httptest.NewRecorder()
+	handler.ServeHTTP(httpsRec, httpsReq)
+	if httpsRec.Code != http.StatusOK || !strings.Contains(httpsRec.Body.String(), "http://shop.test/orders?page=2") || !strings.Contains(httpsRec.Body.String(), "Enable HTTPS in SLD") {
+		t.Fatalf("expected 200 non-looping HTTP-only notice, got %d: %s", httpsRec.Code, httpsRec.Body.String())
+	}
+
+	httpsStReq := httptest.NewRequest(http.MethodGet, "https://shop.test/_sld/wake/status", nil)
+	httpsStReq.Host = "shop.test"
+	httpsStReq.Header.Set("X-Forwarded-Proto", "https")
+	httpsStReq.Header.Set(autoWakeHeader, srv.wake.secret)
+	httpsStRec := httptest.NewRecorder()
+	handler.ServeHTTP(httpsStRec, httpsStReq)
+	var httpsStBody map[string]any
+	_ = json.Unmarshal(httpsStRec.Body.Bytes(), &httpsStBody)
+	if httpsStBody["scheme_mismatch"] != true || httpsStBody["http_origin"] != "http://shop.test" {
+		t.Fatalf("expected scheme_mismatch=true & http_origin=http://shop.test, got %v", httpsStBody)
+	}
+
 	// 9. Disabling AutoWake removes sld-autowake.yml.
 	if _, err := srv.settings.Update(func(st *Settings) { st.AutoWake = false }); err != nil {
 		t.Fatal(err)
