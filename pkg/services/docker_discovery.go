@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -51,6 +52,82 @@ type DockerDiscoveryService struct {
 	mu          sync.RWMutex
 	unavailable sync.Once
 	unavailErr  error
+
+	// Database discovery lists every container, which Docker Desktop can
+	// take seconds to do once there are a hundred of them: one run at a
+	// time, shared, and its result reused for a few seconds.
+	dbMu      sync.Mutex
+	dbRun     chan struct{} // closed when the run in flight ends
+	dbCache   []DiscoveredDatabase
+	dbCacheAt time.Time
+	dbCacheOK bool
+	discover  func(context.Context) ([]DiscoveredDatabase, error) // tests replace the Docker lookup
+}
+
+// dbCacheFresh is how long a discovery result is reused as is.
+const dbCacheFresh = 5 * time.Second
+
+// dbDiscoveryTimeout bounds one discovery run, whatever the caller waits.
+const dbDiscoveryTimeout = 30 * time.Second
+
+// DiscoverDatabaseContainers lists the database containers. A result less
+// than a few seconds old is reused. Otherwise a run starts (or the one in
+// flight is joined); if the caller stops waiting first, the last result is
+// returned, and the run carries on to refresh it for the next call.
+func (d *DockerDiscoveryService) DiscoverDatabaseContainers(ctx context.Context) ([]DiscoveredDatabase, error) {
+	d.dbMu.Lock()
+	if d.dbCacheOK && time.Since(d.dbCacheAt) < dbCacheFresh {
+		dbs := cloneDatabases(d.dbCache)
+		d.dbMu.Unlock()
+		return dbs, nil
+	}
+	run := d.dbRun
+	if run == nil {
+		run = make(chan struct{})
+		d.dbRun = run
+		go func() {
+			runCtx, cancel := context.WithTimeout(context.Background(), dbDiscoveryTimeout)
+			discover := d.discover
+			if discover == nil {
+				discover = d.discoverDatabaseContainers
+			}
+			dbs, err := discover(runCtx)
+			cancel()
+			d.dbMu.Lock()
+			if err == nil {
+				d.dbCache, d.dbCacheAt, d.dbCacheOK = dbs, time.Now(), true
+			} else {
+				log.Printf("Docker discovery: listing database containers failed: %v", err)
+			}
+			d.dbRun = nil
+			d.dbMu.Unlock()
+			close(run)
+		}()
+	}
+	d.dbMu.Unlock()
+
+	select {
+	case <-run:
+	case <-ctx.Done():
+	}
+	d.dbMu.Lock()
+	defer d.dbMu.Unlock()
+	if d.dbCacheOK {
+		return cloneDatabases(d.dbCache), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("listing database containers: %w", err)
+	}
+	return nil, errors.New("listing database containers failed")
+}
+
+func cloneDatabases(dbs []DiscoveredDatabase) []DiscoveredDatabase {
+	out := make([]DiscoveredDatabase, len(dbs))
+	copy(out, dbs)
+	for i := range out {
+		out[i].Networks = append([]string(nil), out[i].Networks...)
+	}
+	return out
 }
 
 func NewDockerDiscoveryService() *DockerDiscoveryService {
@@ -236,7 +313,7 @@ func (d *DockerDiscoveryService) DiscoverProjectContainers(ctx context.Context, 
 	return result, nil
 }
 
-func (d *DockerDiscoveryService) DiscoverDatabaseContainers(ctx context.Context) ([]DiscoveredDatabase, error) {
+func (d *DockerDiscoveryService) discoverDatabaseContainers(ctx context.Context) ([]DiscoveredDatabase, error) {
 	if !d.IsAvailable() {
 		return []DiscoveredDatabase{}, nil
 	}
