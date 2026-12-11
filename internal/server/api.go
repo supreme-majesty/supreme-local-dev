@@ -180,6 +180,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerMocks(mux)
 	s.registerOpenAPI(mux)
 	s.registerWorktrees(mux)
+	s.registerGitBranches(mux)
 	s.registerContainerTop(mux)
 	s.registerTeamManifest(mux)
 	s.registerFailedJobs(mux)

@@ -388,6 +388,14 @@ export interface ShareCapture {
   headers?: Record<string, string>;
 }
 
+export interface GitBranchesView {
+  current: string;
+  detached?: boolean;
+  local: string[];
+  remote: string[]; // on a remote only: switching creates a local branch
+  changes: number; // files with uncommitted changes
+}
+
 export interface JobProgress {
   item: string;
   done: number;
@@ -1314,6 +1322,15 @@ export const v2 = {
     request<ContainerTopResponse>(
       `/projects/${encodeURIComponent(id)}/containers/${encodeURIComponent(container)}/top`,
     ),
+
+  /** The branches a project can switch to (local, and on a remote only). */
+  gitBranches: (id: string) => request<GitBranchesView>(`/projects/${encodeURIComponent(id)}/git/branches`),
+  /** Switches the project to branch, or with create makes it from the current commit first. */
+  gitCheckout: (id: string, branch: string, create = false) =>
+    request<GitBranchesView>(`/projects/${encodeURIComponent(id)}/git/checkout`, {
+      method: "POST",
+      body: JSON.stringify({ branch, create }),
+    }),
 
   projectWorktrees: (id: string) =>
     request<WorktreesListResponse>(`/projects/${encodeURIComponent(id)}/worktrees`),

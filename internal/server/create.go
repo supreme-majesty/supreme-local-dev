@@ -456,9 +456,11 @@ func downloadWordPress(ctx context.Context, target string) error {
 // --- ghost clones ---
 
 // ghostSkip are top-level folders not copied into a clone, besides dependency
-// folders at any depth (isDependencyDir): those and caches are rebuilt, and git history is not needed for an experiment.
+// folders at any depth (isDependencyDir): those and caches are rebuilt. The
+// repository is kept, so branches can be switched in the clone, but not the
+// original's worktrees, which belong to the original.
 var ghostSkip = map[string]bool{
-	"node_modules": true, "vendor": true, ".git": true, ".sld": true,
+	"node_modules": true, "vendor": true, ".git/worktrees": true, ".sld": true,
 	"storage/logs": true, "storage/framework/cache": true, "storage/framework/sessions": true, "storage/framework/views": true,
 }
 
@@ -558,6 +560,7 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 		} else if err := s.keepGhostHTTPS(ctx, source, target); err != nil {
 			fmt.Fprintf(job, "[SLD] ⚠️  could not turn on HTTPS like the original's: %v\n", err)
 		}
+		excludeGhostFiles(target)
 		ghostPath := filepath.Join(target, ghostMarker)
 		if err := os.MkdirAll(filepath.Dir(ghostPath), 0o755); err != nil && !errors.Is(err, fs.ErrPermission) {
 			return err
@@ -816,6 +819,34 @@ func (s *Server) handleGhostDiscard(w http.ResponseWriter, r *http.Request) {
 	})
 	s.invalidateScan()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Ghost project discarded"})
+}
+
+// excludeGhostFiles keeps the clone's own files out of `git status` in its
+// copy of the repository (.git/info/exclude is local to it).
+func excludeGhostFiles(target string) {
+	info := filepath.Join(target, ".git", "info")
+	if st, err := os.Stat(filepath.Dir(info)); err != nil || !st.IsDir() {
+		return // not a repository, or .git is a file (a worktree)
+	}
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		return
+	}
+	path := filepath.Join(info, "exclude")
+	old, _ := os.ReadFile(path)
+	add := ""
+	for _, line := range []string{"/" + project.GhostMarker, "/" + project.GhostFile} {
+		if !strings.Contains(string(old), line) {
+			add += line + "\n"
+		}
+	}
+	if add == "" {
+		return
+	}
+	add = "# SLD ghost clone\n" + add
+	if len(old) > 0 && !strings.HasSuffix(string(old), "\n") {
+		add = "\n" + add
+	}
+	_ = os.WriteFile(path, append(old, add...), 0o644)
 }
 
 // keepGhostHTTPS turns HTTPS on for a clone whose original has it: its SLD

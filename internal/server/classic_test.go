@@ -196,6 +196,7 @@ func TestCopyTreeSkipsDependencies(t *testing.T) {
 		"vendor/autoload.php":          "<?php",
 		"node_modules/x/index.js":      "",
 		".git/HEAD":                    "x",
+		".git/worktrees/wt/HEAD":       "x",
 		".sld/config.yaml":             "version: 2",
 		"storage/logs/laravel.log":     "log",
 		"storage/app/keep.txt":         "keep",
@@ -204,12 +205,12 @@ func TestCopyTreeSkipsDependencies(t *testing.T) {
 	if copied, err := copyTree(src, dst, nil); err != nil || len(copied.denied) > 0 {
 		t.Fatal(copied.denied, err)
 	}
-	for _, p := range []string{"index.php", "app/Http/Kernel.php", "storage/app/keep.txt", "resources/vendor/theme/a.css"} {
+	for _, p := range []string{"index.php", "app/Http/Kernel.php", "storage/app/keep.txt", "resources/vendor/theme/a.css", ".git/HEAD"} {
 		if _, err := os.Stat(filepath.Join(dst, p)); err != nil {
 			t.Errorf("%s was not copied", p)
 		}
 	}
-	for _, p := range []string{"vendor", "node_modules", ".git", ".sld", "storage/logs"} {
+	for _, p := range []string{"vendor", "node_modules", ".git/worktrees", ".sld", "storage/logs"} {
 		if _, err := os.Stat(filepath.Join(dst, p)); err == nil {
 			t.Errorf("%s was copied", p)
 		}
