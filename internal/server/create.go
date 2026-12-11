@@ -21,12 +21,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
 	"github.com/supreme-majesty/supreme-local-dev/internal/detect"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
+	"github.com/supreme-majesty/supreme-local-dev/internal/project"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 	v2 "github.com/supreme-majesty/supreme-local-dev/internal/v2"
 	"github.com/supreme-majesty/supreme-local-dev/pkg/daemon"
@@ -35,7 +37,7 @@ import (
 
 const (
 	// ghostMarker marks a folder made by Ghost Mode (holds the source path).
-	ghostMarker   = ".sld/ghost-of"
+	ghostMarker   = project.GhostMarker
 	composerImage = "composer:2.8"
 	nodeImage     = "node:22-bookworm-slim"
 )
@@ -453,8 +455,8 @@ func downloadWordPress(ctx context.Context, target string) error {
 
 // --- ghost clones ---
 
-// ghostSkip are folders not copied into a clone: dependencies and caches are
-// rebuilt, and git history is not needed for an experiment.
+// ghostSkip are top-level folders not copied into a clone, besides dependency
+// folders at any depth (isDependencyDir): those and caches are rebuilt, and git history is not needed for an experiment.
 var ghostSkip = map[string]bool{
 	"node_modules": true, "vendor": true, ".git": true, ".sld": true,
 	"storage/logs": true, "storage/framework/cache": true, "storage/framework/sessions": true, "storage/framework/views": true,
@@ -464,7 +466,10 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SourcePath string `json:"source_path"`
 		TargetName string `json:"target_name"`
-		CloneDB    bool   `json:"clone_db"`
+		// Database is "fresh" (the clone's own, migrated and seeded), "copy"
+		// (a copy of the original's) or "none".
+		Database string `json:"database"`
+		CloneDB  bool   `json:"clone_db"` // older clients: "copy"
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -473,6 +478,17 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 	source, err := s.inWorkspace(req.SourcePath)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	switch req.Database {
+	case "":
+		req.Database = "none"
+		if req.CloneDB {
+			req.Database = "copy"
+		}
+	case "fresh", "copy", "none":
+	default:
+		writeError(w, http.StatusBadRequest, "database must be fresh, copy or none")
 		return
 	}
 	if req.TargetName == "" {
@@ -488,14 +504,41 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	job, err := s.jobs.Start("ghost", "", func(ctx context.Context, job *Job) error {
+	job, err := s.jobs.Start("ghost", "", func(ctx context.Context, job *Job) (err error) {
+		// Copying a big project may outlast the job's time limit, which must
+		// not fail (and so remove) a finished copy.
+		ctx = context.WithoutCancel(ctx)
 		defer s.invalidateScan()
 		fmt.Fprintf(job, "[SLD] Copying %s to %s\n", source, target)
-		if err := copyTree(source, target); err != nil {
+		// Mkdir (not MkdirAll) so a folder that appeared meanwhile is never
+		// taken over, nor removed by the cleanup below.
+		if err := os.Mkdir(target, 0o755); err != nil {
 			return err
 		}
-		if req.CloneDB {
+		defer func() {
+			if err != nil {
+				s.cleanupIncompleteScaffold(job, filepath.Dir(target), req.TargetName, target)
+			}
+		}()
+		copied, err := copyTreeWithProgress(ctx, job, source, target)
+		if err != nil {
+			return err
+		}
+		denied := copied.denied
+		if len(denied) > 0 {
+			fmt.Fprintf(job, "[SLD] Copying %d item(s) SLD's user may not read through a root helper\n", len(denied))
+			if err := s.copyAsRoot(ctx, source, target, denied); err != nil {
+				return fmt.Errorf("%s: permission denied (and copying it as root failed: %w)", filepath.Join(source, denied[0]), err)
+			}
+		}
+		prepareLaravelDirs(job, target)
+		switch req.Database {
+		case "copy":
 			cloneGhostDatabase(job, target, req.TargetName)
+		case "fresh":
+			if err := s.useOwnDatabase(ctx, job, target, req.TargetName); err != nil {
+				return err
+			}
 		}
 		// Point the copy at its own domain and give it its own SLD config.
 		oldName := filepath.Base(source)
@@ -512,6 +555,8 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.ensureDetectedConfig(ctx, job, target); err != nil {
 			fmt.Fprintf(job, "[SLD] ⚠️  could not detect the clone's stack: %v\n", err)
+		} else if err := s.keepGhostHTTPS(ctx, source, target); err != nil {
+			fmt.Fprintf(job, "[SLD] ⚠️  could not turn on HTTPS like the original's: %v\n", err)
 		}
 		ghostPath := filepath.Join(target, ghostMarker)
 		if err := os.MkdirAll(filepath.Dir(ghostPath), 0o755); err != nil && !errors.Is(err, fs.ErrPermission) {
@@ -523,7 +568,19 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 		if err := s.ensureListed(target); err != nil {
 			fmt.Fprintf(job, "[SLD] ⚠️  could not link clone into Projects: %v\n", err)
 		}
+		s.reinstallDeps(ctx, job, target, copied.deps)
 		fmt.Fprintf(job, "[SLD] Clone ready: %s (Projects page)\n", req.TargetName)
+		if req.Database == "fresh" {
+			// From here on the clone is usable, so problems are only reported.
+			startCtx, cancel := context.WithTimeout(ctx, ghostStartTimeout)
+			defer cancel()
+			fmt.Fprintln(job, "[SLD] Starting the clone to create and seed its database...")
+			if err := s.newRunner(job).Start(startCtx, target); err != nil {
+				fmt.Fprintf(job, "[SLD] ⚠️  the clone could not be started; its database is seeded when you start it: %v\n", err)
+			} else {
+				s.seedGhost(startCtx, job, target)
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -534,16 +591,94 @@ func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"success": true, "message": "Ghost clone started", "job_id": view.ID})
 }
 
-func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+// copyTreeWithProgress is copyTree reporting its progress to job.
+func copyTreeWithProgress(ctx context.Context, job *Job, src, dst string) (copyResult, error) {
+	// Files are counted while copying, so the copy does not have to wait.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var total atomic.Int64
+	go func() {
+		if n, err := countFiles(ctx, src); err == nil {
+			total.Store(n)
+		}
+	}()
+
+	var done, size int64
+	started := time.Now()
+	copied, err := copyTree(src, dst, func(rel string, n int64) {
+		job.SetProgress(&JobProgress{Item: filepath.ToSlash(rel), Done: done, Total: total.Load(), Bytes: size})
+		done++
+		size += n
+	})
+	job.SetProgress(nil)
+	if err == nil {
+		fmt.Fprintf(job, "[SLD] Copied %d files (%s) in %s\n", done, humanBytes(size), time.Since(started).Round(time.Second))
+	}
+	return copied, err
+}
+
+// countFiles counts the files copyTree would copy from src.
+func countFiles(ctx context.Context, src string) (n int64, err error) {
+	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d == nil {
 			return err
+		}
+		if err != nil {
+			return nil // unreadable: copyTree reports it
 		}
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
 		}
-		if ghostSkip[filepath.ToSlash(rel)] {
+		skip := ghostSkip[filepath.ToSlash(rel)] || isDependencyDir(path, d)
+		switch {
+		case skip && d.IsDir():
+			return filepath.SkipDir
+		case !skip && !d.IsDir():
+			n++
+		}
+		return nil
+	})
+	return n, err
+}
+
+// copyResult lists what copyTree left out, relative to the source.
+type copyResult struct {
+	denied []string // files and folders the current user may not read
+	deps   []string // dependency folders to install again (slash paths)
+}
+
+// copyTree copies src to dst without the ghostSkip and dependency folders.
+// onFile, when set, is called before each file is copied.
+func copyTree(src, dst string, onFile func(rel string, size int64)) (res copyResult, err error) {
+	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		rel, relErr := filepath.Rel(src, path)
+		if relErr != nil {
+			return relErr
+		}
+		// deny records path when err is about reading it (not writing the copy).
+		deny := func(err error) error {
+			var pathErr *fs.PathError
+			if rel == "." || !errors.Is(err, fs.ErrPermission) || !errors.As(err, &pathErr) || pathErr.Path != path {
+				return err
+			}
+			res.denied = append(res.denied, rel)
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if err != nil {
+			return deny(err)
+		}
+		isDeps := isDependencyDir(path, d)
+		if isDeps {
+			res.deps = append(res.deps, filepath.ToSlash(rel))
+		}
+		if isDeps || ghostSkip[filepath.ToSlash(rel)] {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -552,22 +687,33 @@ func copyTree(src, dst string) error {
 		out := filepath.Join(dst, rel)
 		info, err := d.Info()
 		if err != nil {
-			return err
+			return deny(err)
+		}
+		if onFile != nil && !d.IsDir() {
+			onFile(rel, info.Size())
 		}
 		switch {
 		case d.IsDir():
-			return os.MkdirAll(out, info.Mode().Perm()|0o700)
+			// Chmod: the umask must not take away access an app's container
+			// (running as another user) has to the original.
+			if err := os.MkdirAll(out, 0o755); err != nil {
+				return err
+			}
+			return os.Chmod(out, info.Mode().Perm()|0o700)
 		case d.Type()&fs.ModeSymlink != 0:
 			link, err := os.Readlink(path)
 			if err != nil {
-				return err
+				return deny(err)
 			}
 			return os.Symlink(link, out)
 		case d.Type().IsRegular():
-			return copyFile(path, out, info.Mode().Perm())
+			if err := copyFile(path, out, info.Mode().Perm()); err != nil {
+				return deny(err)
+			}
 		}
 		return nil // sockets, devices: skip
 	})
+	return res, err
 }
 
 func copyFile(src, dst string, mode fs.FileMode) error {
@@ -581,6 +727,10 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Chmod(mode); err != nil { // undo the umask
 		out.Close()
 		return err
 	}
@@ -656,8 +806,8 @@ func (s *Server) handleGhostDiscard(w http.ResponseWriter, r *http.Request) {
 			_ = d.DatabaseService.DeleteDatabase(req.DBName)
 		}
 	}
-	if err := os.RemoveAll(path); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := removeGhostFolder(path); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error()+" (the clone is still marked as one: discard it again once that is fixed)")
 		return
 	}
 	// Remove an explicit link for this discarded ghost folder (never unpark a parent folder).
@@ -666,6 +816,45 @@ func (s *Server) handleGhostDiscard(w http.ResponseWriter, r *http.Request) {
 	})
 	s.invalidateScan()
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "Ghost project discarded"})
+}
+
+// keepGhostHTTPS turns HTTPS on for a clone whose original has it: its SLD
+// config is detected anew (.sld is not copied), which leaves HTTPS off.
+func (s *Server) keepGhostHTTPS(ctx context.Context, source, target string) error {
+	orig, err := config.LoadFromFile(source)
+	if err != nil || !orig.Domain.TLS {
+		return nil // no SLD config, or plain HTTP: nothing to keep
+	}
+	clone, err := config.LoadFromFile(target)
+	if err != nil || clone.Domain.TLS {
+		return err
+	}
+	clone.Domain.TLS = true
+	data, err := config.Marshal(clone)
+	if err != nil {
+		return err
+	}
+	return s.writeProjectFile(ctx, target, filepath.Join(target, ".sld", "config.yaml"), data)
+}
+
+// removeGhostFolder deletes a ghost clone's folder, its .sld folder (which
+// holds the ghost marker) last: if anything cannot be deleted (a file in use,
+// say), what is left is still a ghost clone, so discarding it can be retried.
+func removeGhostFolder(path string) error {
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if e.Name() != ".sld" {
+			errs = append(errs, os.RemoveAll(filepath.Join(path, e.Name())))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return os.RemoveAll(path)
 }
 
 func (s *Server) handleDirectories(w http.ResponseWriter, r *http.Request) {

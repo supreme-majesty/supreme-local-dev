@@ -388,6 +388,13 @@ export interface ShareCapture {
   headers?: Record<string, string>;
 }
 
+export interface JobProgress {
+  item: string;
+  done: number;
+  total?: number; // missing while not known yet
+  bytes: number;
+}
+
 export interface JobView {
   id: string;
   kind: string;
@@ -398,6 +405,7 @@ export interface JobView {
   ended_at?: string;
   output: string;
   offset: number;
+  progress?: JobProgress;
 }
 
 export interface DNSGuide {
@@ -1754,9 +1762,15 @@ export const v2 = {
     ),
 
   /** Streams a job's output; returns a function that stops listening. */
-  followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {
+  followJob(
+    id: string,
+    onOutput: (text: string) => void,
+    onDone: (job: JobView) => void,
+    onProgress?: (progress: JobProgress | null) => void,
+  ): () => void {
     const source = new EventSource(`/api/v2/jobs/${encodeURIComponent(id)}/events`);
     source.addEventListener("output", (e) => onOutput(JSON.parse((e as MessageEvent).data)));
+    source.addEventListener("progress", (e) => onProgress?.(JSON.parse((e as MessageEvent).data)));
     source.addEventListener("done", (e) => {
       onDone(JSON.parse((e as MessageEvent).data));
       source.close();

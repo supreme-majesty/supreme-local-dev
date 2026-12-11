@@ -348,7 +348,7 @@ export function CommandPalette() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               source_path: siteData.path,
-              clone_db: true,
+              database: "fresh",
             }),
           });
           const body = await ghostRes.json().catch(() => ({}));

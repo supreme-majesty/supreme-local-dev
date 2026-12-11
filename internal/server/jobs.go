@@ -29,9 +29,31 @@ type Job struct {
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at,omitzero"`
 
-	mu      sync.Mutex
-	output  []byte
-	updated chan struct{} // closed and replaced on every write/finish
+	mu       sync.Mutex
+	output   []byte
+	progress *JobProgress
+	notified time.Time     // last time progress woke the followers
+	updated  chan struct{} // closed and replaced on every write/progress/finish
+}
+
+// JobProgress says how far a job is, for work too chatty to print as output.
+type JobProgress struct {
+	Item  string `json:"item"`            // what is being worked on now
+	Done  int64  `json:"done"`            // items handled
+	Total int64  `json:"total,omitempty"` // all items; 0 while not known yet
+	Bytes int64  `json:"bytes"`           // bytes handled
+}
+
+// SetProgress updates the job's progress (nil clears it). It is cheap enough
+// to call per file: followers are woken a few times a second at most.
+func (j *Job) SetProgress(p *JobProgress) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.progress = p
+	if p == nil || time.Since(j.notified) >= 250*time.Millisecond {
+		j.notified = time.Now()
+		j.notifyLocked()
+	}
 }
 
 // Write appends output (implements io.Writer for the runner).
@@ -62,7 +84,7 @@ func (j *Job) Snapshot(offset int) (JobView, <-chan struct{}) {
 	return JobView{
 		ID: j.ID, Kind: j.Kind, ProjectID: j.ProjectID, Status: j.Status, Error: j.Error,
 		StartedAt: j.StartedAt, EndedAt: j.EndedAt,
-		Output: string(j.output[offset:]), Offset: len(j.output),
+		Output: string(j.output[offset:]), Offset: len(j.output), Progress: j.progress,
 	}, j.updated
 }
 
@@ -77,6 +99,8 @@ type JobView struct {
 	EndedAt   time.Time `json:"ended_at,omitzero"`
 	Output    string    `json:"output"`
 	Offset    int       `json:"offset"` // pass back as ?offset= to receive only new output
+
+	Progress *JobProgress `json:"progress,omitempty"`
 }
 
 // Jobs runs background operations, at most one per project at a time.
@@ -138,6 +162,7 @@ func (js *Jobs) Start(kind, projectID string, fn func(ctx context.Context, job *
 
 		job.mu.Lock()
 		job.EndedAt = time.Now().UTC()
+		job.progress = nil
 		if runErr != nil {
 			job.Status, job.Error = JobFailed, runErr.Error()
 		} else {
