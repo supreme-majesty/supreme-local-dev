@@ -12,6 +12,7 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -36,7 +37,13 @@ import { v2, type TopologyNode } from "@/api/v2";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/utils";
 
-type ServiceNodeType = Node<TopologyNode & Record<string, unknown>, "service">;
+/** xyflow requires node data as a `type` assignable to Record<string, unknown> (interfaces lack an index signature). */
+type ServiceNodeData = { [K in keyof TopologyNode]: TopologyNode[K] } & Record<string, unknown>;
+type ServiceNodeType = Node<ServiceNodeData, "service">;
+
+function asServiceData(data: Record<string, unknown> | ServiceNodeData): ServiceNodeData {
+  return data as ServiceNodeData;
+}
 
 function nodeColors(kind: TopologyNode["kind"], status: string) {
   const running = status === "running";
@@ -119,7 +126,7 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeType>) {
   );
 }
 
-const nodeTypes = { service: ServiceNode };
+const nodeTypes = { service: ServiceNode } satisfies NodeTypes;
 
 const edgeStroke: Record<string, string> = {
   http: "#60a5fa",
@@ -134,7 +141,7 @@ const edgeStroke: Record<string, string> = {
 export default function Topology() {
   const [search, setSearch] = useState("");
   const [runningOnly, setRunningOnly] = useState(false);
-  const [selected, setSelected] = useState<TopologyNode | null>(null);
+  const [selected, setSelected] = useState<ServiceNodeData | null>(null);
 
   const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
     queryKey: ["v2", "topology"],
@@ -172,7 +179,7 @@ export default function Topology() {
           id: n.id,
           type: "service",
           position: { x: colX[layer], y: 40 + i * rowGap },
-          data: { ...n },
+          data: { ...n } as ServiceNodeData,
         });
       });
     }
@@ -274,13 +281,13 @@ export default function Topology() {
               nodeTypes={nodeTypes}
               fitView
               fitViewOptions={{ padding: 0.2 }}
-              onNodeClick={(_, node) => setSelected(node.data as TopologyNode)}
+              onNodeClick={(_, node) => setSelected(asServiceData(node.data))}
               proOptions={{ hideAttribution: true }}
             >
               <Background color="#1e293b" gap={20} />
               <Controls />
               <MiniMap
-                nodeColor={(n) => ((n.data as TopologyNode)?.status === "running" ? "#34d399" : "#475569")}
+                nodeColor={(n) => (asServiceData(n.data).status === "running" ? "#34d399" : "#475569")}
                 maskColor="rgba(9, 13, 22, 0.7)"
                 style={{ background: "#0f172a" }}
               />
