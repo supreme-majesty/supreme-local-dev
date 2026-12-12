@@ -122,9 +122,9 @@ func TestShareWatchdogRestartsDisconnectedTunnels(t *testing.T) {
 		logs: map[string]string{
 			"dropped": droppedTunnelLog,
 			"healthy": "2026-12-11T20:48:26Z INF Registered tunnel connection connIndex=0\n",
-			// Lost a minute ago: cloudflared may still reconnect by itself.
+			// Lost 5 seconds ago: cloudflared may still reconnect by itself.
 			"blip": "2026-12-11T20:48:26Z INF Registered tunnel connection connIndex=0\n" +
-				"2026-12-12T06:19:00Z ERR Connection terminated connIndex=0\n",
+				"2026-12-12T06:19:55Z ERR Connection terminated connIndex=0\n",
 		},
 		since: map[string]string{},
 	}
@@ -137,18 +137,19 @@ func TestShareWatchdogRestartsDisconnectedTunnels(t *testing.T) {
 			t.Fatalf("at +%s restarted %q, want %q", at, got, want)
 		}
 	}
-	// 06:20: the tunnel down since 05:52 is restarted; the blip (down a
-	// minute) is left to reconnect by itself.
+	// 06:20: the tunnel down since 05:52 is restarted; the blip (down 5
+	// seconds) is left to reconnect by itself.
 	check(0, "dropped")
 	if want := fmt.Sprintf("%d.000000000", start.Unix()); eng.since["dropped"] != want {
 		t.Errorf("logs read since %q, want the container's start %s", eng.since["dropped"], want)
 	}
 	eng.started["dropped"] = now // its new run, still connecting
 
-	check(30*time.Second, "")                   // nothing down for long enough
-	check(150*time.Second, "blip")              // the blip is down 3.5 minutes now
-	check(4*time.Minute, "")                    // the new run of dropped: within its backoff
-	check(5*time.Minute+time.Second, "dropped") // still not connected: once more
+	g, b := shareReconnectGrace, shareRestartBackoff
+	check(g-10*time.Second, "")     // nothing down for long enough
+	check(g, "blip")                // the blip is down 35 seconds now; dropped is within its backoff
+	check(b-time.Second, "")        // both within their backoff
+	check(b+time.Second, "dropped") // dropped still not connected: once more
 	if got := strings.Join(eng.restarted, ","); got != "dropped,blip,dropped" {
 		t.Errorf("restarts = %s", got)
 	}

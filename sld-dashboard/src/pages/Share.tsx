@@ -27,7 +27,7 @@ interface Tunnel {
   public_url: string; // empty while cloudflared is still connecting
   mode?: "quick" | "named";
   started_at: string;
-  connected?: boolean; // false: no connection to Cloudflare (SLD restarts a tunnel down for 2 minutes)
+  connected?: boolean; // false: no connection to Cloudflare (SLD restarts a tunnel down for 30 seconds)
   disconnected_since?: string;
 }
 
@@ -40,7 +40,7 @@ function Reconnecting({ tunnel }: { tunnel: Tunnel }) {
       className="flex items-center gap-1.5 text-xs text-amber-400"
       title={
         (since ? `Disconnected from Cloudflare since ${since.toLocaleString()}. ` : "Disconnected from Cloudflare. ") +
-        "SLD restarts a tunnel that stays down for 2 minutes" +
+        "SLD restarts a tunnel that stays down for 30 seconds" +
         (quick ? "; a quick tunnel then gets a new address." : ".")
       }
     >

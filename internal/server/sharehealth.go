@@ -27,11 +27,12 @@ import (
 const (
 	// shareReconnectGrace is how long a tunnel may stay disconnected before
 	// the watchdog restarts it: cloudflared often reconnects by itself
-	// within seconds.
-	shareReconnectGrace = 2 * time.Minute
-	// shareRestartBackoff is the least time between two restarts of a tunnel.
-	shareRestartBackoff = 5 * time.Minute
-	shareWatchInterval  = 30 * time.Second
+	// within seconds, and a client may be in the middle of a demo.
+	shareReconnectGrace = 30 * time.Second
+	// shareRestartBackoff is the least time between two restarts of a tunnel
+	// (one that cannot connect, say with no internet, is retried this often).
+	shareRestartBackoff = 2 * time.Minute
+	shareWatchInterval  = 10 * time.Second
 )
 
 var connIndexRe = regexp.MustCompile(`connIndex=(\d+)`)
