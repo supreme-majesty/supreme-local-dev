@@ -35,7 +35,7 @@ import {
   type ProjectUsage,
   type ProjectView,
 } from "@/api/v2";
-import { api } from "@/api/daemon";
+import { api, type GhostDatabase } from "@/api/daemon";
 import { useEditors, useOpenInEditorMutation } from "@/hooks/use-daemon";
 import { UsageText } from "@/components/projects/UsageText";
 import { Button } from "@/components/ui/Button";
@@ -904,7 +904,7 @@ function GhostCloneDialog({
   onStarted: (jobId: string, cloneName: string) => void;
 }) {
   const [targetName, setTargetName] = useState(`${project.name}-ghost`);
-  const [cloneDb, setCloneDb] = useState(true);
+  const [database, setDatabase] = useState<GhostDatabase>("fresh");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -919,7 +919,7 @@ function GhostCloneDialog({
     setErr(null);
     setBusy(true);
     try {
-      const res = await api.ghostProject(project.path, name, cloneDb);
+      const res = await api.ghostProject(project.path, name, database);
       if (res.job_id) {
         onStarted(res.job_id, name);
       } else {
@@ -956,10 +956,30 @@ function GhostCloneDialog({
             className="mt-1 w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm font-mono text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
           />
         </label>
-        <label className="flex items-center gap-2 text-sm text-[var(--foreground)] cursor-pointer">
-          <input type="checkbox" checked={cloneDb} onChange={(e) => setCloneDb(e.target.checked)} />
-          Also clone database (if configured in <code className="font-mono text-xs">.env</code>)
-        </label>
+        <fieldset className="space-y-2 text-sm text-[var(--foreground)]">
+          <legend className="font-medium mb-1">Database</legend>
+          {(
+            [
+              ["fresh", "Fresh database with seeds", "Its own, named after the clone. Starts the clone and runs the migrations and seeders (Laravel)."],
+              ["copy", "Copy the original's data", "For databases in SLD's database manager, if configured in .env."],
+              ["none", "Leave the settings as they are", "The clone may then use the original's database."],
+            ] as const
+          ).map(([value, label, hint]) => (
+            <label key={value} className="flex items-start gap-2 cursor-pointer">
+              <input
+                type="radio"
+                name="ghost-database"
+                className="mt-1"
+                checked={database === value}
+                onChange={() => setDatabase(value)}
+              />
+              <span>
+                {label}
+                <span className="block text-xs text-[var(--muted-foreground)]">{hint}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
         {err && <p className="text-xs text-red-400">{err}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="secondary" onClick={onClose}>

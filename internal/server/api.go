@@ -180,6 +180,7 @@ func (s *Server) Register(mux *http.ServeMux) {
 	s.registerMocks(mux)
 	s.registerOpenAPI(mux)
 	s.registerWorktrees(mux)
+	s.registerGitBranches(mux)
 	s.registerContainerTop(mux)
 	s.registerTeamManifest(mux)
 	s.registerFailedJobs(mux)
@@ -516,7 +517,11 @@ func (s *Server) projectActionFunc(p v2.ScanResult, action string, removeVolumes
 			if changed, oldDB, newDB, err := s.ensureProjectEnvDB(ctx, p.Root, p.Name, false); err == nil && changed && newDB != "" {
 				fmt.Fprintf(job, "[SLD] Normalized .env DB_DATABASE: %s -> %s\n", oldDB, newDB)
 			}
-			return s.newRunner(job).Start(ctx, p.Root)
+			if err := s.newRunner(job).Start(ctx, p.Root); err != nil {
+				return err
+			}
+			s.seedGhost(ctx, job, p.Root)
+			return nil
 		}
 	case "stop":
 		fn = func(ctx context.Context, job *Job) error { return s.newRunner(job).Stop(ctx, p.Root) }
@@ -529,7 +534,11 @@ func (s *Server) projectActionFunc(p v2.ScanResult, action string, removeVolumes
 			if err := runner.Stop(ctx, p.Root); err != nil {
 				return err
 			}
-			return runner.Start(ctx, p.Root)
+			if err := runner.Start(ctx, p.Root); err != nil {
+				return err
+			}
+			s.seedGhost(ctx, job, p.Root)
+			return nil
 		}
 	case "destroy":
 		fn = func(ctx context.Context, job *Job) error {
@@ -740,7 +749,8 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleJobEvents streams job output as Server-Sent Events: "output" events
-// carry new text, a final "done" event carries the job's final state.
+// carry new text, "progress" events the current progress (null when there is
+// none any more), a final "done" event carries the job's final state.
 func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
 	job, ok := s.jobs.Get(r.PathValue("id"))
 	if !ok {
@@ -757,6 +767,7 @@ func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	var sent *JobProgress
 	for {
 		view, updated := job.Snapshot(offset)
 		if view.Output != "" {
@@ -764,6 +775,11 @@ func (s *Server) handleJobEvents(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, "event: output\ndata: %s\n\n", data)
 		}
 		offset = view.Offset
+		if view.Progress != sent {
+			sent = view.Progress
+			data, _ := json.Marshal(sent)
+			fmt.Fprintf(w, "event: progress\ndata: %s\n\n", data)
+		}
 		if view.Status != JobRunning {
 			view.Output = ""
 			data, _ := json.Marshal(view)

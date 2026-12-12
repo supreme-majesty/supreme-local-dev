@@ -12,7 +12,6 @@ import {
   File,
   FilePlus,
   Folder,
-  GitBranch,
   History,
   Mail,
   Play,
@@ -54,6 +53,7 @@ import { TeamChecklistCard } from "@/components/projects/TeamChecklistCard";
 import { ChaosCard } from "@/components/projects/ChaosCard";
 import { OpenAPICard } from "@/components/projects/OpenAPICard";
 import { WorktreesCard } from "@/components/projects/WorktreesCard";
+import { GitBranchSwitcher } from "@/components/projects/GitBranchSwitcher";
 import { ProjectBundleCard } from "@/components/projects/ProjectBundleCard";
 import { TimeTravelSnapshotsCard } from "@/components/projects/TimeTravelSnapshotsCard";
 import { BugReportCard } from "@/components/projects/BugReportCard";
@@ -153,13 +153,8 @@ export default function ProjectDetail() {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-semibold text-[var(--foreground)] truncate">{project.name}</h1>
-            {project.git_branch && (
-              <span
-                className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300 font-mono"
-                title={project.git_detached ? `Detached HEAD at ${project.git_branch}` : `Git branch: ${project.git_branch}`}
-              >
-                <GitBranch size={12} /> {project.git_branch}
-              </span>
+            {project.git_branch && project.id && (
+              <GitBranchSwitcher projectId={project.id} branch={project.git_branch} detached={project.git_detached} />
             )}
           </div>
           <p className="text-sm text-[var(--muted-foreground)]">

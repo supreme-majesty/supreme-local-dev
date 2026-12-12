@@ -17,6 +17,9 @@ export interface SLDState {
   port: string;
 }
 
+/** Database of a ghost clone: its own, seeded; a copy of the original's; or unchanged. */
+export type GhostDatabase = "fresh" | "copy" | "none";
+
 export interface ActionResponse {
   success: boolean;
   message?: string;
@@ -611,14 +614,14 @@ class DaemonApi {
   async ghostProject(
     sourcePath: string,
     targetName?: string,
-    cloneDB: boolean = true,
+    database: GhostDatabase = "fresh",
   ): Promise<ActionResponse & { job_id?: string }> {
     return this.request<ActionResponse & { job_id?: string }>("/projects/ghost", {
       method: "POST",
       body: JSON.stringify({
         source_path: sourcePath,
         target_name: targetName,
-        clone_db: cloneDB,
+        database,
       }),
     });
   }

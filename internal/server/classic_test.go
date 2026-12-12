@@ -196,23 +196,82 @@ func TestCopyTreeSkipsDependencies(t *testing.T) {
 		"vendor/autoload.php":          "<?php",
 		"node_modules/x/index.js":      "",
 		".git/HEAD":                    "x",
+		".git/worktrees/wt/HEAD":       "x",
 		".sld/config.yaml":             "version: 2",
 		"storage/logs/laravel.log":     "log",
 		"storage/app/keep.txt":         "keep",
 		"resources/vendor/theme/a.css": "", // only top-level vendor/ is skipped
 	})
-	if err := copyTree(src, dst); err != nil {
-		t.Fatal(err)
+	if copied, err := copyTree(src, dst, nil); err != nil || len(copied.denied) > 0 {
+		t.Fatal(copied.denied, err)
 	}
-	for _, p := range []string{"index.php", "app/Http/Kernel.php", "storage/app/keep.txt", "resources/vendor/theme/a.css"} {
+	for _, p := range []string{"index.php", "app/Http/Kernel.php", "storage/app/keep.txt", "resources/vendor/theme/a.css", ".git/HEAD"} {
 		if _, err := os.Stat(filepath.Join(dst, p)); err != nil {
 			t.Errorf("%s was not copied", p)
 		}
 	}
-	for _, p := range []string{"vendor", "node_modules", ".git", ".sld", "storage/logs"} {
+	for _, p := range []string{"vendor", "node_modules", ".git/worktrees", ".sld", "storage/logs"} {
 		if _, err := os.Stat(filepath.Join(dst, p)); err == nil {
 			t.Errorf("%s was copied", p)
 		}
+	}
+}
+
+func TestCopyTreeReportsUnreadable(t *testing.T) {
+	if os.Getuid() <= 0 {
+		t.Skip("needs a non-root Unix user")
+	}
+	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "copy")
+	writeTree(t, src, map[string]string{"a/secret.zip": "x", "b/in/side.txt": "x", "c.txt": "x"})
+	for _, p := range []string{"a/secret.zip", "b/in"} {
+		p = filepath.Join(src, p)
+		if err := os.Chmod(p, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o700) })
+	}
+	copied, err := copyTree(src, dst, nil)
+	denied := copied.denied
+	if err != nil || strings.Join(denied, ",") != "a/secret.zip,b/in" {
+		t.Fatalf("denied = %q, err = %v", denied, err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "c.txt")); err != nil {
+		t.Error("walk stopped at the unreadable entries")
+	}
+
+	// A copy that cannot be written is an error, not an unreadable source.
+	ro := t.TempDir()
+	if err := os.Chmod(ro, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyTree(src, filepath.Join(ro, "copy"), nil); err == nil {
+		t.Error("unwritable target was not reported")
+	}
+}
+
+func TestCopyTreeProgress(t *testing.T) {
+	src := t.TempDir()
+	writeTree(t, src, map[string]string{"a.txt": "12345", "b/c.txt": "123", "vendor/x.php": "skipped"})
+	n, err := countFiles(t.Context(), src)
+	if err != nil || n != 2 {
+		t.Fatalf("countFiles = %d, %v; want 2", n, err)
+	}
+	job := &Job{Status: JobRunning, updated: make(chan struct{})}
+	if _, err := copyTree(src, filepath.Join(t.TempDir(), "copy"), func(rel string, size int64) {
+		job.SetProgress(&JobProgress{Item: filepath.ToSlash(rel), Bytes: size})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := job.Snapshot(0); v.Progress == nil || v.Progress.Item != "b/c.txt" || v.Progress.Bytes != 3 {
+		t.Errorf("progress = %+v", v.Progress)
+	}
+
+	// Through the job: the copy ends with a summary and no progress left over.
+	if _, err := copyTreeWithProgress(t.Context(), job, src, filepath.Join(t.TempDir(), "copy")); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := job.Snapshot(0); v.Progress != nil || !strings.Contains(v.Output, "Copied 2 files (8 B)") {
+		t.Errorf("after the copy: %+v", v)
 	}
 }
 

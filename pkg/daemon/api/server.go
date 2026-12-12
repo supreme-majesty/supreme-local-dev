@@ -352,7 +352,7 @@ func (s *Server) handleDBSources(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Discover Docker database containers (running first, then stopped)
 	if d.DockerDiscovery != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		discovered, err := d.DockerDiscovery.DiscoverDatabaseContainers(ctx)
 		cancel()
 		if err == nil {
@@ -431,7 +431,7 @@ func (s *Server) handleDBTarget(w http.ResponseWriter, r *http.Request) {
 
 	var found *services.DiscoveredDatabase
 	if d.DockerDiscovery != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		dbTarget, err := d.DockerDiscovery.FindDatabase(ctx, req.ID)
 		cancel()
 		if err == nil && dbTarget != nil {
@@ -557,7 +557,7 @@ func (s *Server) handleDBCatalog(w http.ResponseWriter, r *http.Request) {
 	// Discover Docker DB containers first so we can query all running containers concurrently
 	var discovered []services.DiscoveredDatabase
 	if d.DockerDiscovery != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		dbs, err := d.DockerDiscovery.DiscoverDatabaseContainers(ctx)
 		cancel()
 		if err == nil {
@@ -735,7 +735,7 @@ func (s *Server) handleDBTables(w http.ResponseWriter, r *http.Request) {
 				tables, err = drv.ListTables(db)
 			}
 		} else if d.DockerDiscovery != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			found, fErr := d.DockerDiscovery.FindDatabase(ctx, sourceID)
 			cancel()
 			if fErr != nil {

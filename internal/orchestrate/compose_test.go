@@ -30,7 +30,7 @@ func TestBuildComposeOverride(t *testing.T) {
 		"mysql": {Networks: map[string]any{"backend": nil}},
 	}}
 
-	out, err := buildComposeOverride(spec, stack, resolved, map[string]map[string]string{"api": {"APP_URL": "http://api.tailorly.localhost"}})
+	out, err := buildComposeOverride(spec, stack, resolved, map[string]map[string]string{"api": {"APP_URL": "http://api.tailorly.localhost"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestBuildComposeOverride(t *testing.T) {
 
 	// keep_ports leaves published ports alone.
 	stack.KeepPorts = true
-	out, _ = buildComposeOverride(spec, stack, resolved, nil)
+	out, _ = buildComposeOverride(spec, stack, resolved, nil, nil)
 	if strings.Contains(string(out), "!reset") {
 		t.Error("keep_ports should not reset ports")
 	}

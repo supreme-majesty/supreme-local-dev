@@ -100,3 +100,69 @@ fi`
 	}
 	return nil
 }
+
+// copyAsRoot copies rels (files or folders, relative to src) from src to dst
+// as root in a helper container and gives the copies to SLD's user. src is
+// mounted read-only. ghostSkip folders are left out, as in copyTree.
+func (s *Server) copyAsRoot(ctx context.Context, src, dst string, rels []string) error {
+	executor, ok := s.opts.Engine.(docker.Executor)
+	if !ok {
+		return errors.New("docker engine cannot run helper containers")
+	}
+	srcMount, srcDir, err := s.opts.Env.MirrorMount(src, true)
+	if err != nil {
+		return err
+	}
+	dstMount, dstDir, err := s.opts.Env.MirrorMount(dst, false)
+	if err != nil {
+		return err
+	}
+	var list bytes.Buffer // NUL-separated: names may hold spaces or newlines
+	for _, rel := range rels {
+		list.WriteString(filepath.ToSlash(rel) + "\x00")
+	}
+
+	// copyTree may already have made an (empty) folder for an unreadable one,
+	// so a folder's contents are copied rather than the folder itself.
+	script := `exec xargs -0 -n 1 sh -c '
+set -e
+from="$1/$4"; to="$2/$4"
+if [ -d "$from" ] && [ ! -L "$from" ]; then
+  mkdir -p "$to"
+  cp -a "$from/." "$to/"
+else
+  cp -a "$from" "$to"
+fi
+chown -hR "$3" "$to"
+[ -L "$to" ] || chmod -R u+rwX "$to"
+' sh "$1" "$2" "$3"`
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	var out bytes.Buffer
+	code, err := executor.RunEphemeral(ctx, &reconcile.DesiredContainer{
+		Image:  orchestrate.ComposeImage,
+		Mounts: []reconcile.Mount{srcMount, dstMount},
+	}, docker.ExecOptions{
+		Cmd:    []string{"sh", "-c", script, "sh", srcDir, dstDir, fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())},
+		User:   "0:0",
+		Stdin:  &list,
+		Stdout: &out,
+		Stderr: &out,
+	})
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("helper exited with %d: %s", code, strings.TrimSpace(out.String()))
+	}
+	for skip := range ghostSkip {
+		for _, rel := range rels {
+			if strings.HasPrefix(skip, filepath.ToSlash(rel)+"/") {
+				if err := os.RemoveAll(filepath.Join(dst, filepath.FromSlash(skip))); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}

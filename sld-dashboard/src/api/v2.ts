@@ -388,6 +388,21 @@ export interface ShareCapture {
   headers?: Record<string, string>;
 }
 
+export interface GitBranchesView {
+  current: string;
+  detached?: boolean;
+  local: string[];
+  remote: string[]; // on a remote only: switching creates a local branch
+  changes: number; // files with uncommitted changes
+}
+
+export interface JobProgress {
+  item: string;
+  done: number;
+  total?: number; // missing while not known yet
+  bytes: number;
+}
+
 export interface JobView {
   id: string;
   kind: string;
@@ -398,6 +413,7 @@ export interface JobView {
   ended_at?: string;
   output: string;
   offset: number;
+  progress?: JobProgress;
 }
 
 export interface DNSGuide {
@@ -1307,6 +1323,15 @@ export const v2 = {
       `/projects/${encodeURIComponent(id)}/containers/${encodeURIComponent(container)}/top`,
     ),
 
+  /** The branches a project can switch to (local, and on a remote only). */
+  gitBranches: (id: string) => request<GitBranchesView>(`/projects/${encodeURIComponent(id)}/git/branches`),
+  /** Switches the project to branch, or with create makes it from the current commit first. */
+  gitCheckout: (id: string, branch: string, create = false) =>
+    request<GitBranchesView>(`/projects/${encodeURIComponent(id)}/git/checkout`, {
+      method: "POST",
+      body: JSON.stringify({ branch, create }),
+    }),
+
   projectWorktrees: (id: string) =>
     request<WorktreesListResponse>(`/projects/${encodeURIComponent(id)}/worktrees`),
   createWorktree: (id: string, body: { branch: string; create_branch?: boolean; start?: boolean }) =>
@@ -1754,9 +1779,15 @@ export const v2 = {
     ),
 
   /** Streams a job's output; returns a function that stops listening. */
-  followJob(id: string, onOutput: (text: string) => void, onDone: (job: JobView) => void): () => void {
+  followJob(
+    id: string,
+    onOutput: (text: string) => void,
+    onDone: (job: JobView) => void,
+    onProgress?: (progress: JobProgress | null) => void,
+  ): () => void {
     const source = new EventSource(`/api/v2/jobs/${encodeURIComponent(id)}/events`);
     source.addEventListener("output", (e) => onOutput(JSON.parse((e as MessageEvent).data)));
+    source.addEventListener("progress", (e) => onProgress?.(JSON.parse((e as MessageEvent).data)));
     source.addEventListener("done", (e) => {
       onDone(JSON.parse((e as MessageEvent).data));
       source.close();

@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
+	"github.com/supreme-majesty/supreme-local-dev/internal/project"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 	appruntime "github.com/supreme-majesty/supreme-local-dev/internal/runtime"
 )
@@ -97,7 +98,30 @@ func (o *Orchestrator) upComposeStack(ctx context.Context, spec *ProjectSpec, st
 		}
 	}
 
-	override, err := buildComposeOverride(spec, stack, &resolved, envOverrides)
+	ghost, err := project.LoadGhost(spec.ProjectRoot)
+	if err != nil {
+		return err
+	}
+	var names *ghostNames
+	if ghost != nil {
+		names = ghostRenames(ghostComposeProject(spec.ProjectRoot, stack), &resolved)
+		for _, shared := range names.shared {
+			fmt.Fprintf(out, "[SLD] ⚠️  the external %s is shared with the original project\n", shared)
+		}
+		if envOverrides == nil {
+			envOverrides = map[string]map[string]string{}
+		}
+		for service, env := range ghostDatabaseEnv(ghost, &resolved) {
+			if envOverrides[service] == nil {
+				envOverrides[service] = map[string]string{}
+			}
+			for k, v := range env {
+				envOverrides[service][k] = v
+			}
+		}
+	}
+
+	override, err := buildComposeOverride(spec, stack, &resolved, envOverrides, names)
 	if err != nil {
 		return err
 	}
@@ -173,6 +197,13 @@ func (o *Orchestrator) StopComposeStacks(ctx context.Context, spec *ProjectSpec,
 		name := composeStackID(spec.Identity.ID, stack) + ".yaml"
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			name = "" // never started by SLD; use the project's files only
+			if ghost, err := project.LoadGhost(spec.ProjectRoot); err != nil {
+				return err
+			} else if ghost != nil {
+				// Its files alone may name the original's volumes, which
+				// `down --volumes` would delete; and there is nothing to stop.
+				continue
+			}
 		}
 		args := []string{"stop"}
 		if down {
@@ -211,6 +242,11 @@ func (o *Orchestrator) runCompose(ctx context.Context, spec *ProjectSpec, stack 
 	}
 
 	cmd := []string{"docker", "compose"}
+	if ghost, err := project.LoadGhost(spec.ProjectRoot); err != nil {
+		return err
+	} else if ghost != nil {
+		cmd = append(cmd, "-p", ghostComposeProject(spec.ProjectRoot, stack))
+	}
 	for _, f := range stack.Files {
 		cmd = append(cmd, "-f", f)
 	}
@@ -246,13 +282,22 @@ func (o *Orchestrator) runCompose(ctx context.Context, spec *ProjectSpec, stack 
 
 // composeConfig is the subset of `docker compose config --format json` SLD reads.
 type composeConfig struct {
-	Name     string                    `json:"name"`
-	Services map[string]composeService `json:"services"`
+	Name     string                     `json:"name"`
+	Services map[string]composeService  `json:"services"`
+	Volumes  map[string]composeResource `json:"volumes"`
+	Networks map[string]composeResource `json:"networks"`
+}
+
+// composeResource is a volume or network of a stack.
+type composeResource struct {
+	Name     string `json:"name"`
+	External bool   `json:"external"`
 }
 
 type composeService struct {
-	Image    string         `json:"image"`
-	Networks map[string]any `json:"networks"`
+	Image         string         `json:"image"`
+	ContainerName string         `json:"container_name"`
+	Networks      map[string]any `json:"networks"`
 	// Environment is what the container gets: env_file and environment
 	// merged by compose. A nil value is a variable passed through unset.
 	Environment map[string]*string `json:"environment"`
@@ -365,7 +410,7 @@ func (c *composeConfig) serviceNames() []string {
 // off Docker's automatic restarts, drops published host ports (unless
 // keep_ports), and connects routed services to
 // the router network with Traefik labels.
-func buildComposeOverride(spec *ProjectSpec, stack *appruntime.ComposeStack, resolved *composeConfig, envOverrides map[string]map[string]string) ([]byte, error) {
+func buildComposeOverride(spec *ProjectSpec, stack *appruntime.ComposeStack, resolved *composeConfig, envOverrides map[string]map[string]string, ghost *ghostNames) ([]byte, error) {
 	id := spec.Identity
 	routes := map[string][]appruntime.ComposeRoute{}
 	for _, r := range stack.Routes {
@@ -441,6 +486,30 @@ func buildComposeOverride(spec *ProjectSpec, stack *appruntime.ComposeStack, res
 			add(svc, "environment", env)
 		}
 
+		if ghost != nil {
+			if container := ghost.containers[name]; container != "" {
+				add(svc, "container_name", str(container))
+			}
+			if aliases := ghost.aliases[name]; len(aliases) > 0 && len(resolved.Services[name].Networks) > 0 {
+				networks := mapping()
+				for _, key := range sortedKeys(resolved.Services[name].Networks) {
+					if resolved.Networks[key].External {
+						continue // the original's containers may be on it
+					}
+					list := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+					for _, alias := range aliases {
+						list.Content = append(list.Content, str(alias))
+					}
+					network := mapping()
+					add(network, "aliases", list)
+					add(networks, key, network)
+				}
+				if len(networks.Content) > 0 {
+					add(svc, "networks", networks)
+				}
+			}
+		}
+
 		// Routed services are connected to the router network after `up`
 		// (connectComposeRoutes), not here: see there for why.
 		add(services, name, svc)
@@ -448,6 +517,23 @@ func buildComposeOverride(spec *ProjectSpec, stack *appruntime.ComposeStack, res
 
 	root := mapping()
 	add(root, "services", services)
+	if ghost != nil {
+		for _, section := range []struct {
+			key   string
+			names map[string]string
+		}{{"volumes", ghost.volumes}, {"networks", ghost.networks}} {
+			if len(section.names) == 0 {
+				continue
+			}
+			m := mapping()
+			for _, key := range sortedKeys(section.names) {
+				resource := mapping()
+				add(resource, "name", str(section.names[key]))
+				add(m, key, resource)
+			}
+			add(root, section.key, m)
+		}
+	}
 
 	var buf bytes.Buffer
 	buf.WriteString("# Generated by SLD for " + id.ID + ". Do not edit; regenerated on every start.\n")
@@ -458,6 +544,15 @@ func buildComposeOverride(spec *ProjectSpec, stack *appruntime.ComposeStack, res
 	}
 	_ = enc.Close()
 	return buf.Bytes(), nil
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // tail returns the last lines of command output for error messages.
