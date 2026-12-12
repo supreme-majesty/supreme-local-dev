@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from "react";
 import {
   Database as DatabaseIcon,
@@ -96,7 +95,24 @@ import {
   useDatabaseSources,
   useSetDatabaseTargetMutation,
 } from "@/hooks/use-database";
-import { api, type TableData, type QueryResult } from "@/api/daemon";
+import { api, type ColumnInfo, type TableData, type QueryResult } from "@/api/daemon";
+
+function asRowRecord(row: unknown): Record<string, unknown> {
+  if (row && typeof row === "object" && !Array.isArray(row)) {
+    return row as Record<string, unknown>;
+  }
+  return {};
+}
+
+function dataRows(source: TableData | QueryResult | null | undefined): Record<string, unknown>[] {
+  return (source?.rows ?? []).map(asRowRecord);
+}
+
+function createTableSql(row: unknown): string {
+  const rec = asRowRecord(row);
+  const stmt = rec["Create Table"] ?? rec["Create table"];
+  return typeof stmt === "string" ? stmt : "N/A";
+}
 
 export default function Database() {
   const [selectedDB, setSelectedDB] = useState<string | null>(null);
@@ -580,7 +596,7 @@ export default function Database() {
               database: selectedDB,
               query: `SHOW CREATE TABLE ${q(t)}`,
             });
-            const createStmt = (result.rows?.[0] as any)?.["Create Table"] || "N/A";
+            const createStmt = createTableSql(result.rows?.[0]);
             results.push(`-- Table: ${t}\n${createStmt};\n`);
           } catch {
             results.push(
@@ -606,7 +622,7 @@ export default function Database() {
             });
             results.push(`-- Table: ${t}`);
             results.push(`DROP TABLE IF EXISTS ${quoteIdent(activeDriver, t)};`);
-            results.push((createResult.rows?.[0] as any)?.["Create Table"] + ";");
+            results.push(createTableSql(createResult.rows?.[0]) + ";");
             results.push("");
           } catch {
             results.push(`-- Error exporting ${t}`);
@@ -740,11 +756,11 @@ export default function Database() {
         query,
       });
       // Format result for modal
-      const rows = result.rows || [];
+      const rows = dataRows(result);
       const content =
         rows.length > 0
           ? rows
-              .map((r: any) =>
+              .map((r) =>
                 Object.entries(r)
                   .map(([k, v]) => `${k}: ${v}`)
                   .join("\n"),
@@ -902,17 +918,25 @@ export default function Database() {
       {
         onSuccess: (data) => {
           // Enrich query results with schema info for Browse tab
-          const enriched = {
-            ...data,
-            columns: tableSchema.map((col) => ({
-              name: col.name,
-              type: col.type,
-              foreign_key: col.foreign_key,
-            })),
-            total: data.rowCount,
+          const enriched: TableData = {
+            columns: tableSchema.map(
+              (col): ColumnInfo => ({
+                name: col.name,
+                type: col.type,
+                nullable: col.nullable,
+                key: col.key,
+                default: col.default,
+                extra: col.extra,
+                foreign_key: col.foreign_key,
+              }),
+            ),
+            rows: dataRows(data),
+            total: data.rowCount ?? data.row_count ?? data.rows?.length ?? 0,
+            page: 1,
+            per_page: data.rows?.length ?? 0,
             total_pages: 1, // Simple result set for now
           };
-          setSearchResults(enriched as any);
+          setSearchResults(enriched);
           setActiveTab("browse");
           setIsSearching(false);
         },
@@ -1062,11 +1086,11 @@ export default function Database() {
 
   // Filter rows client-side based on filterText
   const filteredRows = useMemo(() => {
-    const rows = ((searchResults || tableData) as any)?.rows || [];
+    const rows = dataRows(searchResults || tableData);
     if (!filterText.trim()) return rows;
 
     const searchLower = filterText.toLowerCase();
-    return rows.filter((row: Record<string, unknown>) =>
+    return rows.filter((row) =>
       Object.values(row).some(
         (val) =>
           val !== null && String(val).toLowerCase().includes(searchLower),
@@ -1856,7 +1880,7 @@ $mysqli->close();
                         a.download = `${selectedTable}_export.json`;
                         a.click();
                       } else if (format === "sql") {
-                        const sql = convertToSQL(selectedTable!, colNames, filteredRows as any[], activeDriver);
+                        const sql = convertToSQL(selectedTable!, colNames, filteredRows, activeDriver);
                         setResultModal({
                           isOpen: true,
                           title: `SQL Export: ${selectedTable}`,
@@ -1946,7 +1970,7 @@ $mysqli->close();
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border)]">
-                        {(filteredRows as any[]).map((row: Record<string, any>, i: number) => (
+                        {filteredRows.map((row, i) => (
                           <tr
                             key={i}
                             className="hover:bg-[var(--muted)]/30 group"
@@ -2049,7 +2073,7 @@ $mysqli->close();
                                           const type =
                                             typeof col === "string"
                                               ? ""
-                                              : (col as any).type?.toLowerCase() || "";
+                                              : ("type" in col ? String(col.type ?? "") : "").toLowerCase();
                                           const isDate =
                                             type.includes("datetime") ||
                                             type.includes("timestamp");
@@ -3554,7 +3578,7 @@ $mysqli->close();
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-[var(--border)]">
-                      {(explainData as any).columns?.map((col: string) => (
+                      {(explainData.columns ?? []).map((col) => (
                         <th key={col} className="px-2 py-1 text-left text-xs">
                           {col}
                         </th>
@@ -3562,9 +3586,9 @@ $mysqli->close();
                     </tr>
                   </thead>
                   <tbody>
-                    {(explainData.rows as any[]).map((row: any, i: number) => (
+                    {dataRows(explainData).map((row, i) => (
                       <tr key={i} className="border-b border-[var(--border)]">
-                        {(explainData as any).columns?.map((col: string) => (
+                        {(explainData.columns ?? []).map((col) => (
                           <td key={col} className="px-2 py-1 text-xs">
                             {String(row[col] ?? "-")}
                           </td>
