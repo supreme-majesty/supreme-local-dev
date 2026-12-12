@@ -27,6 +27,26 @@ interface Tunnel {
   public_url: string; // empty while cloudflared is still connecting
   mode?: "quick" | "named";
   started_at: string;
+  connected?: boolean; // false: no connection to Cloudflare (SLD restarts a tunnel down for 2 minutes)
+  disconnected_since?: string;
+}
+
+/** Shown while a shared tunnel has lost its connection to Cloudflare. */
+function Reconnecting({ tunnel }: { tunnel: Tunnel }) {
+  const since = tunnel.disconnected_since ? new Date(tunnel.disconnected_since) : null;
+  const quick = tunnel.mode !== "named";
+  return (
+    <span
+      className="flex items-center gap-1.5 text-xs text-amber-400"
+      title={
+        (since ? `Disconnected from Cloudflare since ${since.toLocaleString()}. ` : "Disconnected from Cloudflare. ") +
+        "SLD restarts a tunnel that stays down for 2 minutes" +
+        (quick ? "; a quick tunnel then gets a new address." : ".")
+      }
+    >
+      <Loader2 size={13} className="animate-spin" /> Reconnecting…{quick ? " (the link will change)" : ""}
+    </span>
+  );
 }
 
 // Shape returned by GET /api/share/configs and PUT /api/share/config.
@@ -499,9 +519,17 @@ function ShareCard({
               <Loader2 size={14} className="animate-spin" /> Connecting…
             </span>
           )}
+          {active && tunnel?.public_url && tunnel.connected === false && <Reconnecting tunnel={tunnel} />}
           {active && tunnel?.public_url && (
             <div className="flex items-center gap-2 bg-[var(--background)] rounded-lg px-3 py-2 border border-[var(--border)]">
-              <span className="text-sm font-mono text-emerald-500 max-w-[280px] truncate">{tunnel.public_url}</span>
+              <span
+                className={cn(
+                  "text-sm font-mono max-w-[280px] truncate",
+                  tunnel.connected === false ? "text-[var(--muted-foreground)] line-through" : "text-emerald-500",
+                )}
+              >
+                {tunnel.public_url}
+              </span>
               <button
                 onClick={() => onCopy(tunnel.public_url, `url:${name}`)}
                 className="p-1.5 rounded-md hover:bg-[var(--card-hover)]"
@@ -732,9 +760,15 @@ function MultiAppShareCard({
                       <Loader2 size={13} className="animate-spin" /> Connecting…
                     </span>
                   )}
+                  {active && tunnel?.public_url && tunnel.connected === false && <Reconnecting tunnel={tunnel} />}
                   {active && tunnel?.public_url && (
                     <div className="flex items-center gap-1.5 bg-[var(--background)] rounded-lg px-2.5 py-1.5 border border-[var(--border)]">
-                      <span className="text-xs font-mono text-emerald-500 max-w-[240px] truncate">
+                      <span
+                        className={cn(
+                          "text-xs font-mono max-w-[240px] truncate",
+                          tunnel.connected === false ? "text-[var(--muted-foreground)] line-through" : "text-emerald-500",
+                        )}
+                      >
                         {tunnel.public_url}
                       </span>
                       <button

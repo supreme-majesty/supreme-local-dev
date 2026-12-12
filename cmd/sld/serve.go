@@ -94,6 +94,7 @@ the SLD image, or the current folder on a host).`,
 
 		// Webhook capture: follow share proxies that have capture turned on.
 		go controlPlane.RunShareCaptures(rootCtx)
+		go controlPlane.RunShareWatchdog(rootCtx)
 
 		// Scheduled jobs & auto-maintenance (cron).
 		go controlPlane.RunSchedules(rootCtx)
