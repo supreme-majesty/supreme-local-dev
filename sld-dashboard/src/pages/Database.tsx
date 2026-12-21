@@ -1293,35 +1293,47 @@ $mysqli->close();
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 bg-[var(--background)]">
         {/* Top Navigation Bar */}
-        <div className="h-14 border-b border-[var(--border)] bg-[var(--card)] flex items-center px-4 justify-between shrink-0">
-          <div className="flex items-center gap-2 text-sm">
+        <div className="h-14 border-b border-[var(--border)] bg-[var(--card)] flex items-center gap-3 px-4 justify-between shrink-0 overflow-hidden">
+          <div className="flex items-center gap-2 text-sm min-w-0 flex-1 overflow-hidden">
             <div
-              className="flex items-center gap-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+              className="flex items-center gap-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer min-w-0"
+              title={
+                activeSource?.name ||
+                (dbStatus?.host
+                  ? `${dbStatus.host}:${dbStatus.port || (dbDriver === "postgres" ? "5432" : "3306")}`
+                  : "127.0.0.1")
+              }
               onClick={() => {
                 setSelectedDB(null);
                 setSelectedTable(null);
               }}
             >
-              <Server size={16} />
-              <span>
-                {activeSource?.name ||
-                  (dbStatus?.host
-                    ? `${dbStatus.host}:${dbStatus.port || (dbDriver === "postgres" ? "5432" : "3306")}`
-                    : "127.0.0.1")}
+              <Server size={16} className="shrink-0" />
+              <span className="truncate whitespace-nowrap">
+                {activeSource?.database &&
+                !["postgres", "mysql", "mariadb", "root"].includes(
+                  activeSource.database.toLowerCase(),
+                )
+                  ? activeSource.database
+                  : activeSource?.name ||
+                    (dbStatus?.host
+                      ? `${dbStatus.host}:${dbStatus.port || (dbDriver === "postgres" ? "5432" : "3306")}`
+                      : "127.0.0.1")}
               </span>
             </div>
             {selectedDB && (
               <>
                 <ArrowRight
                   size={14}
-                  className="text-[var(--muted-foreground)]"
+                  className="text-[var(--muted-foreground)] shrink-0"
                 />
                 <div
-                  className="flex items-center gap-1 font-medium text-[var(--primary)] cursor-pointer"
+                  className="flex items-center gap-1 font-medium text-[var(--primary)] cursor-pointer min-w-0"
+                  title={selectedDB}
                   onClick={() => setSelectedTable(null)}
                 >
-                  <DatabaseIcon size={16} />
-                  <span>{selectedDB}</span>
+                  <DatabaseIcon size={16} className="shrink-0" />
+                  <span className="truncate whitespace-nowrap">{selectedDB}</span>
                 </div>
               </>
             )}
@@ -1329,17 +1341,20 @@ $mysqli->close();
               <>
                 <ArrowRight
                   size={14}
-                  className="text-[var(--muted-foreground)]"
+                  className="text-[var(--muted-foreground)] shrink-0"
                 />
-                <div className="flex items-center gap-1 font-medium text-[var(--foreground)]">
-                  <TableIcon size={16} />
-                  <span>{selectedTable}</span>
+                <div
+                  className="flex items-center gap-1 font-medium text-[var(--foreground)] min-w-0"
+                  title={selectedTable}
+                >
+                  <TableIcon size={16} className="shrink-0" />
+                  <span className="truncate whitespace-nowrap">{selectedTable}</span>
                 </div>
               </>
             )}
           </div>
 
-          <div className="flex gap-2 items-center">
+          <div className="flex gap-2 items-center shrink-0">
             {dbStatus && (
               <span
                 className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full border ${
@@ -1373,7 +1388,7 @@ $mysqli->close();
                       handleSelectTarget(selectedSource);
                     }
                   }}
-                  className="bg-transparent text-[var(--foreground)] text-xs font-medium focus:outline-none cursor-pointer disabled:opacity-50"
+                  className="bg-transparent text-[var(--foreground)] text-xs font-medium focus:outline-none cursor-pointer disabled:opacity-50 max-w-[190px] truncate"
                 >
                   {sources.map((src) => {
                     const isStopped = src.type === "docker" && src.status !== "running";

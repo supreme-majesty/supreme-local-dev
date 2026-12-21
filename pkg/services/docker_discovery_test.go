@@ -187,3 +187,21 @@ func TestMightBeDatabaseContainer_SkipsBackupHelpers(t *testing.T) {
 		t.Error("expected real db container to be detected")
 	}
 }
+
+func TestShortDatabaseDisplayName(t *testing.T) {
+	cases := []struct {
+		dbname, proj, compose, container, want string
+	}{
+		{"friends", "friends-265c76a5", "", "sld-friends-265c76a5-db", "friends"},
+		{"insightifytech_db", "insightifytech-1a2b3c4d", "", "sld-insightifytech-1a2b3c4d-db", "insightifytech_db"},
+		{"postgres", "friends-265c76a5", "", "sld-friends-265c76a5-db", "friends"},
+		{"", "my-app-deadbeef", "", "sld-my-app-deadbeef-db", "my-app"},
+		{"", "", "shop", "shop-db-1", "shop"},
+		{"", "", "", "standalone-pg", "standalone-pg"},
+	}
+	for _, c := range cases {
+		if got := shortDatabaseDisplayName(c.dbname, c.proj, c.compose, c.container); got != c.want {
+			t.Errorf("shortDatabaseDisplayName(%q,%q,%q,%q) = %q, want %q", c.dbname, c.proj, c.compose, c.container, got, c.want)
+		}
+	}
+}

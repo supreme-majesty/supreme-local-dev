@@ -407,12 +407,7 @@ func (d *DockerDiscoveryService) discoverDatabaseContainers(ctx context.Context)
 
 			host, port := resolveDatabaseEndpoint(driver, name, isInsideDocker, sharedNet, c.Ports, containerIP)
 
-			displayName := name
-			if proj := c.Labels["com.supreme.sld.project"]; proj != "" {
-				displayName = fmt.Sprintf("%s (%s DB)", proj, strings.ToUpper(driver))
-			} else if composeProject != "" {
-				displayName = fmt.Sprintf("%s (%s)", composeProject, name)
-			}
+			displayName := shortDatabaseDisplayName(dbname, c.Labels["com.supreme.sld.project"], composeProject, name)
 
 			id := c.ID
 			if len(id) > 12 {
@@ -496,6 +491,31 @@ func (d *DockerDiscoveryService) currentContainerNetworks(ctx context.Context) m
 		nets[netName] = true
 	}
 	return nets
+}
+
+var projectHashSuffix = regexp.MustCompile(`-[0-9a-f]{8}$`)
+
+// shortDatabaseDisplayName returns a concise label (the database name when
+// configured, otherwise the clean project or container name without SLD's
+// 8-char hash suffix or redundant driver suffix).
+func shortDatabaseDisplayName(dbname, sldProject, composeProject, containerName string) string {
+	db := strings.TrimSpace(dbname)
+	switch strings.ToLower(db) {
+	case "", "postgres", "mysql", "mariadb", "root":
+		// Generic default DB name — prefer the project/container name below.
+	default:
+		return db
+	}
+	if proj := strings.TrimSpace(sldProject); proj != "" {
+		return projectHashSuffix.ReplaceAllString(proj, "")
+	}
+	if cp := strings.TrimSpace(composeProject); cp != "" {
+		return cp
+	}
+	if db != "" {
+		return db
+	}
+	return containerName
 }
 
 func mightBeDatabaseContainer(serviceLabel, image, name string) bool {
