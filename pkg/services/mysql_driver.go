@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -482,84 +483,33 @@ func (d *MySQLDriver) GetTableDataEx(database, table string, page, perPage int, 
 	}, nil
 }
 
-// ExecuteQuery executes a SQL query
+// ExecuteQuery executes one or more SQL statements sequentially on a single
+// pinned connection (preserving session variables like @var and transactions).
 func (d *MySQLDriver) ExecuteQuery(database, query string, txId string) (*QueryResult, error) {
 	if d.db == nil {
 		return nil, fmt.Errorf("database not connected")
 	}
 
-	// A transaction already runs on one connection with its database
-	// selected; otherwise use the pool for this database.
-	type runner interface {
-		Query(query string, args ...interface{}) (*sql.Rows, error)
-		Exec(query string, args ...interface{}) (sql.Result, error)
-	}
-	var run runner
+	ctx := context.Background()
 	if txId != "" {
 		tx, ok := d.tx(txId)
 		if !ok {
 			return nil, fmt.Errorf("transaction %s not found or expired", txId)
 		}
-		run = tx
-	} else {
-		db, err := d.dbFor(database)
-		if err != nil {
-			return nil, err
-		}
-		run = db
+		return executeSQLScript(ctx, tx, query, false)
 	}
 
-	start := time.Now()
-
-	var rows *sql.Rows
-	var err error
-	if returnsRows(query) {
-		rows, err = run.Query(query)
-	} else {
-		var result sql.Result
-		result, err = run.Exec(query)
-		if err == nil {
-			affected, _ := result.RowsAffected()
-			return &QueryResult{
-				AffectedRows:    affected,
-				ExecutionTimeMs: time.Since(start).Milliseconds(),
-			}, nil
-		}
-	}
+	db, err := d.dbFor(database)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	cols, _ := rows.Columns()
-	data := make([]map[string]interface{}, 0)
-	// Scan logic...
-	// For brevity, similar strictly to GetTableData scan
-	for rows.Next() {
-		values := make([]interface{}, len(cols))
-		valuePtrs := make([]interface{}, len(cols))
-		for i := range values {
-			valuePtrs[i] = &values[i]
-		}
-		rows.Scan(valuePtrs...)
-		row := make(map[string]interface{})
-		for i, col := range cols {
-			val := values[i]
-			if b, ok := val.([]byte); ok {
-				row[col] = string(b)
-			} else {
-				row[col] = val
-			}
-		}
-		data = append(data, row)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
 	}
+	defer conn.Close()
 
-	return &QueryResult{
-		Columns:         cols,
-		Rows:            data,
-		RowCount:        len(data),
-		ExecutionTimeMs: time.Since(start).Milliseconds(),
-	}, nil
+	return executeSQLScript(ctx, conn, query, true)
 }
 
 func (d *MySQLDriver) BeginTransaction(database string) (string, error) {

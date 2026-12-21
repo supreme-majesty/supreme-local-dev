@@ -139,6 +139,7 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 	inBacktick := false
 	inLineComment := false
 	inBlockComment := false
+	dollarTag := ""
 
 	i := 0
 	n := len(src)
@@ -151,6 +152,9 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 			if ch == '\n' {
 				inLineComment = false
 				atLineStart = true
+				if cur.Len() > 0 {
+					cur.WriteByte('\n')
+				}
 			}
 			i++
 			continue
@@ -159,9 +163,26 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 		if inBlockComment {
 			if ch == '*' && i+1 < n && src[i+1] == '/' {
 				inBlockComment = false
+				if cur.Len() > 0 {
+					cur.WriteByte(' ')
+				}
 				i += 2
 				continue
 			}
+			i++
+			continue
+		}
+
+		if dollarTag != "" {
+			if i+len(dollarTag) <= n && src[i:i+len(dollarTag)] == dollarTag {
+				cur.WriteString(dollarTag)
+				i += len(dollarTag)
+				dollarTag = ""
+				atLineStart = false
+				continue
+			}
+			cur.WriteByte(ch)
+			atLineStart = (ch == '\n')
 			i++
 			continue
 		}
@@ -247,6 +268,16 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 			atLineStart = false
 			continue
 		}
+		// PostgreSQL dollar-quoted string ($tag$...$tag$ or $$...$$) when delimiter is default ";"
+		if ch == '$' && !inSingle && !inDouble && !inBacktick && delimiter == ";" {
+			if tag := matchDollarQuoteTag(src[i:]); tag != "" {
+				dollarTag = tag
+				cur.WriteString(tag)
+				i += len(tag)
+				atLineStart = false
+				continue
+			}
+		}
 
 		// Delimiter match outside quotes
 		if !inSingle && !inDouble && !inBacktick && len(delimiter) > 0 && i+len(delimiter) <= n && src[i:i+len(delimiter)] == delimiter {
@@ -270,6 +301,32 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 	}
 
 	return stmts, nil
+}
+
+// matchDollarQuoteTag checks if s starts with a PostgreSQL dollar-quote tag
+// such as "$$" or "$body$".
+func matchDollarQuoteTag(s string) string {
+	if len(s) < 2 || s[0] != '$' {
+		return ""
+	}
+	if s[1] == '$' {
+		return "$$"
+	}
+	// First character of a named tag must be a letter or underscore.
+	c := s[1]
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+		return ""
+	}
+	for j := 2; j < len(s); j++ {
+		ch := s[j]
+		if ch == '$' {
+			return s[:j+1]
+		}
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+			return ""
+		}
+	}
+	return ""
 }
 
 // execSQLFileFallback executes SQL statements from a file directly over a *sql.DB connection

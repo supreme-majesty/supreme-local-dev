@@ -177,6 +177,16 @@ export interface Snapshot {
   created_at: string;
 }
 
+export interface StatementResult {
+  statement_index?: number;
+  statement?: string;
+  columns: string[] | null;
+  rows: Record<string, unknown>[] | null;
+  row_count?: number;
+  affected_rows?: number;
+  execution_time_ms?: number;
+}
+
 export interface QueryResult {
   columns: string[] | null;
   rows: unknown[] | null;
@@ -184,6 +194,8 @@ export interface QueryResult {
   row_count?: number;
   affected_rows?: number;
   execution_time_ms?: number;
+  total_statements?: number;
+  results?: StatementResult[];
   message?: string;
   error?: string;
 }

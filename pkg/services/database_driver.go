@@ -131,12 +131,24 @@ type TableData struct {
 	QueryTime  float64                  `json:"query_time,omitempty"`
 }
 
+type StatementResult struct {
+	StatementIndex  int                      `json:"statement_index,omitempty"`
+	Statement       string                   `json:"statement,omitempty"`
+	Columns         []string                 `json:"columns"`
+	Rows            []map[string]interface{} `json:"rows"`
+	RowCount        int                      `json:"row_count"`
+	AffectedRows    int64                    `json:"affected_rows,omitempty"`
+	ExecutionTimeMs int64                    `json:"execution_time_ms"`
+}
+
 type QueryResult struct {
 	Columns         []string                 `json:"columns"`
 	Rows            []map[string]interface{} `json:"rows"`
 	RowCount        int                      `json:"row_count"`
 	AffectedRows    int64                    `json:"affected_rows,omitempty"`
 	ExecutionTimeMs int64                    `json:"execution_time_ms"`
+	TotalStatements int                      `json:"total_statements,omitempty"`
+	Results         []StatementResult        `json:"results,omitempty"`
 }
 
 type IndexInfo struct {

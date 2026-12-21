@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -464,85 +465,29 @@ func (d *PostgresDriver) GetTableDataEx(database, table string, page, perPage in
 }
 
 func (d *PostgresDriver) ExecuteQuery(database, query string, txId string) (*QueryResult, error) {
-	var targetDB *sql.DB
-	var tx *pgTx
-	var err error
-
+	ctx := context.Background()
 	if txId != "" {
-		var ok bool
-		tx, ok = d.tx(txId)
+		tx, ok := d.tx(txId)
 		if !ok {
 			return nil, fmt.Errorf("transaction %s not found", txId)
 		}
-	} else {
-		targetDSN := replacePostgresDB(d.dsn, database)
-		targetDB, err = sql.Open("postgres", targetDSN)
-		if err != nil {
-			return nil, err
-		}
-		defer targetDB.Close()
+		return executeSQLScript(ctx, tx, query, false)
 	}
 
-	start := time.Now()
-	isSelect := returnsRows(query)
-
-	if isSelect {
-		var rows *sql.Rows
-		if tx != nil {
-			rows, err = tx.Query(query)
-		} else {
-			rows, err = targetDB.Query(query)
-		}
-
-		if err != nil {
-			return nil, err
-		}
-		defer rows.Close()
-
-		cols, _ := rows.Columns()
-		var data []map[string]interface{}
-		// Scan ...
-		for rows.Next() {
-			values := make([]interface{}, len(cols))
-			valuePtrs := make([]interface{}, len(cols))
-			for i := range values {
-				valuePtrs[i] = &values[i]
-			}
-			rows.Scan(valuePtrs...)
-			row := make(map[string]interface{})
-			for i, col := range cols {
-				val := values[i]
-				if b, ok := val.([]byte); ok {
-					row[col] = string(b)
-				} else {
-					row[col] = val
-				}
-			}
-			data = append(data, row)
-		}
-
-		return &QueryResult{
-			Columns:         cols,
-			Rows:            data,
-			RowCount:        len(data),
-			ExecutionTimeMs: time.Since(start).Milliseconds(),
-		}, nil
-	} else {
-		var res sql.Result
-		if tx != nil {
-			res, err = tx.Exec(query)
-		} else {
-			res, err = targetDB.Exec(query)
-		}
-		if err != nil {
-			return nil, err
-		}
-		aff, _ := res.RowsAffected()
-		return &QueryResult{
-			AffectedRows:    aff,
-			ExecutionTimeMs: time.Since(start).Milliseconds(),
-		}, nil
+	targetDSN := replacePostgresDB(d.dsn, database)
+	targetDB, err := sql.Open("postgres", targetDSN)
+	if err != nil {
+		return nil, err
 	}
+	defer targetDB.Close()
+
+	conn, err := targetDB.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	return executeSQLScript(ctx, conn, query, true)
 }
 
 func (d *PostgresDriver) BeginTransaction(database string) (string, error) {

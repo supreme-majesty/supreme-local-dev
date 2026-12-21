@@ -32,12 +32,24 @@ interface SQLConsoleProps {
   database: string | null;
 }
 
+interface StatementResult {
+  statement_index?: number;
+  statement?: string;
+  columns: string[];
+  rows: Record<string, any>[];
+  row_count: number;
+  affected_rows?: number;
+  execution_time_ms?: number;
+}
+
 interface QueryResult {
   columns: string[];
   rows: Record<string, any>[];
   row_count: number;
   affected_rows?: number;
   execution_time_ms?: number;
+  total_statements?: number;
+  results?: StatementResult[];
 }
 
 interface QueryExplanation {
@@ -58,6 +70,7 @@ interface QueryTab {
   title: string;
   query: string;
   result: QueryResult | null;
+  selectedResultIdx?: number;
   isExecuting: boolean;
   error: string | null;
   txId?: string;
@@ -245,6 +258,10 @@ export function SQLConsole({ database }: SQLConsoleProps) {
   
   const historyRef = useRef<HTMLDivElement>(null);
   const templatesRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<{
+    getSelection?: () => { isEmpty: () => boolean } | null;
+    getModel?: () => { getValueInRange: (range: unknown) => string } | null;
+  } | null>(null);
 
   const { data: tables } = useTables(database || "");
   const { data: snippets = [] } = useSnippets();
@@ -253,10 +270,22 @@ export function SQLConsole({ database }: SQLConsoleProps) {
   const [snippetLabel, setSnippetLabel] = useState("");
   const [viewMode, setViewMode] = useState<'table' | 'chart'>('table');
 
-  // Save tabs on change
+  // Save tabs on change (persist only query text, never large result sets,
+  // so huge multi-statement outputs cannot exceed localStorage quota).
   useEffect(() => {
-    if (database) {
-      localStorage.setItem(`sld_sql_tabs_${database}`, JSON.stringify(tabs));
+    if (!database) return;
+    try {
+      const compact = tabs.map((t) => ({
+        id: t.id,
+        title: t.title,
+        query: t.query,
+        result: null,
+        isExecuting: false,
+        error: null,
+      }));
+      localStorage.setItem(`sld_sql_tabs_${database}`, JSON.stringify(compact));
+    } catch {
+      // Ignore storage quota errors for massive scripts.
     }
   }, [tabs, database]);
 
@@ -336,7 +365,15 @@ export function SQLConsole({ database }: SQLConsoleProps) {
       return { data, tabId: vars.tabId };
     },
     onSuccess: ({ data, tabId }) => {
-      updateTab(tabId, { result: data, error: null });
+      let defaultIdx: number | undefined = undefined;
+      if (data.results && data.results.length > 1) {
+        const lastWithRows = [...data.results]
+          .map((r, idx) => ({ r, idx }))
+          .reverse()
+          .find(({ r }) => (r.columns?.length ?? 0) > 0);
+        defaultIdx = lastWithRows ? lastWithRows.idx : data.results.length - 1;
+      }
+      updateTab(tabId, { result: data, selectedResultIdx: defaultIdx, error: null });
       // Add to history
       if (activeTab.query.trim() && database) {
         const entry: HistoryEntry = {
@@ -359,8 +396,18 @@ export function SQLConsole({ database }: SQLConsoleProps) {
     }
   });
   const handleRun = useCallback(() => {
-    if (activeTab.query.trim() && database) {
-      runQuery({ database, query: activeTab.query, txId: activeTab.txId, tabId: activeTab.id });
+    if (!database) return;
+    let queryToRun = activeTab.query;
+    const ed = editorRef.current;
+    const sel = ed?.getSelection?.();
+    if (sel && !sel.isEmpty()) {
+      const selected = ed?.getModel?.()?.getValueInRange(sel) ?? "";
+      if (selected.trim()) {
+        queryToRun = selected;
+      }
+    }
+    if (queryToRun.trim()) {
+      runQuery({ database, query: queryToRun, txId: activeTab.txId, tabId: activeTab.id });
     }
   }, [activeTab.query, activeTab.txId, activeTab.id, database, runQuery]);
 
@@ -431,7 +478,8 @@ export function SQLConsole({ database }: SQLConsoleProps) {
     }
   };
 
-  const handleEditorMount = (editor: { addCommand: (key: number, cb: () => void) => void }, monaco: { languages: { registerCompletionItemProvider: (lang: string, provider: unknown) => void; CompletionItemKind: Record<string, number> }; KeyMod: { CtrlCmd: number }; KeyCode: { Enter: number } }) => {
+  const handleEditorMount = (editor: { addCommand: (key: number, cb: () => void) => void; getSelection?: () => { isEmpty: () => boolean } | null; getModel?: () => { getValueInRange: (range: unknown) => string } | null }, monaco: { languages: { registerCompletionItemProvider: (lang: string, provider: unknown) => void; CompletionItemKind: Record<string, number> }; KeyMod: { CtrlCmd: number }; KeyCode: { Enter: number } }) => {
+    editorRef.current = editor;
     // Register SQL keywords autocomplete
     // Register SQL keywords and schema autocomplete
     monaco.languages.registerCompletionItemProvider("sql", {
@@ -496,16 +544,31 @@ export function SQLConsole({ database }: SQLConsoleProps) {
     setTimeout(() => setCopyFeedback(null), 2000);
   };
 
+  const activeDisplayedResult = (() => {
+    const res = activeTab.result;
+    if (!res) return null;
+    if (res.results && res.results.length > 1) {
+      const idx =
+        activeTab.selectedResultIdx !== undefined &&
+        activeTab.selectedResultIdx >= 0 &&
+        activeTab.selectedResultIdx < res.results.length
+          ? activeTab.selectedResultIdx
+          : res.results.length - 1;
+      return res.results[idx];
+    }
+    return res;
+  })();
+
   const handleCopyCSV = () => {
-    if (activeTab.result) {
-      const csv = convertToCSV(activeTab.result.columns, activeTab.result.rows);
+    if (activeDisplayedResult) {
+      const csv = convertToCSV(activeDisplayedResult.columns || [], activeDisplayedResult.rows || []);
       copyToClipboard(csv, "csv");
     }
   };
 
   const handleCopyJSON = () => {
-    if (activeTab.result) {
-      copyToClipboard(JSON.stringify(activeTab.result.rows, null, 2), "json");
+    if (activeDisplayedResult) {
+      copyToClipboard(JSON.stringify(activeDisplayedResult.rows || [], null, 2), "json");
     }
   };
 
@@ -965,7 +1028,7 @@ export function SQLConsole({ database }: SQLConsoleProps) {
         </span>
         <span className="flex items-center gap-2">
           <Clock size={12} />
-          Cmd/Ctrl + Enter to run
+          Cmd/Ctrl + Enter to run (highlight SQL to run selection only)
         </span>
       </div>
 
@@ -986,9 +1049,87 @@ export function SQLConsole({ database }: SQLConsoleProps) {
             </div>
           </Card>
         ) : activeTab.result ? (() => {
-          const currentResult = activeTab.result;
+          const batchResult = activeTab.result;
+          const hasMultiResults = Boolean(batchResult.results && batchResult.results.length > 1);
+          const selectedIdx =
+            hasMultiResults && batchResult.results
+              ? activeTab.selectedResultIdx !== undefined &&
+                activeTab.selectedResultIdx >= 0 &&
+                activeTab.selectedResultIdx < batchResult.results.length
+                ? activeTab.selectedResultIdx
+                : batchResult.results.length - 1
+              : 0;
+          const currentResult =
+            hasMultiResults && batchResult.results
+              ? batchResult.results[selectedIdx]
+              : batchResult;
+          const displayCols = currentResult.columns || [];
+          const displayRows = currentResult.rows || [];
           return (
             <div className="border border-[var(--border)] rounded-lg overflow-hidden bg-[var(--card)] shadow-sm">
+              {/* Multi-Statement Result Switcher */}
+              {(hasMultiResults || (batchResult.total_statements ?? 0) > 1) && (
+                <div className="px-2 py-1.5 border-b border-[var(--border)] bg-[var(--muted)]/20 flex items-center gap-1.5 overflow-x-auto">
+                  <span className="text-[11px] text-[var(--muted-foreground)] font-medium px-1.5 shrink-0">
+                    {batchResult.total_statements || batchResult.results?.length} statements
+                    {batchResult.results && batchResult.results.length < (batchResult.total_statements || 0)
+                      ? ` (showing ${batchResult.results.length} result sets)`
+                      : ":"}
+                  </span>
+                  {hasMultiResults && batchResult.results && batchResult.results.length > 12 ? (
+                    <select
+                      value={selectedIdx}
+                      onChange={(e) => updateActiveTab({ selectedResultIdx: Number(e.target.value) })}
+                      className="h-7 max-w-md rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--ring)]"
+                    >
+                      {batchResult.results.map((sr, idx) => {
+                        const num = sr.statement_index ?? idx + 1;
+                        const kw = (sr.statement || "").trim().split(/\s+/)[0]?.toUpperCase() || "STMT";
+                        const isRowStmt = (sr.columns?.length ?? 0) > 0;
+                        const badge = isRowStmt
+                          ? `${sr.row_count} row${sr.row_count === 1 ? "" : "s"}`
+                          : sr.affected_rows && sr.affected_rows > 0
+                            ? `${sr.affected_rows} aff`
+                            : "ok";
+                        return (
+                          <option key={idx} value={idx}>
+                            #{num} {kw} ({badge}) — {(sr.statement || "").slice(0, 60)}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  ) : hasMultiResults && batchResult.results ? (
+                    batchResult.results.map((sr, idx) => {
+                      const num = sr.statement_index ?? idx + 1;
+                      const kw = (sr.statement || "").trim().split(/\s+/)[0]?.toUpperCase() || "STMT";
+                      const isRowStmt = (sr.columns?.length ?? 0) > 0;
+                      const badge = isRowStmt
+                        ? `${sr.row_count} row${sr.row_count === 1 ? "" : "s"}`
+                        : sr.affected_rows && sr.affected_rows > 0
+                          ? `${sr.affected_rows} aff`
+                          : "ok";
+                      const active = idx === selectedIdx;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          title={sr.statement || `Statement ${num}`}
+                          onClick={() => updateActiveTab({ selectedResultIdx: idx })}
+                          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-mono shrink-0 border transition-colors ${
+                            active
+                              ? "bg-[var(--primary)]/15 border-[var(--primary)] text-[var(--primary)] font-medium"
+                              : "bg-[var(--card)] border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                          }`}
+                        >
+                          <span>#{num} {kw}</span>
+                          <span className="text-[10px] opacity-80">({badge})</span>
+                        </button>
+                      );
+                    })
+                  ) : null}
+                </div>
+              )}
+
               {/* Results Header */}
               <div className="p-2 border-b border-[var(--border)] bg-[var(--muted)]/30 text-xs text-[var(--muted-foreground)] font-mono flex items-center gap-4 flex-wrap">
                 <span className="flex items-center gap-1">
@@ -1000,6 +1141,14 @@ export function SQLConsole({ database }: SQLConsoleProps) {
                       {currentResult.affected_rows} affected
                     </span>
                   )}
+                {hasMultiResults &&
+                  batchResult.affected_rows !== undefined &&
+                  batchResult.affected_rows > 0 &&
+                  batchResult.affected_rows !== currentResult.affected_rows && (
+                    <span className="text-emerald-400">
+                      {batchResult.affected_rows} total affected
+                    </span>
+                  )}
                 {currentResult.execution_time_ms !== undefined && (
                   <span className="flex items-center gap-1">
                     <Clock size={12} />
@@ -1007,7 +1156,7 @@ export function SQLConsole({ database }: SQLConsoleProps) {
                   </span>
                 )}
                 <div className="flex-1" />
-                {currentResult.rows.length > 0 && (
+                {displayRows.length > 0 && (
                   <div className="flex gap-2">
                     <Button
                       variant={viewMode === 'table' ? 'secondary' : 'ghost'}
@@ -1060,14 +1209,14 @@ export function SQLConsole({ database }: SQLConsoleProps) {
 
               {viewMode === 'chart' ? (
                 <div className="p-4 border-t border-[var(--border)] min-h-[400px]">
-                  <ChartBuilder data={currentResult.rows} columns={currentResult.columns} />
+                  <ChartBuilder data={displayRows} columns={displayCols} />
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm font-mono whitespace-nowrap">
                   <thead className="bg-[var(--muted)]/50 sticky top-0">
                     <tr>
-                      {(currentResult.columns || []).map((col) => (
+                      {displayCols.map((col) => (
                         <th
                           key={col}
                           className="px-4 py-2 text-left font-medium border-b border-[var(--border)] text-[var(--muted-foreground)]"
@@ -1078,12 +1227,12 @@ export function SQLConsole({ database }: SQLConsoleProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {(currentResult.rows || []).map((row, i) => (
+                    {displayRows.map((row, i) => (
                       <tr
                         key={i}
                         className="hover:bg-[var(--card-hover)] border-b border-[var(--border)] last:border-0"
                       >
-                        {(currentResult.columns || []).map((col, j) => (
+                        {displayCols.map((col, j) => (
                           <td
                             key={j}
                             className="px-4 py-1.5 border-r border-[var(--border)] last:border-0 text-[var(--foreground)] cursor-pointer group hover:bg-[var(--primary)]/10"
@@ -1113,13 +1262,13 @@ export function SQLConsole({ database }: SQLConsoleProps) {
                         ))}
                       </tr>
                     ))}
-                    {currentResult.rows.length === 0 && (
+                    {displayRows.length === 0 && (
                       <tr>
                         <td
-                          colSpan={currentResult.columns.length || 1}
+                          colSpan={displayCols.length || 1}
                           className="px-4 py-8 text-center text-[var(--muted-foreground)] italic"
                         >
-                          {currentResult.columns.length > 0
+                          {displayCols.length > 0
                             ? "No rows returned"
                             : "Query executed successfully"}
                         </td>
