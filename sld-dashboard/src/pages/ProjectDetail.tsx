@@ -55,6 +55,7 @@ import { TimeTravelSnapshotsCard } from "@/components/projects/TimeTravelSnapsho
 import { BugReportCard } from "@/components/projects/BugReportCard";
 import { EnvProfilesBar } from "@/components/projects/EnvProfilesBar";
 import { OpenInEditorControl } from "@/components/EditorSelector";
+import { registerSldAutocomplete } from "@/components/projects/monacoAutocomplete";
 import { CaTrustNotice, HttpsSwitch } from "@/components/projects/HttpsCard";
 import { useSetHttps } from "@/hooks/use-https";
 import { usePlugins } from "@/hooks/use-daemon";
@@ -599,9 +600,17 @@ function ConfigEditor({
           height="100%"
           language="yaml"
           theme={theme}
+          beforeMount={registerSldAutocomplete}
           value={text}
           onChange={(v) => setText(v ?? "")}
-          options={{ minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false, tabSize: 2 }}
+          options={{
+            minimap: { enabled: false },
+            fontSize: 13,
+            scrollBeyondLastLine: false,
+            tabSize: 2,
+            quickSuggestions: { other: "on", comments: false, strings: "on" },
+            tabCompletion: "on",
+          }}
         />
       </div>
       <p className="mt-2 text-xs text-[var(--muted-foreground)]">

@@ -41,6 +41,7 @@ import {
   type FileNameMatch,
 } from "@/api/v2";
 import { MaterialFileIcon, MaterialFolderIcon } from "@/components/projects/MaterialFileIcons";
+import { registerSldAutocomplete } from "@/components/projects/monacoAutocomplete";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { useTheme } from "@/hooks/useTheme";
@@ -1210,6 +1211,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const handleBeforeMount: BeforeMount = useCallback((monaco) => {
     monacoRef.current = monaco;
     defineSldThemes(monaco);
+    registerSldAutocomplete(monaco);
   }, []);
 
   // Keep Monaco theme synced live whenever user toggles Dark / Light mode.
@@ -1254,6 +1256,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const handleEditorMount: OnMount = (editor, monaco) => {
     monacoRef.current = monaco;
     defineSldThemes(monaco);
+    registerSldAutocomplete(monaco);
     monaco.editor.setTheme(editorTheme);
     editorRef.current = editor;
     editor.onDidChangeCursorPosition((ev) => {
@@ -2048,6 +2051,27 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                   tabSize: 2,
                   automaticLayout: true,
                   matchBrackets: "always",
+                  quickSuggestions: { other: "on", comments: false, strings: "on" },
+                  suggestOnTriggerCharacters: true,
+                  acceptSuggestionOnEnter: "on",
+                  acceptSuggestionOnCommitCharacter: true,
+                  tabCompletion: "on",
+                  snippetSuggestions: "top",
+                  wordBasedSuggestions: "allDocuments",
+                  parameterHints: { enabled: true },
+                  autoClosingBrackets: "always",
+                  autoClosingQuotes: "always",
+                  autoSurround: "languageDefined",
+                  linkedEditing: true,
+                  formatOnPaste: true,
+                  suggest: {
+                    showIcons: true,
+                    showSnippets: true,
+                    showKeywords: true,
+                    showWords: true,
+                    preview: true,
+                    insertMode: "insert",
+                  },
                   bracketPairColorization: {
                     enabled: rainbowBrackets,
                     independentColorPoolPerBracketType: true,
@@ -2097,6 +2121,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
           )}
         </div>
         <div className="hidden md:flex items-center gap-3 font-mono text-[10px]">
+          <span>Ctrl+Space Autocomplete</span>
           <span>Ctrl+P Quick Open</span>
           <span>Ctrl+Shift+F Find in Files</span>
           <span>Ctrl+S Save</span>
