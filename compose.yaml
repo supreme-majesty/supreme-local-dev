@@ -40,6 +40,8 @@ services:
       SLD_TLD: ${SLD_TLD:-}
       SLD_DNS_PORT: ${SLD_DNS_PORT:-}
       SLD_DNS_DISABLE: ${SLD_DNS_DISABLE:-}
+      # Optional comma-separated list of installed editor IDs (e.g. vscode,cursor,phpstorm).
+      SLD_EDITORS: ${SLD_EDITORS:-}
       SLD_WORKSPACES: /workspace
     volumes:
       - sld-state:/home/sld/.sld

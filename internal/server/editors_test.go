@@ -27,7 +27,12 @@ func TestEditorLink(t *testing.T) {
 		{"antigravity", `C:\Users\me\Code\shop`, "antigravity://file/C:/Users/me/Code/shop"},
 		{"antigravity-ide", `C:\Users\me\Code\shop`, "antigravity-ide://file/C:/Users/me/Code/shop"},
 		{"phpstorm", "/Users/me/shop", "phpstorm://open?file=%2FUsers%2Fme%2Fshop"},
-		{"datagrip", "/Users/me/shop", "datagrip://open?file=%2FUsers%2Fme%2Fshop"},
+		{"rider", "/Users/me/shop", "rider://open?file=%2FUsers%2Fme%2Fshop"},
+		{"clion", "/Users/me/shop", "clion://open?file=%2FUsers%2Fme%2Fshop"},
+		{"rustrover", "/Users/me/shop", "rustrover://open?file=%2FUsers%2Fme%2Fshop"},
+		{"nova", "/Users/me/shop", "nova://open?path=%2FUsers%2Fme%2Fshop"},
+		{"textmate", "/Users/me/shop", "txmt://open?url=file%3A%2F%2F%2FUsers%2Fme%2Fshop"},
+		{"bbedit", "/Users/me/shop", "x-bbedit://open?url=file%3A%2F%2F%2FUsers%2Fme%2Fshop"},
 		{"zed", "/Users/me/shop", "zed://file/Users/me/shop"},
 	}
 	for _, c := range cases {
@@ -39,11 +44,14 @@ func TestEditorLink(t *testing.T) {
 	if got := editorLinkWithLine(byID["antigravity"], `C:\Users\me\app\index.php`, 42); got != "antigravity://file/C:/Users/me/app/index.php:42" {
 		t.Errorf("antigravity line link = %q", got)
 	}
-	if got := editorLinkWithLine(byID["datagrip"], "/Users/me/schema.sql", 12); got != "datagrip://open?file=%2FUsers%2Fme%2Fschema.sql&line=12" {
-		t.Errorf("datagrip line link = %q", got)
-	}
 	if got := editorLinkWithLine(byID["goland"], "/Users/me/main.go", 9); got != "goland://open?file=%2FUsers%2Fme%2Fmain.go&line=9" {
 		t.Errorf("goland line link = %q", got)
+	}
+	if got := editorLinkWithLine(byID["nova"], "/Users/me/app.swift", 18); got != "nova://open?path=%2FUsers%2Fme%2Fapp.swift&line=18" {
+		t.Errorf("nova line link = %q", got)
+	}
+	if got := editorLinkWithLine(byID["textmate"], "/Users/me/app.rb", 7); got != "txmt://open?url=file%3A%2F%2F%2FUsers%2Fme%2Fapp.rb&line=7" {
+		t.Errorf("textmate line link = %q", got)
 	}
 }
 
@@ -148,5 +156,19 @@ func TestEnabledEditorsFilteringAndCatalog(t *testing.T) {
 	}
 	if enabledCount != 3 {
 		t.Fatalf("catalog enabledCount = %d, want 3", enabledCount)
+	}
+
+	// Clearing enabled_editors falls back to SLD_EDITORS env var when set.
+	t.Setenv("SLD_EDITORS", "nova, zed, invalid-editor, nova")
+	if rec := call("PUT", "/api/v2/settings", `{"enabled_editors":[]}`); rec.Code != http.StatusOK {
+		t.Fatalf("clear enabled_editors = %d: %s", rec.Code, rec.Body)
+	}
+	recEnv := call("GET", "/api/system/editors", "")
+	var envFiltered []editorView
+	if err := json.Unmarshal(recEnv.Body.Bytes(), &envFiltered); err != nil {
+		t.Fatalf("unmarshal envFiltered: %v", err)
+	}
+	if len(envFiltered) != 2 || envFiltered[0].ID != "nova" || envFiltered[1].ID != "zed" {
+		t.Fatalf("SLD_EDITORS filtered = %+v, want [nova zed]", envFiltered)
 	}
 }

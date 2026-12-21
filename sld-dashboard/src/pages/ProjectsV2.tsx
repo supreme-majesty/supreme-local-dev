@@ -110,7 +110,15 @@ export default function ProjectsV2() {
   const usage = useQuery({ queryKey: ["v2", "usage"], queryFn: () => v2.usage(), refetchInterval: 10000 });
 
   // SLD only detects dockerized and parked/linked projects, so everything it returns is listed.
-  const base = useMemo(() => projects ?? [], [projects]);
+  const base = useMemo(
+    () =>
+      [...(projects ?? [])].sort(
+        (a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }) ||
+          a.folder.localeCompare(b.folder, undefined, { sensitivity: "base", numeric: true }),
+      ),
+    [projects],
+  );
 
   // Distinct categories and tags present across projects (for quick filtering).
   const allLabels = useMemo(() => {

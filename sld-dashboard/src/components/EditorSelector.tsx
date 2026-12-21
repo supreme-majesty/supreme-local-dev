@@ -101,7 +101,7 @@ export function ManageEditorsModal({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter editors (e.g. Antigravity, Cursor, PhpStorm, DataGrip)..."
+            placeholder="Filter editors (e.g. Antigravity, Cursor, PhpStorm, VS Code)..."
             className="w-full h-8 pl-8 pr-3 rounded-lg border border-[var(--border)] bg-[var(--input)] text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none focus:border-[var(--ring)]"
           />
         </div>

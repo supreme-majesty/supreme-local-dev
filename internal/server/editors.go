@@ -18,7 +18,8 @@ import (
 // the editor installed on the developer's machine. SLD often runs in a container
 // and cannot inspect or start programs on the host itself, so users can also
 // configure which editors are installed via Settings (enabled_editors) or
-// SLD_EDITORS, while native host runs auto-detect installed IDEs.
+// SLD_EDITORS, while native host runs auto-detect installed IDEs across
+// Windows, macOS, and Linux.
 
 type editorScheme struct {
 	ID   string `json:"id"`
@@ -30,11 +31,13 @@ type editorScheme struct {
 	wsl func(distro, path string) string
 	// bins lists CLI executable names checked during native host auto-detection.
 	bins []string
-	// appHints lists macOS .app names or Windows/JetBrains folder prefixes.
-	macApps    []string
-	winPaths   []string
-	jetbrains  string
-	lineStyle  string // "query" (&line=) vs default "colon" (:line)
+	// Platform detection hints for native host installs.
+	macApps      []string
+	winPaths     []string
+	flatpakIDs   []string
+	desktopFiles []string
+	jetbrains    string
+	lineStyle    string // "query" (&line=) vs default "colon" (:line)
 }
 
 type editorView struct {
@@ -58,133 +61,212 @@ func jetbrains(scheme string) func(string) string {
 	return func(p string) string { return scheme + "://open?file=" + url.QueryEscape(p) }
 }
 
+func openFileURL(scheme string) func(string) string {
+	return func(p string) string {
+		return scheme + "://open?url=" + url.QueryEscape("file://"+slashPrefixed(p))
+	}
+}
+
 var editorSchemes = []editorScheme{
 	{
 		ID: "antigravity", Name: "Antigravity",
 		build: fileURL("antigravity"), wsl: remoteWSL("antigravity"),
-		bins:     []string{"antigravity"},
-		macApps:  []string{"Antigravity.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`, `%ProgramFiles%\Antigravity\Antigravity.exe`},
+		bins:         []string{"antigravity"},
+		macApps:      []string{"Antigravity.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`, `%ProgramFiles%\Antigravity\Antigravity.exe`},
+		desktopFiles: []string{"antigravity.desktop"},
 	},
 	{
 		ID: "antigravity-ide", Name: "Antigravity IDE",
 		build: fileURL("antigravity-ide"), wsl: remoteWSL("antigravity-ide"),
-		bins:     []string{"antigravity-ide"},
-		macApps:  []string{"Antigravity IDE.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe`, `%ProgramFiles%\Antigravity IDE\Antigravity IDE.exe`},
+		bins:         []string{"antigravity-ide"},
+		macApps:      []string{"Antigravity IDE.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe`, `%ProgramFiles%\Antigravity IDE\Antigravity IDE.exe`},
+		desktopFiles: []string{"antigravity-ide.desktop"},
 	},
 	{
 		ID: "vscode", Name: "Visual Studio Code",
 		build: fileURL("vscode"), wsl: remoteWSL("vscode"),
-		bins:     []string{"code"},
-		macApps:  []string{"Visual Studio Code.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe`, `%ProgramFiles%\Microsoft VS Code\Code.exe`},
+		bins:         []string{"code"},
+		macApps:      []string{"Visual Studio Code.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe`, `%ProgramFiles%\Microsoft VS Code\Code.exe`},
+		flatpakIDs:   []string{"com.visualstudio.code"},
+		desktopFiles: []string{"code.desktop", "visual-studio-code.desktop"},
 	},
 	{
 		ID: "vscode-insiders", Name: "VS Code Insiders",
 		build: fileURL("vscode-insiders"), wsl: remoteWSL("vscode-insiders"),
-		bins:     []string{"code-insiders"},
-		macApps:  []string{"Visual Studio Code - Insiders.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\Microsoft VS Code Insiders\Code - Insiders.exe`, `%ProgramFiles%\Microsoft VS Code Insiders\Code - Insiders.exe`},
+		bins:         []string{"code-insiders"},
+		macApps:      []string{"Visual Studio Code - Insiders.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\Microsoft VS Code Insiders\Code - Insiders.exe`, `%ProgramFiles%\Microsoft VS Code Insiders\Code - Insiders.exe`},
+		flatpakIDs:   []string{"com.visualstudio.code.insiders"},
+		desktopFiles: []string{"code-insiders.desktop"},
 	},
 	{
 		ID: "cursor", Name: "Cursor",
 		build: fileURL("cursor"), wsl: remoteWSL("cursor"),
-		bins:     []string{"cursor"},
-		macApps:  []string{"Cursor.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\cursor\Cursor.exe`, `%ProgramFiles%\cursor\Cursor.exe`},
+		bins:         []string{"cursor"},
+		macApps:      []string{"Cursor.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\cursor\Cursor.exe`, `%ProgramFiles%\cursor\Cursor.exe`},
+		desktopFiles: []string{"cursor.desktop"},
 	},
 	{
 		ID: "windsurf", Name: "Windsurf",
 		build: fileURL("windsurf"), wsl: remoteWSL("windsurf"),
-		bins:     []string{"windsurf"},
-		macApps:  []string{"Windsurf.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\Windsurf\Windsurf.exe`, `%ProgramFiles%\Windsurf\Windsurf.exe`},
+		bins:         []string{"windsurf"},
+		macApps:      []string{"Windsurf.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\Windsurf\Windsurf.exe`, `%ProgramFiles%\Windsurf\Windsurf.exe`},
+		desktopFiles: []string{"windsurf.desktop"},
 	},
 	{
 		ID: "trae", Name: "Trae",
 		build: fileURL("trae"), wsl: remoteWSL("trae"),
-		bins:     []string{"trae"},
-		macApps:  []string{"Trae.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\Trae\Trae.exe`, `%ProgramFiles%\Trae\Trae.exe`},
+		bins:         []string{"trae"},
+		macApps:      []string{"Trae.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\Trae\Trae.exe`, `%ProgramFiles%\Trae\Trae.exe`},
+		desktopFiles: []string{"trae.desktop"},
 	},
 	{
 		ID: "kiro", Name: "Kiro",
 		build: fileURL("kiro"), wsl: remoteWSL("kiro"),
-		bins:     []string{"kiro"},
-		macApps:  []string{"Kiro.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\Kiro\Kiro.exe`, `%ProgramFiles%\Kiro\Kiro.exe`},
+		bins:         []string{"kiro"},
+		macApps:      []string{"Kiro.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\Kiro\Kiro.exe`, `%ProgramFiles%\Kiro\Kiro.exe`},
+		desktopFiles: []string{"kiro.desktop"},
 	},
 	{
 		ID: "vscodium", Name: "VSCodium",
 		build: fileURL("vscodium"), wsl: remoteWSL("vscodium"),
-		bins:     []string{"codium", "vscodium"},
-		macApps:  []string{"VSCodium.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\VSCodium\VSCodium.exe`, `%ProgramFiles%\VSCodium\VSCodium.exe`},
+		bins:         []string{"codium", "vscodium"},
+		macApps:      []string{"VSCodium.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\VSCodium\VSCodium.exe`, `%ProgramFiles%\VSCodium\VSCodium.exe`},
+		flatpakIDs:   []string{"com.vscodium.codium"},
+		desktopFiles: []string{"codium.desktop", "vscodium.desktop"},
 	},
 	{
 		ID: "zed", Name: "Zed",
 		build: fileURL("zed"),
-		bins:     []string{"zed"},
-		macApps:  []string{"Zed.app"},
-		winPaths: []string{`%LOCALAPPDATA%\Programs\Zed\Zed.exe`, `%ProgramFiles%\Zed\Zed.exe`},
+		bins:         []string{"zed", "zeditor"},
+		macApps:      []string{"Zed.app"},
+		winPaths:     []string{`%LOCALAPPDATA%\Programs\Zed\Zed.exe`, `%ProgramFiles%\Zed\Zed.exe`},
+		flatpakIDs:   []string{"dev.zed.Zed"},
+		desktopFiles: []string{"dev.zed.Zed.desktop", "zed.desktop"},
 	},
 	{
 		ID: "phpstorm", Name: "PhpStorm",
 		build: jetbrains("phpstorm"), lineStyle: "query",
-		bins: []string{"phpstorm"}, macApps: []string{"PhpStorm.app"}, jetbrains: "PhpStorm",
+		bins: []string{"phpstorm"}, macApps: []string{"PhpStorm.app"},
+		flatpakIDs: []string{"com.jetbrains.PhpStorm"}, desktopFiles: []string{"jetbrains-phpstorm.desktop", "phpstorm.desktop"},
+		jetbrains: "PhpStorm",
 	},
 	{
 		ID: "webstorm", Name: "WebStorm",
 		build: jetbrains("webstorm"), lineStyle: "query",
-		bins: []string{"webstorm"}, macApps: []string{"WebStorm.app"}, jetbrains: "WebStorm",
+		bins: []string{"webstorm"}, macApps: []string{"WebStorm.app"},
+		flatpakIDs: []string{"com.jetbrains.WebStorm"}, desktopFiles: []string{"jetbrains-webstorm.desktop", "webstorm.desktop"},
+		jetbrains: "WebStorm",
 	},
 	{
 		ID: "idea", Name: "IntelliJ IDEA",
 		build: jetbrains("idea"), lineStyle: "query",
-		bins: []string{"idea"}, macApps: []string{"IntelliJ IDEA.app", "IntelliJ IDEA CE.app", "IntelliJ IDEA Ultimate.app"}, jetbrains: "IntelliJ IDEA",
+		bins: []string{"idea", "intellij-idea-ultimate", "intellij-idea-community"},
+		macApps: []string{"IntelliJ IDEA.app", "IntelliJ IDEA CE.app", "IntelliJ IDEA Ultimate.app"},
+		flatpakIDs: []string{"com.jetbrains.IntelliJ-IDEA-Ultimate", "com.jetbrains.IntelliJ-IDEA-Community"},
+		desktopFiles: []string{"jetbrains-idea.desktop", "jetbrains-idea-ce.desktop"},
+		jetbrains: "IntelliJ IDEA",
 	},
 	{
 		ID: "pycharm", Name: "PyCharm",
 		build: jetbrains("pycharm"), lineStyle: "query",
-		bins: []string{"pycharm"}, macApps: []string{"PyCharm.app", "PyCharm CE.app", "PyCharm Professional Edition.app"}, jetbrains: "PyCharm",
+		bins: []string{"pycharm", "pycharm-professional", "pycharm-community"},
+		macApps: []string{"PyCharm.app", "PyCharm CE.app", "PyCharm Professional Edition.app"},
+		flatpakIDs: []string{"com.jetbrains.PyCharm-Professional", "com.jetbrains.PyCharm-Community"},
+		desktopFiles: []string{"jetbrains-pycharm.desktop", "jetbrains-pycharm-ce.desktop"},
+		jetbrains: "PyCharm",
 	},
 	{
 		ID: "rubymine", Name: "RubyMine",
 		build: jetbrains("rubymine"), lineStyle: "query",
-		bins: []string{"rubymine"}, macApps: []string{"RubyMine.app"}, jetbrains: "RubyMine",
+		bins: []string{"rubymine"}, macApps: []string{"RubyMine.app"},
+		flatpakIDs: []string{"com.jetbrains.RubyMine"}, desktopFiles: []string{"jetbrains-rubymine.desktop"},
+		jetbrains: "RubyMine",
 	},
 	{
 		ID: "goland", Name: "GoLand",
 		build: jetbrains("goland"), lineStyle: "query",
-		bins: []string{"goland"}, macApps: []string{"GoLand.app"}, jetbrains: "GoLand",
+		bins: []string{"goland"}, macApps: []string{"GoLand.app"},
+		flatpakIDs: []string{"com.jetbrains.GoLand"}, desktopFiles: []string{"jetbrains-goland.desktop"},
+		jetbrains: "GoLand",
 	},
 	{
-		ID: "datagrip", Name: "DataGrip",
-		build: jetbrains("datagrip"), lineStyle: "query",
-		bins: []string{"datagrip"}, macApps: []string{"DataGrip.app"}, jetbrains: "DataGrip",
+		ID: "rider", Name: "Rider",
+		build: jetbrains("rider"), lineStyle: "query",
+		bins: []string{"rider"}, macApps: []string{"Rider.app"},
+		flatpakIDs: []string{"com.jetbrains.Rider"}, desktopFiles: []string{"jetbrains-rider.desktop"},
+		jetbrains: "Rider",
+	},
+	{
+		ID: "clion", Name: "CLion",
+		build: jetbrains("clion"), lineStyle: "query",
+		bins: []string{"clion"}, macApps: []string{"CLion.app"},
+		flatpakIDs: []string{"com.jetbrains.CLion"}, desktopFiles: []string{"jetbrains-clion.desktop"},
+		jetbrains: "CLion",
+	},
+	{
+		ID: "rustrover", Name: "RustRover",
+		build: jetbrains("rustrover"), lineStyle: "query",
+		bins: []string{"rustrover"}, macApps: []string{"RustRover.app"},
+		flatpakIDs: []string{"com.jetbrains.RustRover"}, desktopFiles: []string{"jetbrains-rustrover.desktop"},
+		jetbrains: "RustRover",
 	},
 	{
 		ID: "android-studio", Name: "Android Studio",
 		build: jetbrains("android-studio"), lineStyle: "query",
-		bins:     []string{"studio", "android-studio"},
-		macApps:  []string{"Android Studio.app"},
-		winPaths: []string{`%ProgramFiles%\Android\Android Studio\bin\studio64.exe`},
+		bins:         []string{"studio", "android-studio"},
+		macApps:      []string{"Android Studio.app"},
+		winPaths:     []string{`%ProgramFiles%\Android\Android Studio\bin\studio64.exe`},
+		flatpakIDs:   []string{"com.google.AndroidStudio"},
+		desktopFiles: []string{"android-studio.desktop", "jetbrains-studio.desktop"},
 	},
 	{
 		ID: "fleet", Name: "JetBrains Fleet",
 		build: jetbrains("fleet"), lineStyle: "query",
-		bins: []string{"fleet"}, macApps: []string{"Fleet.app"}, jetbrains: "Fleet",
+		bins: []string{"fleet"}, macApps: []string{"Fleet.app"},
+		desktopFiles: []string{"jetbrains-fleet.desktop", "fleet.desktop"},
+		jetbrains:    "Fleet",
 	},
 	{
 		ID: "sublime", Name: "Sublime Text",
+		build:        openFileURL("subl"),
+		lineStyle:    "query",
+		bins:         []string{"subl", "sublime_text"},
+		macApps:      []string{"Sublime Text.app"},
+		winPaths:     []string{`%ProgramFiles%\Sublime Text\sublime_text.exe`, `%ProgramFiles%\Sublime Text 3\sublime_text.exe`},
+		flatpakIDs:   []string{"com.sublimetext.three"},
+		desktopFiles: []string{"sublime_text.desktop"},
+	},
+	{
+		ID: "nova", Name: "Nova",
 		build: func(p string) string {
-			return "subl://open?url=" + url.QueryEscape("file://"+slashPrefixed(p))
+			return "nova://open?path=" + url.QueryEscape(p)
 		},
 		lineStyle: "query",
-		bins:      []string{"subl", "sublime_text"},
-		macApps:   []string{"Sublime Text.app"},
-		winPaths:  []string{`%ProgramFiles%\Sublime Text\sublime_text.exe`, `%ProgramFiles%\Sublime Text 3\sublime_text.exe`},
+		bins:      []string{"nova"},
+		macApps:   []string{"Nova.app"},
+	},
+	{
+		ID: "textmate", Name: "TextMate",
+		build:     openFileURL("txmt"),
+		lineStyle: "query",
+		bins:      []string{"mate"},
+		macApps:   []string{"TextMate.app"},
+	},
+	{
+		ID: "bbedit", Name: "BBEdit",
+		build:     openFileURL("x-bbedit"),
+		lineStyle: "query",
+		bins:      []string{"bbedit"},
+		macApps:   []string{"BBEdit.app"},
 	},
 }
 
@@ -302,17 +384,57 @@ func isEditorInstalledLocally(ed editorScheme, home string) bool {
 			}
 		}
 	case "darwin":
-		for _, app := range ed.macApps {
-			if _, err := os.Stat(filepath.Join("/Applications", app)); err == nil {
-				return true
+		appDirs := []string{"/Applications"}
+		if home != "" {
+			appDirs = append(appDirs,
+				filepath.Join(home, "Applications"),
+				filepath.Join(home, "Applications", "JetBrains Toolbox"),
+			)
+		}
+		for _, dir := range appDirs {
+			for _, app := range ed.macApps {
+				if _, err := os.Stat(filepath.Join(dir, app)); err == nil {
+					return true
+				}
 			}
-			if home != "" {
-				if _, err := os.Stat(filepath.Join(home, "Applications", app)); err == nil {
+			if ed.jetbrains != "" {
+				if matches, _ := filepath.Glob(filepath.Join(dir, ed.jetbrains+"*.app")); len(matches) > 0 {
 					return true
 				}
 			}
 		}
 	case "linux":
+		// Snap binaries
+		for _, b := range ed.bins {
+			if _, err := os.Stat(filepath.Join("/snap/bin", b)); err == nil {
+				return true
+			}
+		}
+		// Flatpak exported launchers
+		flatpakDirs := []string{"/var/lib/flatpak/exports/bin"}
+		if home != "" {
+			flatpakDirs = append(flatpakDirs, filepath.Join(home, ".local", "share", "flatpak", "exports", "bin"))
+		}
+		for _, dir := range flatpakDirs {
+			for _, id := range ed.flatpakIDs {
+				if _, err := os.Stat(filepath.Join(dir, id)); err == nil {
+					return true
+				}
+			}
+		}
+		// XDG .desktop entries
+		desktopDirs := []string{"/usr/share/applications", "/usr/local/share/applications"}
+		if home != "" {
+			desktopDirs = append(desktopDirs, filepath.Join(home, ".local", "share", "applications"))
+		}
+		for _, dir := range desktopDirs {
+			for _, f := range ed.desktopFiles {
+				if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+					return true
+				}
+			}
+		}
+		// JetBrains Toolbox scripts
 		if ed.jetbrains != "" && home != "" {
 			toolboxDir := filepath.Join(home, ".local", "share", "JetBrains", "Toolbox", "scripts")
 			for _, b := range ed.bins {

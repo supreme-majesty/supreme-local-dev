@@ -130,7 +130,13 @@ func (s *Server) handleSites(w http.ResponseWriter, r *http.Request) {
 		}
 		sites = append(sites, site)
 	}
-	sort.Slice(sites, func(i, j int) bool { return sites[i].Name < sites[j].Name })
+	sort.Slice(sites, func(i, j int) bool {
+		ni, nj := strings.ToLower(sites[i].Name), strings.ToLower(sites[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return strings.ToLower(sites[i].Path) < strings.ToLower(sites[j].Path)
+	})
 	writeJSON(w, http.StatusOK, sites)
 }
 

@@ -395,7 +395,13 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	for _, res := range results {
 		views = append(views, s.view(r.Context(), res))
 	}
-	sort.Slice(views, func(i, j int) bool { return views[i].Folder < views[j].Folder })
+	sort.Slice(views, func(i, j int) bool {
+		ni, nj := strings.ToLower(views[i].Name), strings.ToLower(views[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return strings.ToLower(views[i].Folder) < strings.ToLower(views[j].Folder)
+	})
 	writeJSON(w, http.StatusOK, views)
 }
 
