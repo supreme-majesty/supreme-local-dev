@@ -685,6 +685,12 @@ func TestTestingDBProvisioningAndPHPPerfTuning(t *testing.T) {
 			if dbType != "postgres" && !strings.Contains(joined, "'laravel-shop'@'%'") {
 				t.Errorf("ensureDatabaseExists(%s) missing hyphenated user grant: %s", dbType, joined)
 			}
+			if dbType == "postgres" && !strings.Contains(joined, "ALTER ROLE") {
+				t.Errorf("ensureDatabaseExists(postgres) missing password sync ALTER ROLE: %s", joined)
+			}
+			if dbType != "postgres" && !strings.Contains(joined, "ALTER USER") {
+				t.Errorf("ensureDatabaseExists(%s) missing password sync ALTER USER: %s", dbType, joined)
+			}
 
 			// 3. PHP container has tuned OPcache, realpath, FPM pool defaults, and preserves app.Environment overrides.
 			if phpC.Environment["OPCACHE_MEMORY_CONSUMPTION"] != "256" ||

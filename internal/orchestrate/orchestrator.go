@@ -1125,7 +1125,7 @@ func resolveDBHealthcheck(dbType string) *reconcile.HealthcheckConfig {
 	switch strings.ToLower(dbType) {
 	case "postgres", "postgresql":
 		return &reconcile.HealthcheckConfig{
-			Test:        []string{"CMD-SHELL", `pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" || exit 1`},
+			Test:        []string{"CMD-SHELL", `pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "${POSTGRES_DB:-postgres}" || exit 1`},
 			Interval:    5 * time.Second,
 			Timeout:     3 * time.Second,
 			StartPeriod: 10 * time.Second,
@@ -1316,6 +1316,13 @@ func (o *Orchestrator) ensureDatabaseExists(ctx context.Context, containerID str
 	case "mysql", "mariadb":
 		sqlStmt := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`; CREATE DATABASE IF NOT EXISTS `%s`;", dbName, DefaultTestingDBName)
 		if safeSQLUserRe.MatchString(dbUser) {
+			if dbPass, err := secret.GetOrGenerate(spec.ProjectRoot, "db_password", 16); err == nil && dbPass != "" {
+				escPass := strings.ReplaceAll(dbPass, "'", "''")
+				sqlStmt += fmt.Sprintf(
+					" CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY '%s'; ALTER USER '%s'@'%%' IDENTIFIED BY '%s';",
+					dbUser, escPass, dbUser, escPass,
+				)
+			}
 			sqlStmt += fmt.Sprintf(
 				" GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'; GRANT ALL PRIVILEGES ON `%s`.* TO '%s'@'%%'; FLUSH PRIVILEGES;",
 				dbName, dbUser, DefaultTestingDBName, dbUser,
@@ -1328,6 +1335,11 @@ func (o *Orchestrator) ensureDatabaseExists(ctx context.Context, containerID str
 	case "postgres", "postgresql":
 		dbs := []string{dbName, DefaultTestingDBName}
 		var parts []string
+		// Keep the Postgres role's password in sync with .sld/secrets.json
+		// (handles existing volumes, Ghost clones, or regenerated secrets).
+		parts = append(parts,
+			`if [ -n "$POSTGRES_PASSWORD" ]; then printf "ALTER ROLE \"%s\" WITH PASSWORD :'pw';\n" "$POSTGRES_USER" | psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v pw="$POSTGRES_PASSWORD"; fi`,
+		)
 		for _, target := range dbs {
 			parts = append(parts,
 				fmt.Sprintf(`(psql -U "$POSTGRES_USER" -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='%s'" | grep -q 1 || psql -U "$POSTGRES_USER" -d postgres -c 'CREATE DATABASE "%s"')`, target, target),
