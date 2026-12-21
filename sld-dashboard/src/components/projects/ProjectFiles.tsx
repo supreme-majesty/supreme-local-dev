@@ -1,0 +1,2342 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import Editor, { DiffEditor, type BeforeMount, type OnMount } from "@monaco-editor/react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  File,
+  FileCode2,
+  FileImage,
+  FileJson,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderMinus,
+  FolderOpen,
+  FolderPlus,
+  GitCompare,
+  Maximize2,
+  Minimize2,
+  Minus,
+  PanelLeft,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  WrapText,
+  X,
+} from "lucide-react";
+import {
+  ApiError,
+  v2,
+  type FileContentMatch,
+  type FileEntry,
+  type FileNameMatch,
+} from "@/api/v2";
+import { Button } from "@/components/ui/Button";
+import { Modal } from "@/components/ui/Modal";
+import { useTheme } from "@/hooks/useTheme";
+import { useToast } from "@/hooks/useToast";
+import { cn } from "@/lib/utils";
+
+interface Props {
+  projectId: string;
+  projectName?: string;
+  onConfigSaved?: () => void;
+}
+
+type TabKind = "text" | "image" | "pdf" | "binary";
+
+interface OpenFileTab {
+  path: string;
+  kind: TabKind;
+  content: string;
+  originalContent: string;
+  size: number;
+  modTime: string;
+  loading?: boolean;
+  error?: string;
+  conflict?: boolean;
+  diffMode?: boolean;
+  diffOriginal?: string;
+  diffIsNew?: boolean;
+  diffLoading?: boolean;
+  pendingReveal?: { line: number; column: number };
+}
+
+interface TreeInlineEdit {
+  mode: "new-file" | "new-folder" | "rename";
+  parentDir: string;
+  targetPath?: string;
+  value: string;
+}
+
+interface TreeContextMenu {
+  x: number;
+  y: number;
+  entry: FileEntry | null; // null = root background
+}
+
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
+const PDF_EXTS = new Set(["pdf"]);
+const BINARY_EXTS = new Set([
+  "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
+  "woff", "woff2", "ttf", "otf", "eot",
+  "mp3", "wav", "ogg", "mp4", "webm", "mov",
+  "sqlite", "sqlite3", "db", "bin", "exe", "dll", "so", "dylib", "wasm", "phar",
+]);
+
+function extOf(path: string): string {
+  const base = path.split("/").pop()?.toLowerCase() ?? "";
+  const idx = base.lastIndexOf(".");
+  return idx > 0 ? base.slice(idx + 1) : "";
+}
+
+function kindForPath(path: string): TabKind {
+  const ext = extOf(path);
+  if (IMAGE_EXTS.has(ext)) return "image";
+  if (PDF_EXTS.has(ext)) return "pdf";
+  if (BINARY_EXTS.has(ext)) return "binary";
+  return "text";
+}
+
+function baseName(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(idx + 1) : path;
+}
+
+function parentDirOf(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx >= 0 ? path.slice(0, idx) : "";
+}
+
+function languageFor(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.startsWith(".env")) return "ini";
+  if (lower === "dockerfile" || lower.endsWith(".dockerfile")) return "dockerfile";
+  if (lower === "makefile" || lower === "gnumakefile") return "shell";
+  if (lower.endsWith(".blade.php")) return "html";
+  if (lower.endsWith(".erb")) return "html";
+  if (lower === "gemfile" || lower === "rakefile" || lower === "config.ru") return "ruby";
+  if (lower === "caddyfile" || lower.endsWith(".conf")) return "ini";
+  const ext = extOf(lower);
+  const map: Record<string, string> = {
+    php: "php",
+    js: "javascript",
+    jsx: "javascript",
+    mjs: "javascript",
+    cjs: "javascript",
+    ts: "typescript",
+    tsx: "typescript",
+    mts: "typescript",
+    cts: "typescript",
+    json: "json",
+    jsonc: "json",
+    css: "css",
+    scss: "scss",
+    less: "less",
+    html: "html",
+    htm: "html",
+    vue: "html",
+    svelte: "html",
+    twig: "html",
+    md: "markdown",
+    mdx: "markdown",
+    sql: "sql",
+    yml: "yaml",
+    yaml: "yaml",
+    py: "python",
+    rb: "ruby",
+    go: "go",
+    rs: "rust",
+    java: "java",
+    kt: "kotlin",
+    cs: "csharp",
+    cpp: "cpp",
+    c: "c",
+    h: "c",
+    sh: "shell",
+    bash: "shell",
+    zsh: "shell",
+    ps1: "powershell",
+    xml: "xml",
+    svg: "xml",
+    ini: "ini",
+    toml: "ini",
+    graphql: "graphql",
+    gql: "graphql",
+  };
+  return map[ext] ?? "plaintext";
+}
+
+function formatSize(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function formatRelativeTime(iso?: string): string {
+  if (!iso) return "";
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const sec = Math.floor(ms / 1000);
+  if (sec < 60) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  const days = Math.floor(hr / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString();
+}
+
+function fileIconFor(name: string, className = "shrink-0") {
+  const lower = name.toLowerCase();
+  const ext = extOf(lower);
+  if (IMAGE_EXTS.has(ext)) return <FileImage size={14} className={cn(className, "text-purple-400")} />;
+  if (ext === "json" || ext === "jsonc" || lower === "composer.lock" || lower === "package-lock.json") {
+    return <FileJson size={14} className={cn(className, "text-amber-400")} />;
+  }
+  if (ext === "php") return <FileCode2 size={14} className={cn(className, "text-indigo-400")} />;
+  if (ext === "ts" || ext === "tsx") return <FileCode2 size={14} className={cn(className, "text-blue-400")} />;
+  if (ext === "js" || ext === "jsx" || ext === "mjs" || ext === "cjs") {
+    return <FileCode2 size={14} className={cn(className, "text-yellow-400")} />;
+  }
+  if (ext === "rb" || lower === "gemfile" || lower === "rakefile") {
+    return <FileCode2 size={14} className={cn(className, "text-rose-400")} />;
+  }
+  if (ext === "py") return <FileCode2 size={14} className={cn(className, "text-emerald-400")} />;
+  if (ext === "go") return <FileCode2 size={14} className={cn(className, "text-cyan-400")} />;
+  if (ext === "css" || ext === "scss" || ext === "less") {
+    return <FileCode2 size={14} className={cn(className, "text-sky-400")} />;
+  }
+  if (ext === "html" || ext === "vue" || ext === "svelte" || lower.endsWith(".blade.php")) {
+    return <FileCode2 size={14} className={cn(className, "text-orange-400")} />;
+  }
+  if (ext === "sql") return <FileCode2 size={14} className={cn(className, "text-teal-400")} />;
+  if (ext === "yml" || ext === "yaml" || ext === "toml" || lower.startsWith(".env") || lower === "dockerfile") {
+    return <Code2 size={14} className={cn(className, "text-emerald-300")} />;
+  }
+  if (ext === "md" || ext === "txt") return <FileText size={14} className={cn(className, "text-slate-300")} />;
+  return <File size={14} className={cn(className, "text-[var(--muted-foreground)]")} />;
+}
+
+const GIT_STATUS_STYLE: Record<string, { badge: string; text: string; title: string }> = {
+  M: { badge: "text-amber-400", text: "M", title: "Modified" },
+  A: { badge: "text-emerald-400", text: "A", title: "Added" },
+  U: { badge: "text-emerald-400", text: "U", title: "Untracked" },
+  D: { badge: "text-red-400", text: "D", title: "Deleted" },
+  R: { badge: "text-cyan-400", text: "R", title: "Renamed" },
+};
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function openFileInIDE(projectId: string, filePath: string, line = 0) {
+  const res = await fetch("/api/system/open-editor", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ project: projectId, path: filePath, line }),
+  });
+  if (!res.ok) {
+    throw new Error("Could not open file in IDE");
+  }
+  const data = (await res.json()) as { url?: string };
+  if (data?.url) {
+    window.location.href = data.url;
+  }
+}
+
+const SIDEBAR_WIDTH_KEY = "sld_files_sidebar_width";
+const DEFAULT_SIDEBAR_WIDTH = 288;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 560;
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_SIDEBAR_WIDTH && raw <= MAX_SIDEBAR_WIDTH) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+const defineSldThemes: BeforeMount = (monaco) => {
+  monaco.editor.defineTheme("sld-dark", {
+    base: "vs-dark",
+    inherit: true,
+    rules: [],
+    colors: {
+      "editor.background": "#090d16",
+      "editorGutter.background": "#0b101b",
+      "editor.lineHighlightBackground": "#1e293b55",
+      "editor.selectionBackground": "#3b82f655",
+      "editor.inactiveSelectionBackground": "#3b82f630",
+      "editorLineNumber.foreground": "#64748b",
+      "editorLineNumber.activeForeground": "#e2e8f0",
+      "editorCursor.foreground": "#60a5fa",
+      "editorWidget.background": "#0f172a",
+      "editorWidget.border": "#1e293b",
+      "diffEditor.insertedTextBackground": "#22c55e22",
+      "diffEditor.removedTextBackground": "#ef444422",
+    },
+  });
+};
+
+export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
+  const { isDark } = useTheme();
+  const editorTheme = isDark ? "sld-dark" : "light";
+  const { success, error: toastError } = useToast();
+
+  // Resizable & collapsible sidebar state
+  const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const monacoRef = useRef<Parameters<BeforeMount>[0] | null>(null);
+
+  // Sidebar & tree state
+  const [sidebarMode, setSidebarMode] = useState<"explorer" | "search">("explorer");
+  const [showHidden, setShowHidden] = useState(true);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]));
+  const [dirCache, setDirCache] = useState<Record<string, FileEntry[]>>({});
+  const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
+  const [treeError, setTreeError] = useState<string | null>(null);
+  const [selectedPath, setSelectedPath] = useState<string>("");
+  const [inlineEdit, setInlineEdit] = useState<TreeInlineEdit | null>(null);
+  const [contextMenu, setContextMenu] = useState<TreeContextMenu | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<FileEntry | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [dragTargetDir, setDragTargetDir] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  // Open editor tabs
+  const [tabs, setTabs] = useState<OpenFileTab[]>([]);
+  const [activePath, setActivePath] = useState<string | null>(null);
+  const [savingPath, setSavingPath] = useState<string | null>(null);
+  const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 });
+  const [wordWrap, setWordWrap] = useState(true);
+  const [minimap, setMinimap] = useState(false);
+  const [fontSize, setFontSize] = useState(13);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [imageZoom, setImageZoom] = useState<"fit" | 100 | 150 | 200>("fit");
+  const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+
+  // Quick Open (Ctrl+P)
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false);
+  const [quickQuery, setQuickQuery] = useState("");
+  const [quickIdx, setQuickIdx] = useState(0);
+  const [quickFiles, setQuickFiles] = useState<FileNameMatch[]>([]);
+  const [quickLoading, setQuickLoading] = useState(false);
+  const quickInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Find in Files (Ctrl+Shift+F)
+  const [contentQuery, setContentQuery] = useState("");
+  const [contentCase, setContentCase] = useState(false);
+  const [contentMatches, setContentMatches] = useState<FileContentMatch[]>([]);
+  const [contentTruncated, setContentTruncated] = useState(false);
+  const [contentSearching, setContentSearching] = useState(false);
+  const contentInputRef = useRef<HTMLInputElement | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadDirRef = useRef<string>("");
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
+
+  // Git status query (for badges in tree & status bar)
+  const gitStatusQuery = useQuery({
+    queryKey: ["v2", "files-git-status", projectId],
+    queryFn: () => v2.filesGitStatus(projectId),
+    staleTime: 10_000,
+  });
+  const gitFiles = useMemo(() => gitStatusQuery.data?.files ?? {}, [gitStatusQuery.data]);
+  const isGitRepo = gitStatusQuery.data?.is_git ?? false;
+
+  // Map folders that contain modified/untracked files so collapsed folders show a subtle dot.
+  const dirtyFolderSet = useMemo(() => {
+    const dirs = new Set<string>();
+    for (const rel of Object.keys(gitFiles)) {
+      let cur = parentDirOf(rel);
+      while (cur) {
+        dirs.add(cur);
+        cur = parentDirOf(cur);
+      }
+    }
+    return dirs;
+  }, [gitFiles]);
+
+  const toastErrorRef = useRef(toastError);
+  useEffect(() => {
+    toastErrorRef.current = toastError;
+  }, [toastError]);
+
+  const loadDir = useCallback(
+    async (dirPath: string) => {
+      setLoadingDirs((prev) => {
+        const next = new Set(prev);
+        next.add(dirPath);
+        return next;
+      });
+      try {
+        const res = await v2.files(projectId, dirPath);
+        setDirCache((prev) => ({ ...prev, [dirPath]: res.entries }));
+        if (dirPath === "") setTreeError(null);
+      } catch (e) {
+        const msg = (e as Error).message;
+        if (dirPath === "") {
+          setTreeError(msg);
+        } else {
+          toastErrorRef.current("Could not read folder", msg);
+        }
+      } finally {
+        setLoadingDirs((prev) => {
+          const next = new Set(prev);
+          next.delete(dirPath);
+          return next;
+        });
+      }
+    },
+    [projectId],
+  );
+
+  // Reset state and load root directory only when switching projects.
+  useEffect(() => {
+    setDirCache({});
+    setTreeError(null);
+    setExpanded(new Set([""]));
+    setTabs([]);
+    setActivePath(null);
+    setSelectedPath("");
+    setInlineEdit(null);
+    setContextMenu(null);
+    void loadDir("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  const refreshTree = useCallback(
+    async (specificDirs?: string[]) => {
+      const targets = specificDirs ?? Array.from(expanded);
+      await Promise.all(targets.map((d) => loadDir(d)));
+      void gitStatusQuery.refetch();
+    },
+    [expanded, loadDir, gitStatusQuery],
+  );
+
+  const toggleFolder = useCallback(
+    (dirPath: string) => {
+      setSelectedPath(dirPath);
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        if (next.has(dirPath)) {
+          next.delete(dirPath);
+        } else {
+          next.add(dirPath);
+          if (!dirCache[dirPath]) {
+            void loadDir(dirPath);
+          }
+        }
+        return next;
+      });
+    },
+    [dirCache, loadDir],
+  );
+
+  const openFile = useCallback(
+    async (path: string, opts?: { line?: number; column?: number; diff?: boolean; forceReload?: boolean }) => {
+      setSelectedPath(path);
+      const existing = tabs.find((t) => t.path === path);
+      if (existing && !opts?.forceReload) {
+        setActivePath(path);
+        if (opts?.line) {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.path === path ? { ...t, pendingReveal: { line: opts.line!, column: opts.column ?? 1 } } : t,
+            ),
+          );
+        }
+        if (opts?.diff && existing.kind === "text") {
+          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, diffMode: true, diffLoading: true } : t)));
+          try {
+            const diff = await v2.fileDiff(projectId, path);
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.path === path
+                  ? { ...t, diffMode: true, diffOriginal: diff.original, diffIsNew: diff.is_new, diffLoading: false }
+                  : t,
+              ),
+            );
+          } catch (e) {
+            toastError("Could not load Git diff", (e as Error).message);
+            setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, diffMode: false, diffLoading: false } : t)));
+          }
+        }
+        return;
+      }
+
+      const kind = kindForPath(path);
+      setActivePath(path);
+      setImageZoom("fit");
+      setImageDims(null);
+
+      // Look up known entry metadata from dirCache if available
+      const cachedEntry = dirCache[parentDirOf(path)]?.find((e) => e.path === path);
+
+      if (kind !== "text") {
+        const mediaTab: OpenFileTab = {
+          path,
+          kind,
+          content: "",
+          originalContent: "",
+          size: cachedEntry?.size ?? 0,
+          modTime: cachedEntry?.mod_time ?? "",
+        };
+        setTabs((prev) => {
+          const idx = prev.findIndex((t) => t.path === path);
+          if (idx >= 0) return prev.map((t, i) => (i === idx ? mediaTab : t));
+          return [...prev, mediaTab];
+        });
+        return;
+      }
+
+      // Optimistically add loading tab
+      const placeholder: OpenFileTab = {
+        path,
+        kind: "text",
+        content: existing?.content ?? "",
+        originalContent: existing?.originalContent ?? "",
+        size: cachedEntry?.size ?? 0,
+        modTime: cachedEntry?.mod_time ?? "",
+        loading: true,
+        pendingReveal: opts?.line ? { line: opts.line, column: opts.column ?? 1 } : undefined,
+      };
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.path === path);
+        if (idx >= 0) return prev.map((t, i) => (i === idx ? placeholder : t));
+        return [...prev, placeholder];
+      });
+
+      try {
+        const f = await v2.readFile(projectId, path);
+        let diffOriginal: string | undefined;
+        let diffIsNew: boolean | undefined;
+        if (opts?.diff) {
+          try {
+            const d = await v2.fileDiff(projectId, path);
+            diffOriginal = d.original;
+            diffIsNew = d.is_new;
+          } catch {
+            // Fall back to regular editor
+          }
+        }
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.path === path
+              ? {
+                  ...t,
+                  kind: "text",
+                  content: f.content,
+                  originalContent: f.content,
+                  size: f.size,
+                  modTime: f.mod_time,
+                  loading: false,
+                  error: undefined,
+                  conflict: false,
+                  diffMode: Boolean(opts?.diff && diffOriginal !== undefined),
+                  diffOriginal,
+                  diffIsNew,
+                }
+              : t,
+          ),
+        );
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 415) {
+          // Server detected binary file -> switch gracefully to binary preview card
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.path === path
+                ? { ...t, kind: "binary", loading: false, error: undefined }
+                : t,
+            ),
+          );
+          return;
+        }
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.path === path ? { ...t, loading: false, error: (e as Error).message } : t,
+          ),
+        );
+      }
+    },
+    [tabs, dirCache, projectId, toastError],
+  );
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.path === activePath) ?? null,
+    [tabs, activePath],
+  );
+  const activeDirty = Boolean(
+    activeTab && activeTab.kind === "text" && activeTab.content !== activeTab.originalContent,
+  );
+
+  // Reveal pending line/col in Monaco once active tab finishes loading
+  useEffect(() => {
+    if (!activeTab?.pendingReveal || activeTab.loading || activeTab.diffMode) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+    const { line, column } = activeTab.pendingReveal;
+    editor.revealLineInCenter(line);
+    editor.setPosition({ lineNumber: line, column });
+    editor.focus();
+    setTabs((prev) =>
+      prev.map((t) => (t.path === activeTab.path ? { ...t, pendingReveal: undefined } : t)),
+    );
+  }, [activeTab]);
+
+  const saveTab = useCallback(
+    async (tab: OpenFileTab | null, force = false) => {
+      if (!tab || tab.kind !== "text") return;
+      if (!force && tab.content === tab.originalContent) return;
+      setSavingPath(tab.path);
+      try {
+        const res = await v2.writeFile(
+          projectId,
+          tab.path,
+          tab.content,
+          force ? undefined : tab.modTime || undefined,
+        );
+        const newSize = new TextEncoder().encode(tab.content).length;
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.path === tab.path
+              ? {
+                  ...t,
+                  originalContent: tab.content,
+                  modTime: res.mod_time ?? t.modTime,
+                  size: newSize,
+                  conflict: false,
+                }
+              : t,
+          ),
+        );
+        success("Saved", tab.path);
+        void gitStatusQuery.refetch();
+        if (tab.path === ".sld/config.yaml") onConfigSaved?.();
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 409) {
+          setTabs((prev) => prev.map((t) => (t.path === tab.path ? { ...t, conflict: true } : t)));
+        } else {
+          toastError("Could not save file", (e as Error).message);
+        }
+      } finally {
+        setSavingPath(null);
+      }
+    },
+    [projectId, success, toastError, gitStatusQuery, onConfigSaved],
+  );
+
+  // Keep a ref to latest saveTab + activeTab for Monaco's Ctrl+S binding
+  const saveRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    saveRef.current = () => {
+      if (activeTab) void saveTab(activeTab);
+    };
+  }, [activeTab, saveTab]);
+
+  const closeTab = useCallback(
+    (path: string) => {
+      const target = tabs.find((t) => t.path === path);
+      if (target && target.kind === "text" && target.content !== target.originalContent) {
+        if (!window.confirm(`Discard unsaved changes in ${baseName(path)}?`)) return;
+      }
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.path === path);
+        const next = prev.filter((t) => t.path !== path);
+        if (activePath === path) {
+          const fallback = next[Math.min(idx, next.length - 1)]?.path ?? null;
+          setActivePath(fallback);
+        }
+        return next;
+      });
+    },
+    [tabs, activePath],
+  );
+
+  const toggleDiffForActive = useCallback(async () => {
+    if (!activeTab || activeTab.kind !== "text") return;
+    if (activeTab.diffMode) {
+      setTabs((prev) => prev.map((t) => (t.path === activeTab.path ? { ...t, diffMode: false } : t)));
+      return;
+    }
+    setTabs((prev) =>
+      prev.map((t) => (t.path === activeTab.path ? { ...t, diffMode: true, diffLoading: true } : t)),
+    );
+    try {
+      const diff = await v2.fileDiff(projectId, activeTab.path);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.path === activeTab.path
+            ? { ...t, diffMode: true, diffOriginal: diff.original, diffIsNew: diff.is_new, diffLoading: false }
+            : t,
+        ),
+      );
+    } catch (e) {
+      toastError("Could not load Git diff", (e as Error).message);
+      setTabs((prev) =>
+        prev.map((t) => (t.path === activeTab.path ? { ...t, diffMode: false, diffLoading: false } : t)),
+      );
+    }
+  }, [activeTab, projectId, toastError]);
+
+  // Inline create / rename submit
+  const commitInlineEdit = useCallback(async () => {
+    if (!inlineEdit) return;
+    const raw = inlineEdit.value.trim().replace(/^\/+|\/+$/g, "");
+    if (!raw) {
+      setInlineEdit(null);
+      return;
+    }
+    const parent = inlineEdit.parentDir;
+    const fullPath = parent ? `${parent}/${raw}` : raw;
+
+    try {
+      if (inlineEdit.mode === "new-file") {
+        // Auto-create nested parent folders if user typed e.g. "Services/Billing.php"
+        const nestedParent = parentDirOf(fullPath);
+        if (nestedParent && nestedParent !== parent) {
+          try {
+            await v2.mkdir(projectId, nestedParent);
+          } catch {
+            // Folder may already exist
+          }
+        }
+        await v2.writeFile(projectId, fullPath, "");
+        setInlineEdit(null);
+        await refreshTree([parent, ...(nestedParent ? [nestedParent] : [])]);
+        void openFile(fullPath);
+        success("Created file", fullPath);
+      } else if (inlineEdit.mode === "new-folder") {
+        await v2.mkdir(projectId, fullPath);
+        setInlineEdit(null);
+        setExpanded((prev) => new Set([...prev, parent, fullPath]));
+        await refreshTree([parent, fullPath]);
+        success("Created folder", fullPath);
+      } else if (inlineEdit.mode === "rename" && inlineEdit.targetPath) {
+        const from = inlineEdit.targetPath;
+        if (from === fullPath) {
+          setInlineEdit(null);
+          return;
+        }
+        await v2.renameFile(projectId, from, fullPath);
+        setInlineEdit(null);
+        // Update any open tabs whose path was renamed (or inside a renamed folder)
+        setTabs((prev) =>
+          prev.map((t) => {
+            if (t.path === from) return { ...t, path: fullPath };
+            if (t.path.startsWith(from + "/")) {
+              return { ...t, path: fullPath + t.path.slice(from.length) };
+            }
+            return t;
+          }),
+        );
+        setActivePath((prev) => {
+          if (prev === from) return fullPath;
+          if (prev && prev.startsWith(from + "/")) return fullPath + prev.slice(from.length);
+          return prev;
+        });
+        await refreshTree([parentDirOf(from), parentDirOf(fullPath)]);
+        success("Renamed", `${baseName(from)} → ${baseName(fullPath)}`);
+      }
+    } catch (e) {
+      toastError("Operation failed", (e as Error).message);
+    }
+  }, [inlineEdit, projectId, refreshTree, openFile, success, toastError]);
+
+  const startInlineCreate = useCallback(
+    (mode: "new-file" | "new-folder", parentDir: string) => {
+      setSidebarMode("explorer");
+      setExpanded((prev) => new Set([...prev, parentDir]));
+      if (!dirCache[parentDir]) {
+        void loadDir(parentDir);
+      }
+      setInlineEdit({ mode, parentDir, value: "" });
+    },
+    [dirCache, loadDir],
+  );
+
+  const handleDuplicate = useCallback(
+    async (entry: FileEntry) => {
+      try {
+        const res = await v2.duplicateFile(projectId, entry.path);
+        await refreshTree([parentDirOf(entry.path)]);
+        void openFile(res.path);
+        success("Duplicated", res.path);
+      } catch (e) {
+        toastError("Could not duplicate", (e as Error).message);
+      }
+    },
+    [projectId, refreshTree, openFile, success, toastError],
+  );
+
+  const confirmDelete = useCallback(async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await v2.deleteFile(projectId, deleteTarget.path);
+      const removed = deleteTarget.path;
+      setTabs((prev) => {
+        const next = prev.filter((t) => t.path !== removed && !t.path.startsWith(removed + "/"));
+        if (activePath === removed || activePath?.startsWith(removed + "/")) {
+          setActivePath(next[0]?.path ?? null);
+        }
+        return next;
+      });
+      await refreshTree([parentDirOf(removed)]);
+      success("Deleted", removed);
+      setDeleteTarget(null);
+    } catch (e) {
+      toastError("Could not delete", (e as Error).message);
+    } finally {
+      setDeleting(false);
+    }
+  }, [deleteTarget, projectId, activePath, refreshTree, success, toastError]);
+
+  const handleUpload = useCallback(
+    async (dir: string, files: FileList | File[]) => {
+      if (!files || files.length === 0) return;
+      setUploading(true);
+      try {
+        const res = await v2.uploadFiles(projectId, dir, files);
+        setExpanded((prev) => new Set([...prev, dir]));
+        await refreshTree([dir]);
+        success(
+          "Uploaded",
+          res.uploaded.length === 1 ? res.uploaded[0] : `${res.uploaded.length} files uploaded`,
+        );
+        if (res.uploaded.length === 1) {
+          void openFile(res.uploaded[0]);
+        }
+      } catch (e) {
+        toastError("Upload failed", (e as Error).message);
+      } finally {
+        setUploading(false);
+      }
+    },
+    [projectId, refreshTree, success, toastError, openFile],
+  );
+
+  // Global keyboard shortcuts inside the Files view: Ctrl+P (Quick Open), Ctrl+Shift+F (Find in Files), Ctrl+S (Save)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setQuickOpenVisible(true);
+        setQuickQuery("");
+        setQuickIdx(0);
+        setTimeout(() => quickInputRef.current?.focus(), 0);
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSidebarMode("search");
+        setTimeout(() => contentInputRef.current?.focus(), 0);
+      } else if (mod && e.key.toLowerCase() === "s") {
+        if (activeTab && activeTab.kind === "text") {
+          e.preventDefault();
+          void saveTab(activeTab);
+        }
+      } else if (e.key === "Escape") {
+        if (quickOpenVisible) setQuickOpenVisible(false);
+        if (contextMenu) setContextMenu(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, saveTab, quickOpenVisible, contextMenu]);
+
+  // Dismiss context menu on outside click
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", onDown, true);
+    return () => window.removeEventListener("mousedown", onDown, true);
+  }, [contextMenu]);
+
+  // Debounced Quick Open filename search
+  useEffect(() => {
+    if (!quickOpenVisible) return;
+    let cancelled = false;
+    setQuickLoading(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await v2.searchFilesByName(projectId, quickQuery);
+        if (!cancelled) {
+          setQuickFiles(res.files);
+          setQuickIdx(0);
+        }
+      } catch {
+        if (!cancelled) setQuickFiles([]);
+      } finally {
+        if (!cancelled) setQuickLoading(false);
+      }
+    }, quickQuery ? 120 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [quickOpenVisible, quickQuery, projectId]);
+
+  // Debounced Find in Files content search
+  useEffect(() => {
+    if (sidebarMode !== "search") return;
+    const q = contentQuery.trim();
+    if (!q) {
+      setContentMatches([]);
+      setContentTruncated(false);
+      setContentSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setContentSearching(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await v2.searchFilesByContent(projectId, q, contentCase);
+        if (!cancelled) {
+          setContentMatches(res.matches);
+          setContentTruncated(res.truncated);
+        }
+      } catch {
+        if (!cancelled) setContentMatches([]);
+      } finally {
+        if (!cancelled) setContentSearching(false);
+      }
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sidebarMode, contentQuery, contentCase, projectId]);
+
+  // Group content search matches by file
+  const groupedMatches = useMemo(() => {
+    const map = new Map<string, FileContentMatch[]>();
+    for (const m of contentMatches) {
+      const list = map.get(m.path) ?? [];
+      list.push(m);
+      map.set(m.path, list);
+    }
+    return Array.from(map.entries());
+  }, [contentMatches]);
+
+  // Target folder for toolbar New File / New Folder / Upload buttons
+  const currentTargetDir = useMemo(() => {
+    if (!selectedPath) return "";
+    // Check if selectedPath is a known directory in cache
+    const parent = parentDirOf(selectedPath);
+    const entry = dirCache[parent]?.find((e) => e.path === selectedPath);
+    if (entry?.is_dir) return entry.path;
+    return parent;
+  }, [selectedPath, dirCache]);
+
+  const openTreeMenu = (e: React.MouseEvent, entry: FileEntry | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 216;
+    const menuH = entry ? (entry.is_dir ? 235 : 290) : 130;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+    setContextMenu({ x, y, entry });
+  };
+
+  const onDropOnDir = (e: DragEvent, targetDir: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragTargetDir(null);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void handleUpload(targetDir, e.dataTransfer.files);
+    }
+  };
+
+  // Recursive file tree renderer
+  const renderTreeNodes = (dirPath: string, depth: number) => {
+    const entries = (dirCache[dirPath] ?? []).filter(
+      (e) => showHidden || !e.name.startsWith("."),
+    );
+    const showInlineHere =
+      inlineEdit && (inlineEdit.mode === "new-file" || inlineEdit.mode === "new-folder") && inlineEdit.parentDir === dirPath;
+
+    return (
+      <>
+        {showInlineHere && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void commitInlineEdit();
+            }}
+            style={{ paddingLeft: `${depth * 14 + 10}px` }}
+            className="flex items-center gap-1.5 pr-2 py-1"
+          >
+            {inlineEdit.mode === "new-folder" ? (
+              <FolderPlus size={14} className="text-blue-400 shrink-0" />
+            ) : (
+              <FilePlus size={14} className="text-emerald-400 shrink-0" />
+            )}
+            <input
+              autoFocus
+              value={inlineEdit.value}
+              onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setInlineEdit(null);
+              }}
+              onBlur={() => {
+                if (!inlineEdit.value.trim()) setInlineEdit(null);
+              }}
+              placeholder={inlineEdit.mode === "new-folder" ? "folder name…" : "file name (e.g. App.tsx)…"}
+              className="h-6 min-w-0 flex-1 rounded border border-[var(--primary)] bg-[var(--background)] px-1.5 text-xs font-mono text-[var(--foreground)] focus:outline-none"
+            />
+          </form>
+        )}
+
+        {entries.map((entry) => {
+          const isExpanded = entry.is_dir && expanded.has(entry.path);
+          const isLoading = entry.is_dir && loadingDirs.has(entry.path);
+          const isRenaming = inlineEdit?.mode === "rename" && inlineEdit.targetPath === entry.path;
+          const isSelected = selectedPath === entry.path || activePath === entry.path;
+          const gitCode = !entry.is_dir ? gitFiles[entry.path] : undefined;
+          const gitStyle = gitCode ? GIT_STATUS_STYLE[gitCode] : undefined;
+          const hasDirtyChildren = entry.is_dir && dirtyFolderSet.has(entry.path);
+          const openTab = !entry.is_dir ? tabs.find((t) => t.path === entry.path) : undefined;
+          const tabDirty = openTab && openTab.kind === "text" && openTab.content !== openTab.originalContent;
+
+          if (isRenaming) {
+            return (
+              <form
+                key={entry.path}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void commitInlineEdit();
+                }}
+                style={{ paddingLeft: `${depth * 14 + 10}px` }}
+                className="flex items-center gap-1.5 pr-2 py-1"
+              >
+                {entry.is_dir ? (
+                  <Folder size={14} className="text-blue-400 shrink-0" />
+                ) : (
+                  fileIconFor(entry.name)
+                )}
+                <input
+                  autoFocus
+                  value={inlineEdit.value}
+                  onChange={(e) => setInlineEdit({ ...inlineEdit, value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setInlineEdit(null);
+                  }}
+                  onFocus={(e) => {
+                    const dot = e.currentTarget.value.lastIndexOf(".");
+                    e.currentTarget.setSelectionRange(0, dot > 0 ? dot : e.currentTarget.value.length);
+                  }}
+                  className="h-6 min-w-0 flex-1 rounded border border-[var(--primary)] bg-[var(--background)] px-1.5 text-xs font-mono text-[var(--foreground)] focus:outline-none"
+                />
+              </form>
+            );
+          }
+
+          return (
+            <div key={entry.path}>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => (entry.is_dir ? toggleFolder(entry.path) : void openFile(entry.path))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    if (entry.is_dir) toggleFolder(entry.path);
+                    else void openFile(entry.path);
+                  } else if (e.key === "F2" && entry.name !== ".git") {
+                    e.preventDefault();
+                    setInlineEdit({
+                      mode: "rename",
+                      parentDir: parentDirOf(entry.path),
+                      targetPath: entry.path,
+                      value: entry.name,
+                    });
+                  }
+                }}
+                onContextMenu={(e) => openTreeMenu(e, entry)}
+                onDragOver={(e) => {
+                  if (entry.is_dir) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragTargetDir(entry.path);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (entry.is_dir) onDropOnDir(e, entry.path);
+                }}
+                style={{ paddingLeft: `${depth * 14 + 8}px` }}
+                className={cn(
+                  "group flex items-center gap-1.5 pr-2 py-1 text-xs cursor-pointer select-none transition-colors",
+                  isSelected
+                    ? "bg-[var(--primary)]/14 text-[var(--foreground)]"
+                    : "text-[var(--foreground)]/90 hover:bg-[var(--card-hover)]",
+                  dragTargetDir === entry.path && "ring-1 ring-inset ring-blue-400 bg-blue-500/15",
+                )}
+              >
+                {entry.is_dir ? (
+                  <>
+                    <span className="w-3.5 flex items-center justify-center text-[var(--muted-foreground)] shrink-0">
+                      {isLoading ? (
+                        <RefreshCw size={10} className="animate-spin" />
+                      ) : isExpanded ? (
+                        <ChevronDown size={12} />
+                      ) : (
+                        <ChevronRight size={12} />
+                      )}
+                    </span>
+                    {isExpanded ? (
+                      <FolderOpen size={14} className="shrink-0 text-blue-400" />
+                    ) : (
+                      <Folder size={14} className="shrink-0 text-blue-400/90" />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="w-3.5 shrink-0" />
+                    {fileIconFor(entry.name)}
+                  </>
+                )}
+
+                <span
+                  className={cn(
+                    "truncate flex-1",
+                    entry.name.startsWith(".") && "text-[var(--muted-foreground)]",
+                    gitStyle && gitStyle.badge,
+                  )}
+                >
+                  {entry.name}
+                </span>
+
+                {tabDirty && (
+                  <span title="Unsaved changes" className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
+                )}
+                {hasDirtyChildren && !isExpanded && (
+                  <span title="Contains Git changes" className="h-1.5 w-1.5 rounded-full bg-amber-400/80 shrink-0" />
+                )}
+                {gitStyle && (
+                  <span
+                    title={gitStyle.title}
+                    className={cn("font-mono text-[10px] font-semibold shrink-0", gitStyle.badge)}
+                  >
+                    {gitStyle.text}
+                  </span>
+                )}
+                {!entry.is_dir && !gitStyle && (
+                  <span className="text-[10px] text-[var(--muted-foreground)]/70 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                    {formatSize(entry.size)}
+                  </span>
+                )}
+              </div>
+
+              {entry.is_dir && isExpanded && renderTreeNodes(entry.path, depth + 1)}
+            </div>
+          );
+        })}
+
+        {dirPath === "" && treeError && (
+          <div className="p-3 text-center space-y-2">
+            <p className="text-xs text-red-400">{treeError}</p>
+            <Button size="sm" variant="secondary" onClick={() => void loadDir("")}>
+              Retry
+            </Button>
+          </div>
+        )}
+
+        {dirPath === "" && !treeError && !loadingDirs.has("") && entries.length === 0 && !showInlineHere && (
+          <p className="px-3 py-6 text-center text-xs text-[var(--muted-foreground)]">
+            Empty project folder.
+          </p>
+        )}
+      </>
+    );
+  };
+
+  const handleBeforeMount: BeforeMount = useCallback((monaco) => {
+    monacoRef.current = monaco;
+    defineSldThemes(monaco);
+  }, []);
+
+  // Keep Monaco theme synced live whenever user toggles Dark / Light mode.
+  useEffect(() => {
+    if (monacoRef.current) {
+      monacoRef.current.editor.setTheme(editorTheme);
+    }
+  }, [editorTheme]);
+
+  // Drag left/right to resize the Explorer/Search sidebar smoothly.
+  const startSidebarResize = useCallback((ev: React.MouseEvent) => {
+    ev.preventDefault();
+    const startX = ev.clientX;
+    const startWidth = sidebarWidth;
+    setResizingSidebar(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    let latestWidth = startWidth;
+    const onMouseMove = (moveEv: MouseEvent) => {
+      const containerW = splitContainerRef.current?.clientWidth ?? 1200;
+      const maxAllowed = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.floor(containerW * 0.55)));
+      latestWidth = Math.max(MIN_SIDEBAR_WIDTH, Math.min(maxAllowed, startWidth + (moveEv.clientX - startX)));
+      setSidebarWidth(latestWidth);
+    };
+    const onMouseUp = () => {
+      setResizingSidebar(false);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latestWidth));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  }, [sidebarWidth]);
+
+  const handleEditorMount: OnMount = (editor, monaco) => {
+    monacoRef.current = monaco;
+    defineSldThemes(monaco);
+    monaco.editor.setTheme(editorTheme);
+    editorRef.current = editor;
+    editor.onDidChangeCursorPosition((ev) => {
+      setCursorPos({ line: ev.position.lineNumber, column: ev.position.column });
+    });
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      saveRef.current();
+    });
+    if (activeTab?.pendingReveal) {
+      const { line, column } = activeTab.pendingReveal;
+      editor.revealLineInCenter(line);
+      editor.setPosition({ lineNumber: line, column });
+      editor.focus();
+    }
+  };
+
+  const activeLineCount = useMemo(() => {
+    if (!activeTab || activeTab.kind !== "text") return 0;
+    if (!activeTab.content) return 0;
+    return activeTab.content.split("\n").length;
+  }, [activeTab]);
+
+  const activeGitCode = activeTab ? gitFiles[activeTab.path] : undefined;
+
+  return (
+    <div
+      className={cn(
+        "flex flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)]",
+        fullscreen ? "fixed inset-3 z-50 shadow-2xl" : "h-[660px]",
+      )}
+    >
+      {/* Hidden file upload input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) {
+            void handleUpload(uploadDirRef.current, e.target.files);
+          }
+          e.target.value = "";
+        }}
+      />
+
+      {/* Main Split Workspace: Sidebar + Resize Handle + Editor */}
+      <div ref={splitContainerRef} className="relative flex min-h-0 flex-1">
+        {/* Pointer shield while dragging resize handle so Monaco/iframes don't swallow mouse events */}
+        {resizingSidebar && <div className="fixed inset-0 z-40 cursor-col-resize" />}
+
+        {/* Left Sidebar: Explorer / Search */}
+        {!sidebarCollapsed && (
+          <div
+            style={{ width: `${sidebarWidth}px` }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (dragTargetDir === null) setDragTargetDir("");
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                setDragTargetDir(null);
+              }
+            }}
+            onDrop={(e) => onDropOnDir(e, "")}
+            className={cn(
+              "relative flex shrink-0 flex-col bg-[var(--background)]/40",
+              dragTargetDir === "" && "ring-2 ring-inset ring-blue-500/60",
+            )}
+          >
+          {/* Sidebar Mode & Action Bar */}
+          <div className="flex items-center justify-between gap-1 border-b border-[var(--border)] px-2 py-1.5">
+            <div className="flex items-center gap-0.5 rounded-lg bg-[var(--muted)]/60 p-0.5">
+              <button
+                type="button"
+                onClick={() => setSidebarMode("explorer")}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                  sidebarMode === "explorer"
+                    ? "bg-[var(--card)] text-[var(--foreground)] shadow-sm"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                )}
+              >
+                <Folder size={12} /> Explorer
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarMode("search");
+                  setTimeout(() => contentInputRef.current?.focus(), 0);
+                }}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                  sidebarMode === "search"
+                    ? "bg-[var(--card)] text-[var(--foreground)] shadow-sm"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                )}
+              >
+                <Search size={12} /> Search
+              </button>
+            </div>
+
+            {sidebarMode === "explorer" && (
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title={`New file in ${currentTargetDir || "root"}`}
+                  onClick={() => startInlineCreate("new-file", currentTargetDir)}
+                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <FilePlus size={13} />
+                </button>
+                <button
+                  type="button"
+                  title={`New folder in ${currentTargetDir || "root"}`}
+                  onClick={() => startInlineCreate("new-folder", currentTargetDir)}
+                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <FolderPlus size={13} />
+                </button>
+                <button
+                  type="button"
+                  title={`Upload files to ${currentTargetDir || "root"}`}
+                  onClick={() => {
+                    uploadDirRef.current = currentTargetDir;
+                    fileInputRef.current?.click();
+                  }}
+                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <Upload size={13} className={cn(uploading && "animate-pulse text-blue-400")} />
+                </button>
+                <button
+                  type="button"
+                  title={showHidden ? "Hide dotfiles" : "Show dotfiles"}
+                  onClick={() => setShowHidden((v) => !v)}
+                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+                </button>
+                <button
+                  type="button"
+                  title="Collapse all folders"
+                  onClick={() => setExpanded(new Set([""]))}
+                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <FolderMinus size={13} />
+                </button>
+                <button
+                  type="button"
+                  title="Refresh tree"
+                  onClick={() => void refreshTree()}
+                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <RefreshCw size={13} className={cn(loadingDirs.size > 0 && "animate-spin")} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {sidebarMode === "explorer" ? (
+            <>
+              {/* Quick Open trigger */}
+              <div className="border-b border-[var(--border)]/70 px-2 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickOpenVisible(true);
+                    setQuickQuery("");
+                    setQuickIdx(0);
+                    setTimeout(() => quickInputRef.current?.focus(), 0);
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] text-[var(--muted-foreground)] hover:border-blue-500/40 hover:text-[var(--foreground)] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <Search size={11} /> Quick open file…
+                  </span>
+                  <kbd className="rounded bg-[var(--muted)] px-1 py-0.5 font-mono text-[10px]">Ctrl+P</kbd>
+                </button>
+              </div>
+
+              {/* Scrollable Tree */}
+              <div
+                className="flex-1 overflow-y-auto py-1"
+                onContextMenu={(e) => openTreeMenu(e, null)}
+              >
+                {renderTreeNodes("", 0)}
+              </div>
+
+              {/* Drag-drop upload hint */}
+              {dragTargetDir !== null && (
+                <div className="pointer-events-none absolute inset-x-2 bottom-2 rounded-lg border border-blue-400/50 bg-blue-500/20 px-3 py-2 text-center text-xs font-medium text-blue-200 backdrop-blur-sm">
+                  Drop files to upload to <span className="font-mono">{dragTargetDir || "/"}</span>
+                </div>
+              )}
+            </>
+          ) : (
+            /* Find in Files Sidebar */
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="border-b border-[var(--border)] p-2 space-y-1.5">
+                <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1 focus-within:border-[var(--primary)]/60">
+                  <Search size={12} className="text-[var(--muted-foreground)] shrink-0" />
+                  <input
+                    ref={contentInputRef}
+                    value={contentQuery}
+                    onChange={(e) => setContentQuery(e.target.value)}
+                    placeholder="Search across files…"
+                    className="min-w-0 flex-1 bg-transparent text-xs text-[var(--foreground)] focus:outline-none"
+                  />
+                  {contentQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setContentQuery("")}
+                      className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title="Match case"
+                    onClick={() => setContentCase((v) => !v)}
+                    className={cn(
+                      "rounded px-1 py-0.5 font-mono text-[10px] font-semibold transition-colors",
+                      contentCase
+                        ? "bg-[var(--primary)] text-white"
+                        : "text-[var(--muted-foreground)] hover:bg-[var(--muted)]",
+                    )}
+                  >
+                    Aa
+                  </button>
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-[var(--muted-foreground)] px-0.5">
+                  <span>
+                    {contentSearching
+                      ? "Searching…"
+                      : contentQuery.trim()
+                        ? `${contentMatches.length} match${contentMatches.length === 1 ? "" : "es"} in ${groupedMatches.length} file${groupedMatches.length === 1 ? "" : "s"}${contentTruncated ? " (capped)" : ""}`
+                        : "Skips node_modules, vendor, .git"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-[var(--border)]/40">
+                {groupedMatches.map(([path, fileHits]) => (
+                  <div key={path} className="py-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void openFile(path, { line: fileHits[0].line, column: fileHits[0].column })}
+                      className="flex w-full items-center gap-1.5 px-2.5 py-1 text-left text-xs font-medium text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                    >
+                      {fileIconFor(baseName(path))}
+                      <span className="truncate flex-1" title={path}>
+                        {baseName(path)}
+                      </span>
+                      <span className="rounded-full bg-[var(--muted)] px-1.5 text-[10px] font-mono text-[var(--muted-foreground)]">
+                        {fileHits.length}
+                      </span>
+                    </button>
+                    {parentDirOf(path) && (
+                      <div className="px-7 pb-0.5 text-[10px] font-mono text-[var(--muted-foreground)] truncate">
+                        {parentDirOf(path)}
+                      </div>
+                    )}
+                    <div className="mt-0.5 space-y-0.5">
+                      {fileHits.slice(0, 12).map((hit, idx) => (
+                        <button
+                          key={`${hit.line}:${hit.column}:${idx}`}
+                          type="button"
+                          onClick={() => void openFile(path, { line: hit.line, column: hit.column })}
+                          className="flex w-full items-baseline gap-2 px-3 py-0.5 text-left font-mono text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--card-hover)] hover:text-[var(--foreground)]"
+                        >
+                          <span className="w-7 shrink-0 text-right text-[10px] text-blue-400/80">
+                            {hit.line}
+                          </span>
+                          <span className="truncate">{hit.text.trim()}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                {!contentSearching && contentQuery.trim() && contentMatches.length === 0 && (
+                  <p className="p-4 text-center text-xs text-[var(--muted-foreground)]">
+                    No matches found.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+          </div>
+        )}
+
+        {/* Draggable Vertical Resize Handle */}
+        {!sidebarCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+            title="Drag to resize sidebar (double-click to reset)"
+            onMouseDown={startSidebarResize}
+            onDoubleClick={() => {
+              setSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+              try {
+                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
+              } catch {
+                // Ignore
+              }
+            }}
+            className={cn(
+              "group relative z-10 w-1.5 -ml-0.5 shrink-0 cursor-col-resize flex items-center justify-center transition-colors",
+              resizingSidebar ? "bg-blue-500/40" : "hover:bg-blue-500/25",
+            )}
+          >
+            <div
+              className={cn(
+                "h-full w-px transition-colors",
+                resizingSidebar
+                  ? "bg-blue-400"
+                  : "bg-[var(--border)] group-hover:bg-blue-400/80",
+              )}
+            />
+          </div>
+        )}
+
+        {/* Right Pane: Tabs + Editor / Diff / Media Preview */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Open File Tabs Bar + Global Editor Controls */}
+          <div className="flex items-center justify-between gap-1 border-b border-[var(--border)] bg-[var(--background)]/30">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
+              className={cn(
+                "flex items-center justify-center px-2.5 py-2 border-r border-[var(--border)]/70 transition-colors shrink-0",
+                sidebarCollapsed
+                  ? "text-blue-400 hover:bg-[var(--card-hover)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+              )}
+            >
+              <PanelLeft size={14} />
+            </button>
+            <div className="flex min-w-0 flex-1 items-center overflow-x-auto">
+              {tabs.map((tab) => {
+                const isActive = tab.path === activeTab?.path;
+                const dirty = tab.kind === "text" && tab.content !== tab.originalContent;
+                return (
+                  <div
+                    key={tab.path}
+                    onClick={() => setActivePath(tab.path)}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        closeTab(tab.path);
+                      }
+                    }}
+                    title={tab.path}
+                    className={cn(
+                      "group flex items-center gap-1.5 border-r border-[var(--border)]/70 px-3 py-2 text-xs cursor-pointer shrink-0 max-w-[200px] transition-colors",
+                      isActive
+                        ? "bg-[var(--card)] text-[var(--foreground)] border-b-2 border-b-[var(--primary)]"
+                        : "text-[var(--muted-foreground)] hover:bg-[var(--card-hover)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    {fileIconFor(baseName(tab.path))}
+                    <span className="truncate font-mono text-[11px]">{baseName(tab.path)}</span>
+                    {dirty && <span className="h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.path);
+                      }}
+                      title="Close tab"
+                      className="ml-0.5 rounded p-0.5 opacity-60 hover:bg-[var(--muted)] hover:opacity-100"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+              {tabs.length === 0 && (
+                <span className="px-3 py-2 text-xs text-[var(--muted-foreground)]">
+                  No open files
+                </span>
+              )}
+            </div>
+
+            {/* Right-side editor utilities */}
+            <div className="flex items-center gap-1 px-2 py-1 shrink-0">
+              {activeTab && activeTab.kind === "text" && (
+                <>
+                  {isGitRepo && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleDiffForActive()}
+                      title={activeTab.diffMode ? "Exit Git diff view" : "Compare with Git HEAD"}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                        activeTab.diffMode
+                          ? "border-blue-500/50 bg-blue-500/15 text-blue-300"
+                          : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                      )}
+                    >
+                      <GitCompare size={12} />
+                      <span className="hidden xl:inline">Diff</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setWordWrap((v) => !v)}
+                    title={wordWrap ? "Disable word wrap" : "Enable word wrap"}
+                    className={cn(
+                      "p-1.5 rounded-md border transition-colors",
+                      wordWrap
+                        ? "border-blue-500/40 bg-blue-500/10 text-blue-300"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    <WrapText size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFontSize((s) => Math.max(10, s - 1))}
+                    title="Decrease font size"
+                    className="p-1.5 rounded-md border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <Minus size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFontSize((s) => Math.min(20, s + 1))}
+                    title="Increase font size"
+                    className="p-1.5 rounded-md border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <Plus size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMinimap((v) => !v)}
+                    title={minimap ? "Hide minimap" : "Show minimap"}
+                    className={cn(
+                      "px-1.5 py-1 rounded-md border text-[10px] font-mono transition-colors",
+                      minimap
+                        ? "border-blue-500/40 bg-blue-500/10 text-blue-300"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    Map
+                  </button>
+                </>
+              )}
+
+              {activeTab && (
+                <>
+                  <button
+                    type="button"
+                    title="Open this file in your configured IDE"
+                    onClick={() => {
+                      openFileInIDE(projectId, activeTab.path, cursorPos.line).catch((e) =>
+                        toastError("Could not open in IDE", (e as Error).message),
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+                  >
+                    <ExternalLink size={12} />
+                    <span className="hidden lg:inline">IDE</span>
+                  </button>
+                  <a
+                    href={v2.rawFileUrl(projectId, activeTab.path, true)}
+                    download={baseName(activeTab.path)}
+                    title="Download file"
+                    className="p-1.5 rounded-md border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+                  >
+                    <Download size={12} />
+                  </a>
+                </>
+              )}
+
+              {activeTab && activeTab.kind === "text" && (
+                <>
+                  {activeDirty && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setTabs((prev) =>
+                          prev.map((t) =>
+                            t.path === activeTab.path
+                              ? { ...t, content: t.originalContent, conflict: false }
+                              : t,
+                          ),
+                        )
+                      }
+                    >
+                      Discard
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={!activeDirty}
+                    loading={savingPath === activeTab.path}
+                    onClick={() => void saveTab(activeTab)}
+                  >
+                    <Save size={13} /> Save
+                  </Button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setFullscreen((v) => !v)}
+                title={fullscreen ? "Exit fullscreen" : "Expand fullscreen"}
+                className="p-1.5 rounded-md border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+              >
+                {fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              </button>
+            </div>
+          </div>
+
+          {/* Breadcrumb Sub-Bar for Active File */}
+          {activeTab && (
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 bg-[var(--background)]/20 px-3 py-1 text-[11px]">
+              <div className="flex min-w-0 items-center gap-1 font-mono text-[var(--muted-foreground)] overflow-x-auto">
+                <span className="text-[var(--foreground)]/70">{projectName || "project"}</span>
+                {activeTab.path.split("/").map((seg, i, arr) => {
+                  const isLast = i === arr.length - 1;
+                  return (
+                    <span key={i} className="inline-flex items-center gap-1 shrink-0">
+                      <ChevronRight size={11} className="opacity-50" />
+                      <span className={cn(isLast && "text-[var(--foreground)] font-medium")}>{seg}</span>
+                    </span>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (await copyText(activeTab.path)) {
+                    setCopiedPath(true);
+                    setTimeout(() => setCopiedPath(false), 1500);
+                  }
+                }}
+                title="Copy relative path"
+                className="inline-flex items-center gap-1 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+              >
+                {copiedPath ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                {copiedPath ? "Copied" : "Copy path"}
+              </button>
+            </div>
+          )}
+
+          {/* Conflict Warning Banner */}
+          {activeTab?.conflict && (
+            <div className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle size={14} /> This file changed on disk since you opened it.
+              </span>
+              <span className="flex gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void openFile(activeTab.path, { forceReload: true })}
+                >
+                  Reload from disk
+                </Button>
+                <Button size="sm" variant="danger" onClick={() => void saveTab(activeTab, true)}>
+                  Overwrite disk
+                </Button>
+              </span>
+            </div>
+          )}
+
+          {/* Active Editor / Diff / Preview Surface */}
+          <div className="relative min-h-0 flex-1 bg-[var(--background)]/20">
+            {!activeTab ? (
+              <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)]/60 p-4">
+                  <Sparkles size={24} className="text-blue-400" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-[var(--foreground)]">Project Files Explorer</p>
+                  <p className="text-xs text-[var(--muted-foreground)] max-w-sm">
+                    Select a file from the tree, right-click to create/rename/delete, drag-and-drop to upload, or use shortcuts below.
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs text-[var(--muted-foreground)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickOpenVisible(true);
+                      setQuickQuery("");
+                      setTimeout(() => quickInputRef.current?.focus(), 0);
+                    }}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 hover:border-blue-500/40 hover:text-[var(--foreground)] transition-colors"
+                  >
+                    <span>Quick Open</span>
+                    <kbd className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10px]">Ctrl+P</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSidebarMode("search");
+                      setTimeout(() => contentInputRef.current?.focus(), 0);
+                    }}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 hover:border-blue-500/40 hover:text-[var(--foreground)] transition-colors"
+                  >
+                    <span>Find in Files</span>
+                    <kbd className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10px]">Ctrl+Shift+F</kbd>
+                  </button>
+                </div>
+              </div>
+            ) : activeTab.loading ? (
+              <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--muted-foreground)]">
+                <RefreshCw size={14} className="animate-spin" /> Loading {activeTab.path}…
+              </div>
+            ) : activeTab.error ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <AlertTriangle size={22} className="text-red-400" />
+                <p className="text-sm text-red-400 max-w-md">{activeTab.error}</p>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="secondary" onClick={() => void openFile(activeTab.path, { forceReload: true })}>
+                    Retry
+                  </Button>
+                  <a
+                    href={v2.rawFileUrl(projectId, activeTab.path, true)}
+                    download={baseName(activeTab.path)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs hover:bg-[var(--card-hover)]"
+                  >
+                    <Download size={13} /> Download file
+                  </a>
+                </div>
+              </div>
+            ) : activeTab.kind === "image" ? (
+              <div className="flex h-full flex-col">
+                <div className="flex items-center justify-between border-b border-[var(--border)]/60 px-3 py-1.5 text-xs text-[var(--muted-foreground)]">
+                  <span>
+                    Image preview {imageDims ? `· ${imageDims.w} × ${imageDims.h}px` : ""}{" "}
+                    {activeTab.size > 0 ? `· ${formatSize(activeTab.size)}` : ""}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {(["fit", 100, 150, 200] as const).map((z) => (
+                      <button
+                        key={String(z)}
+                        type="button"
+                        onClick={() => setImageZoom(z)}
+                        className={cn(
+                          "rounded px-2 py-0.5 text-[11px] font-mono transition-colors",
+                          imageZoom === z
+                            ? "bg-[var(--primary)] text-white"
+                            : "hover:bg-[var(--muted)]",
+                        )}
+                      >
+                        {z === "fit" ? "Fit" : `${z}%`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div
+                  className="flex flex-1 items-center justify-center overflow-auto p-6"
+                  style={{
+                    backgroundImage:
+                      "linear-gradient(45deg, rgba(148,163,184,0.08) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.08) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.08) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.08) 75%)",
+                    backgroundSize: "16px 16px",
+                    backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
+                  }}
+                >
+                  <img
+                    src={v2.rawFileUrl(projectId, activeTab.path)}
+                    alt={activeTab.path}
+                    onLoad={(e) =>
+                      setImageDims({
+                        w: e.currentTarget.naturalWidth,
+                        h: e.currentTarget.naturalHeight,
+                      })
+                    }
+                    style={
+                      imageZoom === "fit"
+                        ? undefined
+                        : { width: `${imageZoom}%`, maxWidth: "none", maxHeight: "none" }
+                    }
+                    className={cn(
+                      "rounded shadow-lg",
+                      imageZoom === "fit" && "max-h-full max-w-full object-contain",
+                    )}
+                  />
+                </div>
+              </div>
+            ) : activeTab.kind === "pdf" ? (
+              <iframe
+                src={v2.rawFileUrl(projectId, activeTab.path)}
+                title={activeTab.path}
+                sandbox=""
+                className="h-full w-full border-0 bg-white"
+              />
+            ) : activeTab.kind === "binary" ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)]/60 p-4">
+                  <File size={26} className="text-[var(--muted-foreground)]" />
+                </div>
+                <p className="font-mono text-sm text-[var(--foreground)]">{activeTab.path}</p>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  Binary file{activeTab.size > 0 ? ` · ${formatSize(activeTab.size)}` : ""}
+                  {activeTab.modTime ? ` · modified ${formatRelativeTime(activeTab.modTime)}` : ""}
+                </p>
+                <a
+                  href={v2.rawFileUrl(projectId, activeTab.path, true)}
+                  download={baseName(activeTab.path)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-medium text-white hover:opacity-90 transition-opacity"
+                >
+                  <Download size={13} /> Download File
+                </a>
+              </div>
+            ) : activeTab.diffMode ? (
+              activeTab.diffLoading ? (
+                <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--muted-foreground)]">
+                  <RefreshCw size={14} className="animate-spin" /> Loading Git diff…
+                </div>
+              ) : (
+                <div className="flex h-full flex-col">
+                  <div className="flex items-center justify-between border-b border-[var(--border)]/60 bg-blue-500/5 px-3 py-1 text-[11px] text-blue-300">
+                    <span>
+                      Comparing <span className="font-mono">HEAD</span> vs working copy
+                      {activeTab.diffIsNew ? " (new/untracked file)" : ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void toggleDiffForActive()}
+                      className="text-xs underline hover:text-blue-200"
+                    >
+                      Back to Editor
+                    </button>
+                  </div>
+                  <div className="min-h-0 flex-1">
+                    <DiffEditor
+                      height="100%"
+                      theme={editorTheme}
+                      beforeMount={handleBeforeMount}
+                      language={languageFor(baseName(activeTab.path))}
+                      original={activeTab.diffOriginal ?? ""}
+                      modified={activeTab.content}
+                      options={{
+                        readOnly: true,
+                        renderSideBySide: true,
+                        fontSize,
+                        scrollBeyondLastLine: false,
+                        minimap: { enabled: false },
+                      }}
+                    />
+                  </div>
+                </div>
+              )
+            ) : (
+              <Editor
+                height="100%"
+                theme={editorTheme}
+                beforeMount={handleBeforeMount}
+                path={activeTab.path}
+                language={languageFor(baseName(activeTab.path))}
+                value={activeTab.content}
+                onMount={handleEditorMount}
+                onChange={(val) => {
+                  const nextVal = val ?? "";
+                  setTabs((prev) =>
+                    prev.map((t) => (t.path === activeTab.path ? { ...t, content: nextVal } : t)),
+                  );
+                }}
+                options={{
+                  minimap: { enabled: minimap },
+                  fontSize,
+                  wordWrap: wordWrap ? "on" : "off",
+                  scrollBeyondLastLine: false,
+                  smoothScrolling: true,
+                  tabSize: 2,
+                  automaticLayout: true,
+                  bracketPairColorization: { enabled: true },
+                  guides: { indentation: true },
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom IDE Status Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--background)]/60 px-3 py-1 text-[11px] text-[var(--muted-foreground)]">
+        <div className="flex items-center gap-3">
+          {activeTab ? (
+            <>
+              <span className="font-mono text-[var(--foreground)]/80">
+                {activeTab.kind === "text" ? languageFor(baseName(activeTab.path)) : activeTab.kind}
+              </span>
+              {activeTab.kind === "text" && (
+                <>
+                  <span>
+                    Ln {cursorPos.line}, Col {cursorPos.column}
+                  </span>
+                  <span>{activeLineCount} lines</span>
+                </>
+              )}
+              {activeTab.size > 0 && <span>{formatSize(activeTab.size)}</span>}
+              {activeTab.modTime && (
+                <span className="hidden sm:inline">{formatRelativeTime(activeTab.modTime)}</span>
+              )}
+              {activeGitCode && GIT_STATUS_STYLE[activeGitCode] && (
+                <span className={cn("font-mono font-medium", GIT_STATUS_STYLE[activeGitCode].badge)}>
+                  Git: {GIT_STATUS_STYLE[activeGitCode].title}
+                </span>
+              )}
+            </>
+          ) : (
+            <span>Ready · drag files onto tree to upload</span>
+          )}
+        </div>
+        <div className="hidden md:flex items-center gap-3 font-mono text-[10px]">
+          <span>Ctrl+P Quick Open</span>
+          <span>Ctrl+Shift+F Find in Files</span>
+          <span>Ctrl+S Save</span>
+        </div>
+      </div>
+
+      {/* Tree Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-50 w-52 rounded-xl border border-[var(--border)] bg-[var(--card)]/98 backdrop-blur-md p-1.5 shadow-2xl text-xs"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const targetDir = contextMenu.entry
+                ? contextMenu.entry.is_dir
+                  ? contextMenu.entry.path
+                  : parentDirOf(contextMenu.entry.path)
+                : "";
+              setContextMenu(null);
+              startInlineCreate("new-file", targetDir);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+          >
+            <FilePlus size={13} className="text-emerald-400" /> New File
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const targetDir = contextMenu.entry
+                ? contextMenu.entry.is_dir
+                  ? contextMenu.entry.path
+                  : parentDirOf(contextMenu.entry.path)
+                : "";
+              setContextMenu(null);
+              startInlineCreate("new-folder", targetDir);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+          >
+            <FolderPlus size={13} className="text-blue-400" /> New Folder
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const targetDir = contextMenu.entry
+                ? contextMenu.entry.is_dir
+                  ? contextMenu.entry.path
+                  : parentDirOf(contextMenu.entry.path)
+                : "";
+              setContextMenu(null);
+              uploadDirRef.current = targetDir;
+              fileInputRef.current?.click();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+          >
+            <Upload size={13} className="text-[var(--muted-foreground)]" /> Upload Here…
+          </button>
+
+          {contextMenu.entry && (
+            <>
+              <div className="my-1 border-t border-[var(--border)]/70" />
+              {!contextMenu.entry.is_dir && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const entry = contextMenu.entry!;
+                      setContextMenu(null);
+                      openFileInIDE(projectId, entry.path).catch((e) =>
+                        toastError("Could not open in IDE", (e as Error).message),
+                      );
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                  >
+                    <ExternalLink size={13} className="text-blue-400" /> Open in IDE
+                  </button>
+                  {isGitRepo && gitFiles[contextMenu.entry.path] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const entry = contextMenu.entry!;
+                        setContextMenu(null);
+                        void openFile(entry.path, { diff: true });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                    >
+                      <GitCompare size={13} className="text-amber-400" /> Compare with HEAD
+                    </button>
+                  )}
+                  <a
+                    href={v2.rawFileUrl(projectId, contextMenu.entry.path, true)}
+                    download={contextMenu.entry.name}
+                    onClick={() => setContextMenu(null)}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                  >
+                    <Download size={13} className="text-[var(--muted-foreground)]" /> Download
+                  </a>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const p = contextMenu.entry!.path;
+                  setContextMenu(null);
+                  if (await copyText(p)) success("Copied path", p);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+              >
+                <Copy size={13} className="text-[var(--muted-foreground)]" /> Copy Path
+              </button>
+
+              {contextMenu.entry.name !== ".git" && !contextMenu.entry.path.startsWith(".git/") && (
+                <>
+                  <div className="my-1 border-t border-[var(--border)]/70" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const entry = contextMenu.entry!;
+                      setContextMenu(null);
+                      setInlineEdit({
+                        mode: "rename",
+                        parentDir: parentDirOf(entry.path),
+                        targetPath: entry.path,
+                        value: entry.name,
+                      });
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                  >
+                    <Pencil size={13} className="text-[var(--muted-foreground)]" /> Rename
+                  </button>
+                  {!contextMenu.entry.is_dir && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const entry = contextMenu.entry!;
+                        setContextMenu(null);
+                        void handleDuplicate(entry);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)]"
+                    >
+                      <Copy size={13} className="text-[var(--muted-foreground)]" /> Duplicate
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const entry = contextMenu.entry!;
+                      setContextMenu(null);
+                      setDeleteTarget(entry);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-400 hover:bg-red-500/10"
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Quick Open Modal (Ctrl+P) */}
+      {quickOpenVisible && (
+        <div
+          onClick={() => setQuickOpenVisible(false)}
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-24 px-4 backdrop-blur-[2px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl"
+          >
+            <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2.5">
+              <Search size={15} className="text-blue-400 shrink-0" />
+              <input
+                ref={quickInputRef}
+                value={quickQuery}
+                onChange={(e) => setQuickQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setQuickIdx((i) => (quickFiles.length > 0 ? (i + 1) % quickFiles.length : 0));
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setQuickIdx((i) =>
+                      quickFiles.length > 0 ? (i - 1 + quickFiles.length) % quickFiles.length : 0,
+                    );
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    const picked = quickFiles[quickIdx];
+                    if (picked) {
+                      setQuickOpenVisible(false);
+                      void openFile(picked.path);
+                    }
+                  } else if (e.key === "Escape") {
+                    setQuickOpenVisible(false);
+                  }
+                }}
+                placeholder="Type a filename or path to open…"
+                className="flex-1 bg-transparent text-sm text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+              />
+              {quickLoading && <RefreshCw size={13} className="animate-spin text-[var(--muted-foreground)]" />}
+              <kbd className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                Esc
+              </kbd>
+            </div>
+            <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border)]/40">
+              {quickFiles.map((f, idx) => (
+                <button
+                  key={f.path}
+                  type="button"
+                  onMouseEnter={() => setQuickIdx(idx)}
+                  onClick={() => {
+                    setQuickOpenVisible(false);
+                    void openFile(f.path);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors",
+                    idx === quickIdx ? "bg-[var(--primary)]/14" : "hover:bg-[var(--card-hover)]",
+                  )}
+                >
+                  {fileIconFor(f.name)}
+                  <span className="font-mono text-xs font-medium text-[var(--foreground)] shrink-0">
+                    {f.name}
+                  </span>
+                  <span className="truncate font-mono text-[11px] text-[var(--muted-foreground)] flex-1">
+                    {parentDirOf(f.path)}
+                  </span>
+                  {gitFiles[f.path] && GIT_STATUS_STYLE[gitFiles[f.path]] && (
+                    <span
+                      className={cn(
+                        "font-mono text-[10px] font-semibold",
+                        GIT_STATUS_STYLE[gitFiles[f.path]].badge,
+                      )}
+                    >
+                      {GIT_STATUS_STYLE[gitFiles[f.path]].text}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-[var(--muted-foreground)] shrink-0">
+                    {formatSize(f.size)}
+                  </span>
+                </button>
+              ))}
+              {!quickLoading && quickFiles.length === 0 && (
+                <p className="p-6 text-center text-xs text-[var(--muted-foreground)]">
+                  No matching files.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        title={deleteTarget?.is_dir ? "Delete Folder" : "Delete File"}
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--foreground)]">
+            Are you sure you want to permanently delete{" "}
+            <span className="font-mono font-semibold text-red-400">{deleteTarget?.path}</span>
+            {deleteTarget?.is_dir ? " and everything inside it" : ""}?
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" disabled={deleting} onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button variant="danger" loading={deleting} onClick={() => void confirmDelete()}>
+              <Trash2 size={14} /> Delete
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+export default ProjectFiles;

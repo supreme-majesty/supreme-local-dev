@@ -1,13 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 )
 
 func projectID(t *testing.T, call func(method, path, body string) *httptest.ResponseRecorder, name string) string {
@@ -348,4 +353,135 @@ func keys(m map[string]ProjectView) []string {
 func q(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestProjectFilesOpsAndSearch(t *testing.T) {
+	ws := t.TempDir()
+	writeTree(t, ws, map[string]string{
+		"blog/.git/HEAD":              "ref: refs/heads/main\n",
+		"blog/index.html":             "<h1>Hello Supreme</h1>\n",
+		"blog/src/app.ts":             "export const greeting = 'Supreme Local Dev';\n",
+		"blog/logo.png":               "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+		"blog/node_modules/pkg/a.js":  "export const greeting = 'ignored';\n",
+		"blog/.sld/config.yaml":       "version: 2\napps:\n  web: {runtime: static}\n",
+	})
+	call := classicServer(t, ws, nil)
+	id := projectID(t, call, "blog")
+	base := "/api/v2/projects/" + id
+
+	// 1. mkdir nested + conflict + .git refusal
+	if rec := call("POST", base+"/files/mkdir", `{"path":"src/components/ui"}`); rec.Code != 200 {
+		t.Fatalf("mkdir: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("POST", base+"/files/mkdir", `{"path":"src/components/ui"}`); rec.Code != 409 {
+		t.Fatalf("duplicate mkdir should 409: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("POST", base+"/files/mkdir", `{"path":".git/hooks2"}`); rec.Code != 403 {
+		t.Fatalf("mkdir in .git should 403: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("POST", base+"/files/mkdir", `{"path":"../escape"}`); rec.Code != 400 {
+		t.Fatalf("mkdir outside should 400: %d %s", rec.Code, rec.Body)
+	}
+
+	// 2. duplicate file (auto copy name)
+	rec := call("POST", base+"/files/duplicate", `{"path":"src/app.ts"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"src/app copy.ts"`) {
+		t.Fatalf("duplicate: %d %s", rec.Code, rec.Body)
+	}
+
+	// 3. rename / move file + self-move refusal
+	if rec := call("POST", base+"/files/rename", `{"from":"src/app copy.ts","to":"src/components/ui/app2.ts"}`); rec.Code != 200 {
+		t.Fatalf("rename: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("POST", base+"/files/rename", `{"from":"src","to":"src/sub"}`); rec.Code != 400 {
+		t.Fatalf("rename folder into itself should 400: %d %s", rec.Code, rec.Body)
+	}
+
+	// 4. raw preview + download headers (sandbox CSP + nosniff)
+	rec = call("GET", base+"/file/raw?path=logo.png", "")
+	if rec.Code != 200 || rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Security-Policy") != "sandbox" {
+		t.Fatalf("raw preview headers: %d %+v", rec.Code, rec.Header())
+	}
+	rec = call("GET", base+"/file/raw?path=logo.png&download=1", "")
+	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("download headers: %d %+v", rec.Code, rec.Header())
+	}
+
+	// 5. search by name & content (skips node_modules and binary logo.png)
+	rec = call("GET", base+"/files/search?mode=name&q=app", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"src/app.ts"`) || strings.Contains(rec.Body.String(), "node_modules") {
+		t.Fatalf("name search: %d %s", rec.Code, rec.Body)
+	}
+	rec = call("GET", base+"/files/search?mode=content&q=supreme", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"src/app.ts"`) || !strings.Contains(rec.Body.String(), `"index.html"`) || strings.Contains(rec.Body.String(), "node_modules") {
+		t.Fatalf("content search: %d %s", rec.Code, rec.Body)
+	}
+
+	// 6. delete file & folder + refuse .git / root
+	if rec := call("DELETE", base+"/file?path=src/components/ui/app2.ts", ""); rec.Code != 200 {
+		t.Fatalf("delete file: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("DELETE", base+"/file?path=.git/HEAD", ""); rec.Code != 403 {
+		t.Fatalf("delete .git should 403: %d %s", rec.Code, rec.Body)
+	}
+	if rec := call("DELETE", base+"/file?path=", ""); rec.Code != 400 {
+		t.Fatalf("delete empty path should 400: %d %s", rec.Code, rec.Body)
+	}
+
+	// 7. git-status endpoint responds cleanly
+	rec = call("GET", base+"/files/git-status", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"is_git"`) {
+		t.Fatalf("git status: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestProjectFilesUpload(t *testing.T) {
+	ws := t.TempDir()
+	writeTree(t, ws, map[string]string{
+		"blog/.git/HEAD":        "x",
+		"blog/Dockerfile":       "FROM nginx:alpine\n",
+		"blog/assets/a.txt":     "ok",
+		"blog/.sld/config.yaml": "version: 2\napps:\n  web: {runtime: static}\n",
+	})
+	auth, token := newAuth(t)
+	srv := New(Options{Engine: &fakeEngine{}, Env: hostenv.Host(t.TempDir()), Auth: auth, Workspaces: []string{ws}, Version: "test"})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	h := auth.Middleware(mux)
+
+	listRec := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v2/projects", nil)
+	listReq.Host = "127.0.0.1:2025"
+	listReq.Header.Set("Authorization", "Bearer "+token)
+	h.ServeHTTP(listRec, listReq)
+	var list []ProjectView
+	_ = json.Unmarshal(listRec.Body.Bytes(), &list)
+	if len(list) == 0 {
+		t.Fatalf("no projects found: %s", listRec.Body)
+	}
+	id := list[0].ID
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("dir", "assets")
+	fw, err := mw.CreateFormFile("file", "uploaded.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("hello upload"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v2/projects/"+id+"/files/upload", &body)
+	req.Host = "127.0.0.1:2025"
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"assets/uploaded.txt"`) {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	got, err := os.ReadFile(filepath.Join(ws, "blog", "assets", "uploaded.txt"))
+	if err != nil || string(got) != "hello upload" {
+		t.Fatalf("uploaded file = %q, err = %v", got, err)
+	}
 }

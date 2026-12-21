@@ -5,13 +5,10 @@ import Editor from "@monaco-editor/react";
 import {
   AlertTriangle,
   ArrowLeft,
-  ChevronRight,
   Eye,
   EyeOff,
   ExternalLink,
-  File,
   FilePlus,
-  Folder,
   History,
   Mail,
   Play,
@@ -27,7 +24,6 @@ import {
   ApiError,
   v2,
   type EnvVar,
-  type FileContent,
   type JobView,
   type ProjectAction,
   type ProjectView,
@@ -67,6 +63,7 @@ import { useTheme } from "@/hooks/useTheme";
 import { cn } from "@/lib/utils";
 
 const WebShell = lazy(() => import("@/components/projects/WebShell"));
+const ProjectFiles = lazy(() => import("@/components/projects/ProjectFiles"));
 
 type Tab = "overview" | "tasks" | "workers" | "shell" | "database" | "config" | "files" | "env" | "logs";
 const TABS: readonly Tab[] = ["overview", "tasks", "workers", "shell", "database", "config", "files", "env", "logs"];
@@ -276,7 +273,19 @@ export default function ProjectDetail() {
           />
         </TabsContent>
         <TabsContent value="files" className="mt-4">
-          <FileBrowser projectId={project.id} onConfigSaved={refresh} />
+          <Suspense
+            fallback={
+              <div className="flex h-[660px] items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] text-xs text-[var(--muted-foreground)]">
+                Loading files explorer…
+              </div>
+            }
+          >
+            <ProjectFiles
+              projectId={project.id}
+              projectName={project.name}
+              onConfigSaved={refresh}
+            />
+          </Suspense>
         </TabsContent>
         <TabsContent value="env" className="mt-4">
           <EnvVaultCard projectId={project.id} onApplied={refresh} />
@@ -602,225 +611,12 @@ function ConfigEditor({
   );
 }
 
-// ---------------------------------------------------------------- files
-
-function languageFor(name: string): string {
-  const lower = name.toLowerCase();
-  if (lower.startsWith(".env")) return "ini";
-  if (lower === "dockerfile" || lower.endsWith(".dockerfile")) return "dockerfile";
-  const ext = lower.split(".").pop() ?? "";
-  const map: Record<string, string> = {
-    php: "php", js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
-    ts: "typescript", tsx: "typescript", json: "json", css: "css", scss: "scss", less: "less",
-    html: "html", htm: "html", vue: "html", svelte: "html", md: "markdown", sql: "sql",
-    yml: "yaml", yaml: "yaml", py: "python", rb: "ruby", go: "go", rs: "rust", java: "java",
-    sh: "shell", bash: "shell", xml: "xml", ini: "ini", toml: "ini", conf: "ini",
-  };
-  return map[ext] ?? "plaintext";
-}
+// ---------------------------------------------------------------- files helpers
 
 function formatSize(n: number) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function FileBrowser({ projectId, onConfigSaved }: { projectId: string; onConfigSaved: () => void }) {
-  const theme = useEditorTheme();
-  const { success, error: toastError } = useToast();
-  const [dir, setDir] = useState("");
-  const [open, setOpen] = useState<FileContent | null>(null);
-  const [openError, setOpenError] = useState("");
-  const [text, setText] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [conflict, setConflict] = useState(false);
-  const [newName, setNewName] = useState<string | null>(null);
-  const dirty = open !== null && text !== open.content;
-
-  const listing = useQuery({
-    queryKey: ["v2", "files", projectId, dir],
-    queryFn: () => v2.files(projectId, dir),
-  });
-
-  const openFile = async (path: string) => {
-    if (dirty && !confirmDiscard()) return;
-    setOpenError("");
-    setConflict(false);
-    try {
-      const f = await v2.readFile(projectId, path);
-      setOpen(f);
-      setText(f.content);
-    } catch (e) {
-      setOpen(null);
-      setOpenError(`${path}: ${(e as Error).message}`);
-    }
-  };
-
-  const save = useCallback(
-    async (force = false) => {
-      if (!open) return;
-      setSaving(true);
-      try {
-        const res = await v2.writeFile(projectId, open.path, text, force ? undefined : open.mod_time);
-        setOpen({ ...open, content: text, mod_time: res.mod_time ?? open.mod_time });
-        setConflict(false);
-        success("Saved", open.path);
-        if (open.path === ".sld/config.yaml") onConfigSaved();
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 409) setConflict(true);
-        else toastError("Could not save", (e as Error).message);
-      } finally {
-        setSaving(false);
-      }
-    },
-    [open, projectId, text, success, toastError, onConfigSaved],
-  );
-
-  const createFile = async () => {
-    const name = (newName ?? "").trim();
-    if (!name) return;
-    const path = dir ? `${dir}/${name}` : name;
-    try {
-      await v2.writeFile(projectId, path, "");
-      setNewName(null);
-      await listing.refetch();
-      openFile(path);
-    } catch (e) {
-      toastError("Could not create the file", (e as Error).message);
-    }
-  };
-
-  const crumbs = dir ? dir.split("/") : [];
-
-  return (
-    <div className="flex h-[620px] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--card)]">
-      <div className="flex w-72 flex-shrink-0 flex-col border-r border-[var(--border)]">
-        <div className="flex items-center gap-1 border-b border-[var(--border)] px-3 py-2 text-xs">
-          <button className="text-blue-400 hover:underline" onClick={() => setDir("")}>
-            root
-          </button>
-          {crumbs.map((c, i) => (
-            <span key={i} className="flex items-center gap-1 min-w-0">
-              <ChevronRight size={12} className="text-[var(--muted-foreground)]" />
-              <button className="truncate text-blue-400 hover:underline" onClick={() => setDir(crumbs.slice(0, i + 1).join("/"))}>
-                {c}
-              </button>
-            </span>
-          ))}
-          <span className="ml-auto flex gap-0.5">
-            <button title="New file" className="p-1 rounded hover:bg-[var(--card-hover)]" onClick={() => setNewName("")}>
-              <FilePlus size={14} />
-            </button>
-            <button title="Reload" className="p-1 rounded hover:bg-[var(--card-hover)]" onClick={() => listing.refetch()}>
-              <RefreshCw size={14} className={cn(listing.isFetching && "animate-spin")} />
-            </button>
-          </span>
-        </div>
-        {newName !== null && (
-          <form
-            className="flex gap-1 border-b border-[var(--border)] p-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              createFile();
-            }}
-          >
-            <input
-              autoFocus
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              onKeyDown={(e) => e.key === "Escape" && setNewName(null)}
-              placeholder="file name"
-              className="h-7 min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-xs text-[var(--foreground)]"
-            />
-            <Button size="sm" type="submit">
-              Create
-            </Button>
-          </form>
-        )}
-        <div className="flex-1 overflow-y-auto py-1 text-sm">
-          {listing.error && <p className="p-3 text-xs text-red-400">{(listing.error as Error).message}</p>}
-          {listing.data?.entries.map((e) => (
-            <button
-              key={e.path}
-              onClick={() => (e.is_dir ? setDir(e.path) : openFile(e.path))}
-              className={cn(
-                "flex w-full items-center gap-2 px-3 py-1 text-left hover:bg-[var(--card-hover)]",
-                open?.path === e.path && "bg-[var(--card-hover)] text-[var(--foreground)]",
-              )}
-            >
-              {e.is_dir ? (
-                <Folder size={14} className="flex-shrink-0 text-blue-400" />
-              ) : (
-                <File size={14} className="flex-shrink-0 text-[var(--muted-foreground)]" />
-              )}
-              <span className="truncate text-[var(--foreground)]">{e.name}</span>
-              {!e.is_dir && <span className="ml-auto text-[10px] text-[var(--muted-foreground)]">{formatSize(e.size)}</span>}
-            </button>
-          ))}
-          {listing.data && listing.data.entries.length === 0 && (
-            <p className="p-3 text-xs text-[var(--muted-foreground)]">Empty folder.</p>
-          )}
-        </div>
-      </div>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        {open ? (
-          <>
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-3 py-2">
-              <span className="truncate font-mono text-xs text-[var(--foreground)]">
-                {open.path}
-                {dirty && <span className="ml-2 text-amber-400">●</span>}
-              </span>
-              <div className="flex gap-1">
-                <Button size="sm" variant="ghost" disabled={!dirty} onClick={() => setText(open.content)}>
-                  Discard
-                </Button>
-                <Button size="sm" onClick={() => save()} disabled={!dirty} loading={saving}>
-                  <Save size={14} /> Save
-                </Button>
-              </div>
-            </div>
-            {conflict && (
-              <div className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-                This file changed on disk after you opened it.
-                <span className="flex gap-1">
-                  <Button size="sm" variant="secondary" onClick={() => openFile(open.path)}>
-                    Reload (lose my edits)
-                  </Button>
-                  <Button size="sm" variant="danger" onClick={() => save(true)}>
-                    Overwrite
-                  </Button>
-                </span>
-              </div>
-            )}
-            <div
-              className="flex-1"
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === "s") {
-                  e.preventDefault();
-                  if (dirty) save();
-                }
-              }}
-            >
-              <Editor
-                height="100%"
-                theme={theme}
-                path={open.path}
-                language={languageFor(open.path.split("/").pop() ?? "")}
-                value={text}
-                onChange={(v) => setText(v ?? "")}
-                options={{ minimap: { enabled: false }, fontSize: 13, scrollBeyondLastLine: false }}
-              />
-            </div>
-          </>
-        ) : (
-          <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-[var(--muted-foreground)]">
-            {openError ? <span className="text-red-400">{openError}</span> : "Choose a file to view or edit it."}
-          </div>
-        )}
-      </div>
-    </div>
-  );
 }
 
 function confirmDiscard() {

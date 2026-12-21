@@ -460,6 +460,30 @@ export interface FileContent {
   mod_time: string;
 }
 
+export interface FileNameMatch {
+  path: string;
+  name: string;
+  size: number;
+}
+
+export interface FileContentMatch {
+  path: string;
+  line: number;
+  column: number;
+  text: string;
+}
+
+export interface FileGitStatusResponse {
+  is_git: boolean;
+  files: Record<string, string>;
+}
+
+export interface FileDiffResponse {
+  path: string;
+  original: string;
+  is_new: boolean;
+}
+
 export interface EnvVar {
   key: string;
   value: string;
@@ -1037,6 +1061,62 @@ export const v2 = {
       method: "PUT",
       body: JSON.stringify({ path, content, mod_time: modTime }),
     }),
+  deleteFile: (id: string, path: string) =>
+    request<{ deleted: string }>(
+      `/projects/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`,
+      { method: "DELETE" },
+    ),
+  mkdir: (id: string, path: string) =>
+    request<{ path: string }>(`/projects/${encodeURIComponent(id)}/files/mkdir`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  renameFile: (id: string, from: string, to: string) =>
+    request<{ from: string; to: string }>(`/projects/${encodeURIComponent(id)}/files/rename`, {
+      method: "POST",
+      body: JSON.stringify({ from, to }),
+    }),
+  duplicateFile: (id: string, path: string, to?: string) =>
+    request<{ path: string }>(`/projects/${encodeURIComponent(id)}/files/duplicate`, {
+      method: "POST",
+      body: JSON.stringify(to ? { path, to } : { path }),
+    }),
+  async uploadFiles(id: string, dir: string, files: FileList | File[]): Promise<{ uploaded: string[] }> {
+    const form = new FormData();
+    form.set("dir", dir);
+    for (const f of Array.from(files)) {
+      form.append("file", f, f.name);
+    }
+    const res = await fetch(`/api/v2/projects/${encodeURIComponent(id)}/files/upload`, {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const body = (await res.json()) as { error?: string };
+        if (body.error) msg = body.error;
+      } catch {
+        // Ignore parse error
+      }
+      throw new ApiError(res.status, msg);
+    }
+    return (await res.json()) as { uploaded: string[] };
+  },
+  rawFileUrl: (id: string, path: string, download = false) =>
+    `/api/v2/projects/${encodeURIComponent(id)}/file/raw?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`,
+  searchFilesByName: (id: string, query: string) =>
+    request<{ mode: "name"; query: string; files: FileNameMatch[]; truncated: boolean }>(
+      `/projects/${encodeURIComponent(id)}/files/search?mode=name&q=${encodeURIComponent(query)}`,
+    ),
+  searchFilesByContent: (id: string, query: string, caseSensitive = false) =>
+    request<{ mode: "content"; query: string; matches: FileContentMatch[]; truncated: boolean }>(
+      `/projects/${encodeURIComponent(id)}/files/search?mode=content&q=${encodeURIComponent(query)}&case=${caseSensitive ? "1" : "0"}`,
+    ),
+  filesGitStatus: (id: string) =>
+    request<FileGitStatusResponse>(`/projects/${encodeURIComponent(id)}/files/git-status`),
+  fileDiff: (id: string, path: string) =>
+    request<FileDiffResponse>(`/projects/${encodeURIComponent(id)}/file/diff?path=${encodeURIComponent(path)}`),
   env: (id: string) => request<{ files: EnvFileView[]; known: string[] }>(`/projects/${encodeURIComponent(id)}/env`),
   saveEnv: (id: string, name: string, variables: EnvVar[]) =>
     request<{ saved: boolean }>(`/projects/${encodeURIComponent(id)}/env`, {
