@@ -58,6 +58,7 @@ import { ProjectBundleCard } from "@/components/projects/ProjectBundleCard";
 import { TimeTravelSnapshotsCard } from "@/components/projects/TimeTravelSnapshotsCard";
 import { BugReportCard } from "@/components/projects/BugReportCard";
 import { EnvProfilesBar } from "@/components/projects/EnvProfilesBar";
+import { OpenInEditorControl } from "@/components/EditorSelector";
 import { CaTrustNotice, HttpsSwitch } from "@/components/projects/HttpsCard";
 import { useSetHttps } from "@/hooks/use-https";
 import { usePlugins } from "@/hooks/use-daemon";
@@ -162,6 +163,9 @@ export default function ProjectDetail() {
           </p>
         </div>
         <div className="flex flex-wrap gap-1.5">
+          {project.path && (
+            <OpenInEditorControl projectPath={project.path} projectName={project.name} />
+          )}
           <Link
             to={`/mail?q=${encodeURIComponent(project.name)}`}
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)] border border-[var(--border)] transition-colors"

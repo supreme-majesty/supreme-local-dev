@@ -30,6 +30,7 @@ import { McpSettingsCard } from "@/components/settings/McpSettingsCard";
 import { DesktopCompanionCard } from "@/components/settings/DesktopCompanionCard";
 import { cn } from "@/lib/utils";
 import { ThemeSwitcher } from "@/components/ui/ThemeSwitcher";
+import { ManageEditorsModal } from "@/components/EditorSelector";
 import { useToast } from "@/hooks/useToast";
 
 function SettingsSection({
@@ -96,6 +97,7 @@ export default function Settings() {
   const { success, error: toastError } = useToast();
 
   const [savingEditor, setSavingEditor] = useState(false);
+  const [manageEditorsOpen, setManageEditorsOpen] = useState(false);
 
   const activeTld = sys?.tld || state?.tld || "localhost";
   const [tldInput, setTldInput] = useState(activeTld);
@@ -187,7 +189,41 @@ export default function Settings() {
             ))}
           </select>
         </SettingsRow>
+        <SettingsRow
+          label="Installed Editors & IDEs"
+          description="Control which editors appear in Project Details, Projects, and the Command Palette"
+        >
+          <div className="flex flex-wrap items-center justify-end gap-2 max-w-md">
+            <div className="flex flex-wrap justify-end gap-1">
+              {editors.slice(0, 5).map((ed) => (
+                <span
+                  key={ed.id}
+                  className="px-2 py-0.5 rounded-md text-xs bg-[var(--muted)] text-[var(--foreground)]"
+                >
+                  {ed.name}
+                </span>
+              ))}
+              {editors.length > 5 && (
+                <span className="px-2 py-0.5 rounded-md text-xs bg-[var(--muted)] text-[var(--muted-foreground)]">
+                  +{editors.length - 5} more
+                </span>
+              )}
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setManageEditorsOpen(true)}
+            >
+              Manage Editors
+            </Button>
+          </div>
+        </SettingsRow>
       </SettingsSection>
+
+      <ManageEditorsModal
+        isOpen={manageEditorsOpen}
+        onClose={() => setManageEditorsOpen(false)}
+      />
 
       {/* Persisted Automation & Auto-Sleep */}
       <AutomationSettings />

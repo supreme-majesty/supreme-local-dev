@@ -45,6 +45,7 @@ import { JobConsole } from "@/components/projects/JobConsole";
 import { ProfilesBar } from "@/components/projects/ProfilesBar";
 import { LogViewer } from "@/components/projects/LogViewer";
 import { ProjectTaggingUI } from "@/components/projects/ProjectTaggingUI";
+import { ManageEditorsModal } from "@/components/EditorSelector";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 
@@ -82,6 +83,7 @@ export default function ProjectsV2() {
   const [taggingProject, setTaggingProject] = useState<ProjectView | null>(null);
   const [editorProject, setEditorProject] = useState<ProjectView | null>(null);
   const [rememberEditor, setRememberEditor] = useState(false);
+  const [manageEditorsOpen, setManageEditorsOpen] = useState(false);
   const [ghostSource, setGhostSource] = useState<ProjectView | null>(null);
   const [ghostDiscard, setGhostDiscard] = useState<ProjectView | null>(null);
 
@@ -515,8 +517,26 @@ export default function ProjectsV2() {
               </button>
             ))}
           </div>
+          <div className="pt-2 border-t border-[var(--border)] flex justify-end">
+            <button
+              type="button"
+              onClick={() => {
+                setEditorProject(null);
+                setManageEditorsOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+            >
+              <SlidersHorizontal size={12} />
+              Manage installed editors…
+            </button>
+          </div>
         </div>
       </Modal>
+
+      <ManageEditorsModal
+        isOpen={manageEditorsOpen}
+        onClose={() => setManageEditorsOpen(false)}
+      />
 
       {/* Tags & Category Modal */}
       <Modal

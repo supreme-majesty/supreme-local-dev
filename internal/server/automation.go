@@ -56,14 +56,15 @@ func isValidEditorID(id string) bool {
 // omitted keep their value.
 func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		AutoSetup      *bool   `json:"auto_setup"`
-		RestoreRunning *bool   `json:"restore_running"`
-		AutostartAll   *bool   `json:"autostart_all"`
-		AutoSleep      *int    `json:"auto_sleep_minutes"`
-		AutoWake       *bool   `json:"auto_wake"`
-		DefaultEditor  *string `json:"default_editor"`
+		AutoSetup      *bool     `json:"auto_setup"`
+		RestoreRunning *bool     `json:"restore_running"`
+		AutostartAll   *bool     `json:"autostart_all"`
+		AutoSleep      *int      `json:"auto_sleep_minutes"`
+		AutoWake       *bool     `json:"auto_wake"`
+		DefaultEditor  *string   `json:"default_editor"`
+		EnabledEditors *[]string `json:"enabled_editors"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
@@ -78,6 +79,26 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		*req.DefaultEditor = ed
+	}
+	var normalizedEnabled []string
+	var enabledSet map[string]bool
+	if req.EnabledEditors != nil {
+		seen := make(map[string]bool, len(*req.EnabledEditors))
+		for _, raw := range *req.EnabledEditors {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			if !isValidEditorID(id) {
+				writeError(w, http.StatusBadRequest, "unknown editor id: "+id)
+				return
+			}
+			if !seen[id] {
+				seen[id] = true
+				normalizedEnabled = append(normalizedEnabled, id)
+			}
+		}
+		enabledSet = seen
 	}
 	updated, err := s.settings.Update(func(st *Settings) {
 		if req.AutoSetup != nil {
@@ -94,6 +115,12 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.AutoWake != nil {
 			st.AutoWake = *req.AutoWake
+		}
+		if req.EnabledEditors != nil {
+			st.EnabledEditors = normalizedEnabled
+			if len(normalizedEnabled) > 0 && st.DefaultEditor != "" && !enabledSet[st.DefaultEditor] {
+				st.DefaultEditor = ""
+			}
 		}
 		if req.DefaultEditor != nil {
 			st.DefaultEditor = *req.DefaultEditor
@@ -138,6 +165,10 @@ func (s *Server) handleAutostart(w http.ResponseWriter, r *http.Request) {
 // publicSettings is the settings as shown to the dashboard (without the
 // per-project bookkeeping maps).
 func publicSettings(st Settings) map[string]any {
+	enabled := st.EnabledEditors
+	if enabled == nil {
+		enabled = []string{}
+	}
 	return map[string]any{
 		"auto_setup":      st.AutoSetup,
 		"restore_running": st.RestoreRunning,
@@ -146,6 +177,7 @@ func publicSettings(st Settings) map[string]any {
 		"auto_sleep_minutes": st.AutoSleepMinutes,
 		"auto_wake":          st.AutoWake,
 		"default_editor":     st.DefaultEditor,
+		"enabled_editors":    enabled,
 	}
 }
 

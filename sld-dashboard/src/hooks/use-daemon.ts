@@ -315,11 +315,11 @@ export function useTogglePluginMutation() {
   });
 }
 
-export function useEditors() {
+export function useEditors(all = false) {
   return useQuery<Editor[]>({
-    queryKey: ["editors"],
+    queryKey: all ? ["editors", "all"] : ["editors"],
     queryFn: async () => {
-      const res = await api.getEditors();
+      const res = await api.getEditors(all);
       return res || [];
     },
   });

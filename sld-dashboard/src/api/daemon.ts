@@ -191,8 +191,10 @@ export interface QueryResult {
 export interface Editor {
   id: string;
   name: string;
-  bin: string;
-  icon: string;
+  bin?: string;
+  icon?: string;
+  enabled?: boolean;
+  detected?: boolean;
 }
 
 export interface FileInfo {
@@ -633,8 +635,8 @@ class DaemonApi {
     });
   }
 
-  async getEditors(): Promise<Editor[]> {
-    const res = await this.request<Editor[]>("/system/editors");
+  async getEditors(all = false): Promise<Editor[]> {
+    const res = await this.request<Editor[]>(all ? "/system/editors?all=1" : "/system/editors");
     return res || [];
   }
 

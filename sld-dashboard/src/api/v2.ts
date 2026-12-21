@@ -83,6 +83,8 @@ export interface AutomationSettings {
   traffic_watch?: boolean;
   /** Preferred code editor ID (empty = ask every time). */
   default_editor?: string;
+  /** Editors installed on this machine (empty = auto-detect / full catalog). */
+  enabled_editors?: string[];
 }
 
 export interface DiskCategory {

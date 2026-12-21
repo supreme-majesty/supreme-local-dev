@@ -5,15 +5,20 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
 
 // Editors are opened through their URL schemes: the browser hands the link to
-// the editor installed on the developer's machine. SLD runs in a container and
-// cannot start programs on the host itself.
+// the editor installed on the developer's machine. SLD often runs in a container
+// and cannot inspect or start programs on the host itself, so users can also
+// configure which editors are installed via Settings (enabled_editors) or
+// SLD_EDITORS, while native host runs auto-detect installed IDEs.
 
 type editorScheme struct {
 	ID   string `json:"id"`
@@ -23,6 +28,20 @@ type editorScheme struct {
 	build func(path string) string
 	// wsl builds a link for a folder inside a WSL distribution, if supported.
 	wsl func(distro, path string) string
+	// bins lists CLI executable names checked during native host auto-detection.
+	bins []string
+	// appHints lists macOS .app names or Windows/JetBrains folder prefixes.
+	macApps    []string
+	winPaths   []string
+	jetbrains  string
+	lineStyle  string // "query" (&line=) vs default "colon" (:line)
+}
+
+type editorView struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Enabled  bool   `json:"enabled"`
+	Detected bool   `json:"detected,omitempty"`
 }
 
 func fileURL(scheme string) func(string) string {
@@ -40,18 +59,133 @@ func jetbrains(scheme string) func(string) string {
 }
 
 var editorSchemes = []editorScheme{
-	{ID: "vscode", Name: "Visual Studio Code", build: fileURL("vscode"), wsl: remoteWSL("vscode")},
-	{ID: "cursor", Name: "Cursor", build: fileURL("cursor"), wsl: remoteWSL("cursor")},
-	{ID: "windsurf", Name: "Windsurf", build: fileURL("windsurf"), wsl: remoteWSL("windsurf")},
-	{ID: "vscodium", Name: "VSCodium", build: fileURL("vscodium")},
-	{ID: "zed", Name: "Zed", build: fileURL("zed")},
-	{ID: "phpstorm", Name: "PhpStorm", build: jetbrains("phpstorm")},
-	{ID: "idea", Name: "IntelliJ IDEA", build: jetbrains("idea")},
-	{ID: "webstorm", Name: "WebStorm", build: jetbrains("webstorm")},
-	{ID: "pycharm", Name: "PyCharm", build: jetbrains("pycharm")},
-	{ID: "sublime", Name: "Sublime Text", build: func(p string) string {
-		return "subl://open?url=" + url.QueryEscape("file://"+slashPrefixed(p))
-	}},
+	{
+		ID: "antigravity", Name: "Antigravity",
+		build: fileURL("antigravity"), wsl: remoteWSL("antigravity"),
+		bins:     []string{"antigravity"},
+		macApps:  []string{"Antigravity.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\antigravity\Antigravity.exe`, `%ProgramFiles%\Antigravity\Antigravity.exe`},
+	},
+	{
+		ID: "antigravity-ide", Name: "Antigravity IDE",
+		build: fileURL("antigravity-ide"), wsl: remoteWSL("antigravity-ide"),
+		bins:     []string{"antigravity-ide"},
+		macApps:  []string{"Antigravity IDE.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\Antigravity IDE\Antigravity IDE.exe`, `%ProgramFiles%\Antigravity IDE\Antigravity IDE.exe`},
+	},
+	{
+		ID: "vscode", Name: "Visual Studio Code",
+		build: fileURL("vscode"), wsl: remoteWSL("vscode"),
+		bins:     []string{"code"},
+		macApps:  []string{"Visual Studio Code.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe`, `%ProgramFiles%\Microsoft VS Code\Code.exe`},
+	},
+	{
+		ID: "vscode-insiders", Name: "VS Code Insiders",
+		build: fileURL("vscode-insiders"), wsl: remoteWSL("vscode-insiders"),
+		bins:     []string{"code-insiders"},
+		macApps:  []string{"Visual Studio Code - Insiders.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\Microsoft VS Code Insiders\Code - Insiders.exe`, `%ProgramFiles%\Microsoft VS Code Insiders\Code - Insiders.exe`},
+	},
+	{
+		ID: "cursor", Name: "Cursor",
+		build: fileURL("cursor"), wsl: remoteWSL("cursor"),
+		bins:     []string{"cursor"},
+		macApps:  []string{"Cursor.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\cursor\Cursor.exe`, `%ProgramFiles%\cursor\Cursor.exe`},
+	},
+	{
+		ID: "windsurf", Name: "Windsurf",
+		build: fileURL("windsurf"), wsl: remoteWSL("windsurf"),
+		bins:     []string{"windsurf"},
+		macApps:  []string{"Windsurf.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\Windsurf\Windsurf.exe`, `%ProgramFiles%\Windsurf\Windsurf.exe`},
+	},
+	{
+		ID: "trae", Name: "Trae",
+		build: fileURL("trae"), wsl: remoteWSL("trae"),
+		bins:     []string{"trae"},
+		macApps:  []string{"Trae.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\Trae\Trae.exe`, `%ProgramFiles%\Trae\Trae.exe`},
+	},
+	{
+		ID: "kiro", Name: "Kiro",
+		build: fileURL("kiro"), wsl: remoteWSL("kiro"),
+		bins:     []string{"kiro"},
+		macApps:  []string{"Kiro.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\Kiro\Kiro.exe`, `%ProgramFiles%\Kiro\Kiro.exe`},
+	},
+	{
+		ID: "vscodium", Name: "VSCodium",
+		build: fileURL("vscodium"), wsl: remoteWSL("vscodium"),
+		bins:     []string{"codium", "vscodium"},
+		macApps:  []string{"VSCodium.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\VSCodium\VSCodium.exe`, `%ProgramFiles%\VSCodium\VSCodium.exe`},
+	},
+	{
+		ID: "zed", Name: "Zed",
+		build: fileURL("zed"),
+		bins:     []string{"zed"},
+		macApps:  []string{"Zed.app"},
+		winPaths: []string{`%LOCALAPPDATA%\Programs\Zed\Zed.exe`, `%ProgramFiles%\Zed\Zed.exe`},
+	},
+	{
+		ID: "phpstorm", Name: "PhpStorm",
+		build: jetbrains("phpstorm"), lineStyle: "query",
+		bins: []string{"phpstorm"}, macApps: []string{"PhpStorm.app"}, jetbrains: "PhpStorm",
+	},
+	{
+		ID: "webstorm", Name: "WebStorm",
+		build: jetbrains("webstorm"), lineStyle: "query",
+		bins: []string{"webstorm"}, macApps: []string{"WebStorm.app"}, jetbrains: "WebStorm",
+	},
+	{
+		ID: "idea", Name: "IntelliJ IDEA",
+		build: jetbrains("idea"), lineStyle: "query",
+		bins: []string{"idea"}, macApps: []string{"IntelliJ IDEA.app", "IntelliJ IDEA CE.app", "IntelliJ IDEA Ultimate.app"}, jetbrains: "IntelliJ IDEA",
+	},
+	{
+		ID: "pycharm", Name: "PyCharm",
+		build: jetbrains("pycharm"), lineStyle: "query",
+		bins: []string{"pycharm"}, macApps: []string{"PyCharm.app", "PyCharm CE.app", "PyCharm Professional Edition.app"}, jetbrains: "PyCharm",
+	},
+	{
+		ID: "rubymine", Name: "RubyMine",
+		build: jetbrains("rubymine"), lineStyle: "query",
+		bins: []string{"rubymine"}, macApps: []string{"RubyMine.app"}, jetbrains: "RubyMine",
+	},
+	{
+		ID: "goland", Name: "GoLand",
+		build: jetbrains("goland"), lineStyle: "query",
+		bins: []string{"goland"}, macApps: []string{"GoLand.app"}, jetbrains: "GoLand",
+	},
+	{
+		ID: "datagrip", Name: "DataGrip",
+		build: jetbrains("datagrip"), lineStyle: "query",
+		bins: []string{"datagrip"}, macApps: []string{"DataGrip.app"}, jetbrains: "DataGrip",
+	},
+	{
+		ID: "android-studio", Name: "Android Studio",
+		build: jetbrains("android-studio"), lineStyle: "query",
+		bins:     []string{"studio", "android-studio"},
+		macApps:  []string{"Android Studio.app"},
+		winPaths: []string{`%ProgramFiles%\Android\Android Studio\bin\studio64.exe`},
+	},
+	{
+		ID: "fleet", Name: "JetBrains Fleet",
+		build: jetbrains("fleet"), lineStyle: "query",
+		bins: []string{"fleet"}, macApps: []string{"Fleet.app"}, jetbrains: "Fleet",
+	},
+	{
+		ID: "sublime", Name: "Sublime Text",
+		build: func(p string) string {
+			return "subl://open?url=" + url.QueryEscape("file://"+slashPrefixed(p))
+		},
+		lineStyle: "query",
+		bins:      []string{"subl", "sublime_text"},
+		macApps:   []string{"Sublime Text.app"},
+		winPaths:  []string{`%ProgramFiles%\Sublime Text\sublime_text.exe`, `%ProgramFiles%\Sublime Text 3\sublime_text.exe`},
+	},
 }
 
 // slashPrefixed returns p as a URL path: a leading slash and each segment
@@ -95,19 +229,187 @@ func editorLinkWithLine(ed editorScheme, hostPath string, line int) string {
 		link = ed.build(p)
 	}
 	if line > 0 {
-		switch ed.ID {
-		case "phpstorm", "idea", "webstorm", "pycharm", "sublime":
+		if ed.lineStyle == "query" {
 			link += "&line=" + strconv.Itoa(line)
-		default:
+		} else {
 			link += ":" + strconv.Itoa(line)
 		}
 	}
 	return link
 }
 
-// handleEditors lists editors: GET /api/system/editors.
-func (s *Server) handleEditors(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, editorSchemes)
+func parseEnvEditors(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		id := strings.ToLower(strings.TrimSpace(part))
+		if id == "" || seen[id] || !isValidEditorID(id) {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// detectInstalledEditors inspects the local machine for installed editors when
+// SLD runs natively outside a container.
+func detectInstalledEditors() map[string]bool {
+	found := make(map[string]bool)
+	home, _ := os.UserHomeDir()
+	for _, ed := range editorSchemes {
+		if isEditorInstalledLocally(ed, home) {
+			found[ed.ID] = true
+		}
+	}
+	return found
+}
+
+func isEditorInstalledLocally(ed editorScheme, home string) bool {
+	for _, b := range ed.bins {
+		if _, err := exec.LookPath(b); err == nil {
+			return true
+		}
+	}
+	switch runtime.GOOS {
+	case "windows":
+		localAppData := os.Getenv("LOCALAPPDATA")
+		programFiles := os.Getenv("ProgramFiles")
+		for _, tmpl := range ed.winPaths {
+			p := strings.ReplaceAll(tmpl, "%LOCALAPPDATA%", localAppData)
+			p = strings.ReplaceAll(p, "%ProgramFiles%", programFiles)
+			if p != "" && !strings.Contains(p, "%") {
+				if _, err := os.Stat(p); err == nil {
+					return true
+				}
+			}
+		}
+		if ed.jetbrains != "" {
+			for _, base := range []string{
+				filepath.Join(programFiles, "JetBrains"),
+				filepath.Join(localAppData, "Programs"),
+				filepath.Join(localAppData, "JetBrains", "Toolbox", "apps"),
+			} {
+				if base == "" {
+					continue
+				}
+				if matches, _ := filepath.Glob(filepath.Join(base, ed.jetbrains+"*")); len(matches) > 0 {
+					return true
+				}
+			}
+		}
+	case "darwin":
+		for _, app := range ed.macApps {
+			if _, err := os.Stat(filepath.Join("/Applications", app)); err == nil {
+				return true
+			}
+			if home != "" {
+				if _, err := os.Stat(filepath.Join(home, "Applications", app)); err == nil {
+					return true
+				}
+			}
+		}
+	case "linux":
+		if ed.jetbrains != "" && home != "" {
+			toolboxDir := filepath.Join(home, ".local", "share", "JetBrains", "Toolbox", "scripts")
+			for _, b := range ed.bins {
+				if _, err := os.Stat(filepath.Join(toolboxDir, b)); err == nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// resolveEditors computes the full catalog (with enabled/detected metadata)
+// and the filtered list of active editors for UI pickers.
+// Precedence:
+//  1. User-configured Settings.EnabledEditors (when non-empty)
+//  2. SLD_EDITORS environment variable (when non-empty)
+//  3. Native host auto-detection when not running inside a container
+//  4. Full catalog (fallback in containers before the user customizes it)
+func (s *Server) resolveEditors() (all []editorView, enabled []editorView) {
+	var detected map[string]bool
+	if s.opts.Env != nil && !s.opts.Env.InContainer() {
+		detected = detectInstalledEditors()
+	}
+
+	enabledSet := make(map[string]bool)
+	var customOrder []string
+	if s.settings != nil {
+		if configured := s.settings.Get().EnabledEditors; len(configured) > 0 {
+			for _, id := range configured {
+				if isValidEditorID(id) && !enabledSet[id] {
+					enabledSet[id] = true
+					customOrder = append(customOrder, id)
+				}
+			}
+		}
+	}
+	if len(enabledSet) == 0 {
+		if envIDs := parseEnvEditors(os.Getenv("SLD_EDITORS")); len(envIDs) > 0 {
+			for _, id := range envIDs {
+				enabledSet[id] = true
+				customOrder = append(customOrder, id)
+			}
+		}
+	}
+	if len(enabledSet) == 0 && len(detected) > 0 {
+		for id := range detected {
+			enabledSet[id] = true
+		}
+	}
+	if len(enabledSet) == 0 {
+		for _, ed := range editorSchemes {
+			enabledSet[ed.ID] = true
+		}
+	}
+
+	byID := make(map[string]editorView, len(editorSchemes))
+	all = make([]editorView, 0, len(editorSchemes))
+	for _, ed := range editorSchemes {
+		v := editorView{
+			ID:       ed.ID,
+			Name:     ed.Name,
+			Enabled:  enabledSet[ed.ID],
+			Detected: detected[ed.ID],
+		}
+		all = append(all, v)
+		byID[ed.ID] = v
+	}
+
+	if len(customOrder) > 0 {
+		enabled = make([]editorView, 0, len(customOrder))
+		for _, id := range customOrder {
+			if v, ok := byID[id]; ok {
+				enabled = append(enabled, v)
+			}
+		}
+	} else {
+		enabled = make([]editorView, 0, len(enabledSet))
+		for _, v := range all {
+			if v.Enabled {
+				enabled = append(enabled, v)
+			}
+		}
+	}
+	return all, enabled
+}
+
+// handleEditors lists editors: GET /api/system/editors (enabled only) or
+// GET /api/system/editors?all=1 (full catalog with enabled/detected flags).
+func (s *Server) handleEditors(w http.ResponseWriter, r *http.Request) {
+	all, enabled := s.resolveEditors()
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("all")))
+	if q == "1" || q == "true" {
+		writeJSON(w, http.StatusOK, all)
+		return
+	}
+	writeJSON(w, http.StatusOK, enabled)
 }
 
 // handleOpenEditor returns the link that opens a project folder or file:line in an editor:
@@ -146,10 +448,17 @@ func (s *Server) handleOpenEditor(w http.ResponseWriter, r *http.Request) {
 	if wantedEditor == "" && s.settings != nil {
 		wantedEditor = s.settings.Get().DefaultEditor
 	}
+	if wantedEditor == "" {
+		_, enabled := s.resolveEditors()
+		if len(enabled) > 0 {
+			wantedEditor = enabled[0].ID
+		}
+	}
 	ed := editorSchemes[0]
 	for _, e := range editorSchemes {
 		if e.ID == wantedEditor {
 			ed = e
+			break
 		}
 	}
 	hostPath := path

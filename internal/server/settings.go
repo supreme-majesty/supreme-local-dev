@@ -42,6 +42,10 @@ type Settings struct {
 	// DefaultEditor is the preferred editor ID (e.g. "vscode", "cursor") for
 	// one-click "Open in editor" on the Projects page ("" = ask every time).
 	DefaultEditor string `json:"default_editor,omitempty"`
+	// EnabledEditors limits which editors appear in SLD's pickers (useful when
+	// SLD runs inside Docker and cannot inspect programs installed on the host).
+	// Empty means auto-detect on native hosts or show the full catalog in Docker.
+	EnabledEditors []string `json:"enabled_editors,omitempty"`
 }
 
 // SiteMeta is how a project is labelled on the Sites page.
@@ -105,6 +109,7 @@ func (st *settingsStore) copyLocked() Settings {
 		c.SleepExempt[k] = v
 	}
 	c.Parked = append([]string(nil), st.s.Parked...)
+	c.EnabledEditors = append([]string(nil), st.s.EnabledEditors...)
 	c.SiteMeta = make(map[string]SiteMeta, len(st.s.SiteMeta))
 	for k, v := range st.s.SiteMeta {
 		c.SiteMeta[k] = SiteMeta{Tags: append([]string(nil), v.Tags...), Category: v.Category}
