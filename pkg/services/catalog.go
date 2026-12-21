@@ -23,9 +23,9 @@ var SystemDatabases = []string{
 
 var (
 	identPattern     = regexp.MustCompile(`(?i)^[\x60"'\[\]]*([A-Za-z0-9_]+)[\x60"'\[\]]*$`)
-	dropDatabaseRE   = regexp.MustCompile(`(?is)(?:^|;)\s*(?:DROP)\s+(?:DATABASE|SCHEMA)\s+(?:IF\s+EXISTS\s+)?([^\s;]+)`)
-	createDatabaseRE = regexp.MustCompile(`(?is)(?:^|;)\s*(?:CREATE)\s+(?:DATABASE|SCHEMA)\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s;]+)`)
-	alterDatabaseRE  = regexp.MustCompile(`(?is)(?:^|;)\s*ALTER\s+(?:DATABASE|SCHEMA)\s+([^\s;]+)`)
+	dropDatabaseRE   = regexp.MustCompile(`(?is)^DROP\s+(?:DATABASE|SCHEMA)\s+(?:IF\s+EXISTS\s+)?([^\s;]+)`)
+	createDatabaseRE = regexp.MustCompile(`(?is)^CREATE\s+(?:DATABASE|SCHEMA)\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s;]+)`)
+	alterDatabaseRE  = regexp.MustCompile(`(?is)^ALTER\s+(?:DATABASE|SCHEMA)\s+([^\s;]+)`)
 	renameToRE       = regexp.MustCompile(`(?is)\bRENAME\s+TO\s+([^\s;]+)`)
 )
 
@@ -63,29 +63,39 @@ func RejectSystemDatabase(name string) error {
 	return nil
 }
 
-// GuardCatalogSQL blocks CREATE/DROP/ALTER DATABASE against reserved names.
+// GuardCatalogSQL blocks CREATE/DROP/ALTER DATABASE (and ALTER DATABASE ... RENAME TO)
+// against reserved system catalogs across multi-statement scripts and comments,
+// without false-positiving on string literals or ALTER TABLE ... RENAME TO.
 func GuardCatalogSQL(query string) error {
 	if strings.TrimSpace(query) == "" {
 		return nil
 	}
-	for _, re := range []*regexp.Regexp{dropDatabaseRE, createDatabaseRE, alterDatabaseRE} {
-		matches := re.FindAllStringSubmatch(query, -1)
-		for _, m := range matches {
-			if len(m) < 2 {
-				continue
+	stmts, err := splitSQLStatementsFor(strings.NewReader(query), "mysql")
+	if err != nil {
+		stmts = []string{query}
+	}
+	for _, raw := range stmts {
+		stmt := stripLeadingSQLNoise(raw)
+		if stmt == "" {
+			continue
+		}
+		for _, re := range []*regexp.Regexp{dropDatabaseRE, createDatabaseRE} {
+			if m := re.FindStringSubmatch(stmt); len(m) >= 2 {
+				if err := RejectSystemDatabase(m[1]); err != nil {
+					return err
+				}
 			}
+		}
+		if m := alterDatabaseRE.FindStringSubmatch(stmt); len(m) >= 2 {
 			if err := RejectSystemDatabase(m[1]); err != nil {
 				return err
 			}
-		}
-	}
-	renameMatches := renameToRE.FindAllStringSubmatch(query, -1)
-	for _, m := range renameMatches {
-		if len(m) < 2 {
-			continue
-		}
-		if err := RejectSystemDatabase(m[1]); err != nil {
-			return err
+			// Only inspect RENAME TO when this statement is actually ALTER DATABASE/SCHEMA.
+			if rm := renameToRE.FindStringSubmatch(stmt); len(rm) >= 2 {
+				if err := RejectSystemDatabase(rm[1]); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

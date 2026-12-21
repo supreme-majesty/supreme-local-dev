@@ -73,6 +73,7 @@ type Server struct {
 
 	mu        sync.Mutex
 	projects  map[string]v2.ScanResult // project id -> last scan result
+	scanned   []v2.ScanResult          // deterministically ordered cache snapshot
 	scannedAt time.Time
 }
 
@@ -260,11 +261,9 @@ type ServiceRef struct {
 func (s *Server) scan(force bool) ([]v2.ScanResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !force && time.Since(s.scannedAt) < 10*time.Second && len(s.projects) > 0 {
-		out := make([]v2.ScanResult, 0, len(s.projects))
-		for _, p := range s.projects {
-			out = append(out, p)
-		}
+	if !force && !s.scannedAt.IsZero() && time.Since(s.scannedAt) < 10*time.Second {
+		out := make([]v2.ScanResult, len(s.scanned))
+		copy(out, s.scanned)
 		return out, nil
 	}
 	keep := s.keepProject() // only dockerized and parked/linked projects are detected
@@ -287,15 +286,20 @@ func (s *Server) scan(force bool) ([]v2.ScanResult, error) {
 		}
 		all = append(all, results...)
 	}
+	sort.Slice(all, func(i, j int) bool {
+		ni, nj := strings.ToLower(all[i].Name), strings.ToLower(all[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return all[i].Root < all[j].Root
+	})
 	s.projects = map[string]v2.ScanResult{}
-	normCtx, normCancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer normCancel()
 	for _, r := range all {
-		_, _, _, _ = s.ensureProjectEnvDB(normCtx, r.Root, r.Name, false)
 		if id, err := s.opts.Env.ProjectIdentity(r.Root); err == nil {
 			s.projects[id.ID] = r
 		}
 	}
+	s.scanned = append([]v2.ScanResult(nil), all...)
 	s.scannedAt = time.Now()
 	if s.settings.Get().AutoWake {
 		snapshot := append([]v2.ScanResult(nil), all...)
@@ -378,7 +382,7 @@ func (s *Server) view(ctx context.Context, r v2.ScanResult) ProjectView {
 
 func (s *Server) relFolder(root string) string {
 	for _, ws := range s.opts.Workspaces {
-		if rel, err := filepath.Rel(ws, root); err == nil && !strings.HasPrefix(rel, "..") {
+		if rel, err := filepath.Rel(ws, root); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return filepath.ToSlash(rel)
 		}
 	}
@@ -611,7 +615,15 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if f, ok := w.(http.Flusher); ok && follow {
 		out = flushWriter{w: w, f: f}
 	}
-	_, _ = stdcopy.StdCopy(out, out, reader)
+	isTTY := false
+	if info, err := s.opts.Engine.InspectContainer(r.Context(), target.ID); err == nil && info.Config != nil && info.Config.Tty {
+		isTTY = true
+	}
+	if isTTY {
+		_, _ = io.Copy(out, reader)
+	} else {
+		_, _ = stdcopy.StdCopy(out, out, reader)
+	}
 }
 
 type flushWriter struct {

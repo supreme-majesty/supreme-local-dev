@@ -192,9 +192,9 @@ cli=mysql
 command -v mariadb >/dev/null 2>&1 && cli=mariadb
 pw="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"
 user="${MYSQL_USER:-$MARIADB_USER}"
-"$cli" -u root -p"$pw" -e "CREATE DATABASE IF NOT EXISTS ` + "`testing`" + `;"
+"$cli" -u root -p"$pw" -e "CREATE DATABASE IF NOT EXISTS testing;"
 if [ -n "$user" ]; then
-    "$cli" -u root -p"$pw" -e "GRANT ALL PRIVILEGES ON ` + "`testing`" + `.* TO '${user}'@'%'; FLUSH PRIVILEGES;"
+    "$cli" -u root -p"$pw" -e "GRANT ALL PRIVILEGES ON testing.* TO '${user}'@'%'; FLUSH PRIVILEGES;"
 fi
 `
 

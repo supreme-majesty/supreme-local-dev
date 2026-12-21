@@ -3,12 +3,17 @@ package services
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 )
+
+// maxFallbackImportBytes caps decompressed SQL bytes read into memory when
+// falling back to Go-side SQL execution (CLI imports stream directly).
+const maxFallbackImportBytes = 256 << 20 // 256 MiB
 
 // openMaybeGzip opens a plain .sql file or transparently decompresses a gzipped .sql.gz file.
 func openMaybeGzip(path string) (io.ReadCloser, error) {
@@ -118,27 +123,35 @@ func buildPostgresCLIArgs(cfg ConnectionConfig, extraArgs ...string) (args []str
 	return args, env
 }
 
-// splitSQLStatements splits a SQL dump stream into individual executable statements.
-// Respects single/double/backtick quotes, backslash escapes, -- / # / /* */ comments, and DELIMITER changes.
+// splitSQLStatements splits a MySQL/MariaDB SQL stream into individual statements.
 func splitSQLStatements(r io.Reader) ([]string, error) {
-	data, err := io.ReadAll(r)
+	return splitSQLStatementsFor(r, "mysql")
+}
+
+// splitSQLStatementsFor splits a SQL stream into individual executable statements
+// using dialect-accurate lexing ("mysql" or "postgres").
+func splitSQLStatementsFor(r io.Reader, dialect string) ([]string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxFallbackImportBytes+1))
 	if err != nil {
 		return nil, err
 	}
+	if len(data) > maxFallbackImportBytes {
+		return nil, fmt.Errorf("SQL script exceeds %d MiB in-memory limit (use CLI import for larger dumps)", maxFallbackImportBytes>>20)
+	}
 
-	src := string(data)
-	// Strip UTF-8 BOM if present
-	src = strings.TrimPrefix(src, "\uFEFF")
+	isPG := strings.EqualFold(dialect, "postgres") || strings.EqualFold(dialect, "postgresql")
+	src := strings.TrimPrefix(string(data), "\uFEFF")
 
 	var stmts []string
 	var cur strings.Builder
 
 	delimiter := ";"
 	inSingle := false
+	singleEscape := false // true for MySQL strings or PostgreSQL E'...'
 	inDouble := false
 	inBacktick := false
 	inLineComment := false
-	inBlockComment := false
+	blockCommentDepth := 0
 	dollarTag := ""
 
 	i := 0
@@ -160,10 +173,15 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 			continue
 		}
 
-		if inBlockComment {
+		if blockCommentDepth > 0 {
+			if isPG && ch == '/' && i+1 < n && src[i+1] == '*' {
+				blockCommentDepth++
+				i += 2
+				continue
+			}
 			if ch == '*' && i+1 < n && src[i+1] == '/' {
-				inBlockComment = false
-				if cur.Len() > 0 {
+				blockCommentDepth--
+				if blockCommentDepth == 0 && cur.Len() > 0 {
 					cur.WriteByte(' ')
 				}
 				i += 2
@@ -187,9 +205,8 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 			continue
 		}
 
-		// Handle DELIMITER directive at line start when outside quotes
-		if atLineStart && !inSingle && !inDouble && !inBacktick {
-			// Skip leading spaces/tabs on the line
+		// Handle MySQL DELIMITER directive ONLY at statement start (empty buffer) outside quotes.
+		if !isPG && atLineStart && !inSingle && !inDouble && !inBacktick && strings.TrimSpace(cur.String()) == "" {
 			j := i
 			for j < n && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
 				j++
@@ -215,61 +232,126 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 
 		// Detect comments outside quotes
 		if !inSingle && !inDouble && !inBacktick {
-			if ch == '#' {
+			// '#' is a MySQL comment, NOT a PostgreSQL comment (PG uses # / #> / #>> for JSONB & bitwise ops).
+			if !isPG && ch == '#' {
 				inLineComment = true
 				i++
 				continue
 			}
-			if ch == '-' && i+1 < n && src[i+1] == '-' && (i+2 == n || src[i+2] == ' ' || src[i+2] == '\t' || src[i+2] == '\r' || src[i+2] == '\n') {
-				inLineComment = true
-				i += 2
-				continue
+			if ch == '-' && i+1 < n && src[i+1] == '-' {
+				if isPG || i+2 == n || src[i+2] == ' ' || src[i+2] == '\t' || src[i+2] == '\r' || src[i+2] == '\n' {
+					inLineComment = true
+					i += 2
+					continue
+				}
 			}
 			if ch == '/' && i+1 < n && src[i+1] == '*' {
 				// Preserve MySQL conditional comments /*!40101 ... */ except MariaDB sandbox directive /*M!999999\- ... */
-				if i+2 < n && src[i+2] == '!' {
+				if !isPG && i+2 < n && src[i+2] == '!' {
 					cur.WriteByte(ch)
 					i++
 					atLineStart = false
 					continue
 				}
-				inBlockComment = true
+				blockCommentDepth = 1
 				i += 2
 				continue
 			}
 		}
 
 		// Quote handling
-		if ch == '\\' && (inSingle || inDouble) && i+1 < n {
+		if inSingle {
+			if singleEscape && ch == '\\' && i+1 < n {
+				cur.WriteByte(ch)
+				cur.WriteByte(src[i+1])
+				i += 2
+				atLineStart = false
+				continue
+			}
+			if ch == '\'' {
+				// Doubled '' escapes a literal quote inside standard SQL strings.
+				if i+1 < n && src[i+1] == '\'' {
+					cur.WriteString("''")
+					i += 2
+					atLineStart = false
+					continue
+				}
+				inSingle = false
+				singleEscape = false
+			}
 			cur.WriteByte(ch)
-			cur.WriteByte(src[i+1])
-			i += 2
-			atLineStart = false
+			atLineStart = (ch == '\n')
+			i++
 			continue
 		}
-		if ch == '\'' && !inDouble && !inBacktick {
-			inSingle = !inSingle
+		if inDouble {
+			if !isPG && ch == '\\' && i+1 < n {
+				cur.WriteByte(ch)
+				cur.WriteByte(src[i+1])
+				i += 2
+				atLineStart = false
+				continue
+			}
+			if ch == '"' {
+				if i+1 < n && src[i+1] == '"' {
+					cur.WriteString(`""`)
+					i += 2
+					atLineStart = false
+					continue
+				}
+				inDouble = false
+			}
+			cur.WriteByte(ch)
+			atLineStart = (ch == '\n')
+			i++
+			continue
+		}
+		if inBacktick {
+			if ch == '`' {
+				if i+1 < n && src[i+1] == '`' {
+					cur.WriteString("``")
+					i += 2
+					atLineStart = false
+					continue
+				}
+				inBacktick = false
+			}
+			cur.WriteByte(ch)
+			atLineStart = (ch == '\n')
+			i++
+			continue
+		}
+
+		// Entering quotes (outside quotes)
+		if ch == '\'' {
+			inSingle = true
+			if isPG {
+				// Only E'...' / e'...' uses backslash escapes under standard_conforming_strings=on.
+				singleEscape = i > 0 && (src[i-1] == 'E' || src[i-1] == 'e') && (i == 1 || !isIdentChar(src[i-2]))
+			} else {
+				singleEscape = true
+			}
 			cur.WriteByte(ch)
 			i++
 			atLineStart = false
 			continue
 		}
-		if ch == '"' && !inSingle && !inBacktick {
-			inDouble = !inDouble
+		if ch == '"' {
+			inDouble = true
 			cur.WriteByte(ch)
 			i++
 			atLineStart = false
 			continue
 		}
-		if ch == '`' && !inSingle && !inDouble {
-			inBacktick = !inBacktick
+		if !isPG && ch == '`' {
+			inBacktick = true
 			cur.WriteByte(ch)
 			i++
 			atLineStart = false
 			continue
 		}
-		// PostgreSQL dollar-quoted string ($tag$...$tag$ or $$...$$) when delimiter is default ";"
-		if ch == '$' && !inSingle && !inDouble && !inBacktick && delimiter == ";" {
+		// PostgreSQL dollar-quoted string ($tag$...$tag$ or $$...$$) only when not inside an identifier.
+		if isPG && ch == '$' && (i == 0 || !isIdentChar(src[i-1])) {
 			if tag := matchDollarQuoteTag(src[i:]); tag != "" {
 				dollarTag = tag
 				cur.WriteString(tag)
@@ -280,7 +362,7 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 		}
 
 		// Delimiter match outside quotes
-		if !inSingle && !inDouble && !inBacktick && len(delimiter) > 0 && i+len(delimiter) <= n && src[i:i+len(delimiter)] == delimiter {
+		if len(delimiter) > 0 && i+len(delimiter) <= n && src[i:i+len(delimiter)] == delimiter {
 			s := strings.TrimSpace(cur.String())
 			if s != "" {
 				stmts = append(stmts, s)
@@ -303,6 +385,10 @@ func splitSQLStatements(r io.Reader) ([]string, error) {
 	return stmts, nil
 }
 
+func isIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
 // matchDollarQuoteTag checks if s starts with a PostgreSQL dollar-quote tag
 // such as "$$" or "$body$".
 func matchDollarQuoteTag(s string) string {
@@ -312,7 +398,6 @@ func matchDollarQuoteTag(s string) string {
 	if s[1] == '$' {
 		return "$$"
 	}
-	// First character of a named tag must be a letter or underscore.
 	c := s[1]
 	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
 		return ""
@@ -329,22 +414,36 @@ func matchDollarQuoteTag(s string) string {
 	return ""
 }
 
-// execSQLFileFallback executes SQL statements from a file directly over a *sql.DB connection
-// when native CLI clients (mysql / psql) are not installed on the host.
-func execSQLFileFallback(db *sql.DB, sqlFilePath string) error {
-	rc, err := openMaybeGzip(sqlFilePath)
+// execSQLFileFallback executes SQL statements from a file over a single pinned
+// *sql.Conn so session-scoped statements (SET FOREIGN_KEY_CHECKS=0, LOCK TABLES,
+// SET search_path) apply consistently across the dump.
+func execSQLFileFallback(db *sql.DB, filePath string) error {
+	return execSQLFileFallbackFor(db, filePath, "mysql")
+}
+
+func execSQLFileFallbackFor(db *sql.DB, filePath, dialect string) error {
+	rc, err := openMaybeGzip(filePath)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to open SQL file: %w", err)
 	}
 	defer rc.Close()
 
-	stmts, err := splitSQLStatements(rc)
+	stmts, err := splitSQLStatementsFor(rc, dialect)
 	if err != nil {
 		return fmt.Errorf("failed to parse SQL file: %w", err)
 	}
 
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to acquire DB connection: %w", err)
+	}
+	defer func() {
+		_ = conn.Close()
+	}()
+
 	for idx, stmt := range stmts {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			preview := stmt
 			if len(preview) > 120 {
 				preview = preview[:120] + "..."

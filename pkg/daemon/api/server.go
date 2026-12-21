@@ -326,7 +326,7 @@ func (s *Server) handleDBSources(w http.ResponseWriter, r *http.Request) {
 	sources := []map[string]interface{}{}
 
 	// 1. Default configured database (host / compose)
-	defaultDriver := d.DatabaseService.DriverName()
+	defaultDriver := d.DatabaseService.DefaultDriverName()
 	var defaultHost, defaultPort, defaultUser string
 	if defaultDriver == "postgres" {
 		defaultHost = services.PostgresHost()
@@ -373,10 +373,18 @@ func (s *Server) handleDBSources(w http.ResponseWriter, r *http.Request) {
 				if ti != tj {
 					return !ti
 				}
-				return strings.ToLower(running[i].Name) < strings.ToLower(running[j].Name)
+				ni, nj := strings.ToLower(running[i].Name), strings.ToLower(running[j].Name)
+				if ni != nj {
+					return ni < nj
+				}
+				return running[i].ID < running[j].ID
 			})
 			sort.Slice(stopped, func(i, j int) bool {
-				return strings.ToLower(stopped[i].Name) < strings.ToLower(stopped[j].Name)
+				ni, nj := strings.ToLower(stopped[i].Name), strings.ToLower(stopped[j].Name)
+				if ni != nj {
+					return ni < nj
+				}
+				return stopped[i].ID < stopped[j].ID
 			})
 			for _, db := range append(running, stopped...) {
 				sources = append(sources, map[string]interface{}{
@@ -465,6 +473,11 @@ func (s *Server) handleDBTarget(w http.ResponseWriter, r *http.Request) {
 				req.Password = found.Password
 			}
 		}
+	}
+
+	if found == nil && req.Host == "" {
+		jsonResponse(w, ErrorResponse{Error: fmt.Sprintf("database target %q was not found (container may have been stopped or recreated)", req.ID)}, 404)
+		return
 	}
 
 	cfg := services.ConnectionConfig{
@@ -566,7 +579,7 @@ func (s *Server) handleDBCatalog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Track whether any running Docker DB already binds host 127.0.0.1:<defaultPort> to avoid duplicating "default"
-	defaultDriver := d.DatabaseService.DriverName()
+	defaultDriver := d.DatabaseService.DefaultDriverName()
 	defaultHost := services.MySQLHost()
 	defaultPort := services.MySQLPort()
 	defaultCfg := services.ConnectionConfig{}
@@ -577,7 +590,7 @@ func (s *Server) handleDBCatalog(w http.ResponseWriter, r *http.Request) {
 
 	dockerOwnsDefaultPort := false
 	for _, db := range discovered {
-		if db.Status == "running" && db.Host == "127.0.0.1" && db.Port == defaultPort && defaultHost == "127.0.0.1" {
+		if db.Status == "running" && db.HasPublicPort && db.Driver == defaultDriver && db.Host == "127.0.0.1" && db.Port == defaultPort && defaultHost == "127.0.0.1" {
 			dockerOwnsDefaultPort = true
 			break
 		}
@@ -643,6 +656,27 @@ func (s *Server) handleDBCatalog(w http.ResponseWriter, r *http.Request) {
 				if resolvedPort != "" {
 					port = resolvedPort
 				}
+			}
+
+			if host == "" {
+				if target.Database != "" && !services.IsSystemDatabase(target.Database) {
+					mu.Lock()
+					catalog = append(catalog, services.CatalogDatabase{
+						Name:          target.Database,
+						Tables:        0,
+						SourceID:      target.ID,
+						SourceName:    target.Name,
+						SourceType:    "docker",
+						ContainerName: target.ContainerName,
+						Driver:        target.Driver,
+						Host:          host,
+						Port:          port,
+						Status:        target.Status,
+						IsActive:      d.DatabaseService.ActiveTarget() == target.ID,
+					})
+					mu.Unlock()
+				}
+				return
 			}
 
 			cfg := services.ConnectionConfig{
@@ -1101,6 +1135,7 @@ func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request) {
 		Query    string `json:"query"`
 		TxID     string `json:"tx_id"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 400)
 		return
@@ -1185,22 +1220,27 @@ func (s *Server) handleDBImportAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 
 	d, _ := daemon.GetClient()
-	tempPath := filepath.Join(os.TempDir(), "sld_import_"+handler.Filename)
-
-	dst, err := os.Create(tempPath)
+	ext := filepath.Ext(filepath.Base(handler.Filename))
+	if ext != ".csv" && ext != ".json" {
+		ext = ".tmp"
+	}
+	dst, err := os.CreateTemp("", "sld_import_*"+ext)
 	if err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 500)
 		return
 	}
+	tempPath := dst.Name()
 	defer dst.Close()
 
 	if _, err := io.Copy(dst, file); err != nil {
+		_ = os.Remove(tempPath)
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 500)
 		return
 	}
 
 	analysis, err := d.DatabaseService.AnalyzeImport(tempPath, format)
 	if err != nil {
+		_ = os.Remove(tempPath)
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 500)
 		return
 	}
@@ -1209,6 +1249,26 @@ func (s *Server) handleDBImportAnalyze(w http.ResponseWriter, r *http.Request) {
 		"analysis":  analysis,
 		"temp_path": tempPath,
 	}, 200)
+}
+
+func validateImportTempPath(p string) (string, error) {
+	if strings.TrimSpace(p) == "" {
+		return "", fmt.Errorf("temp_path is required")
+	}
+	clean := filepath.Clean(p)
+	tmpDir := filepath.Clean(os.TempDir())
+	base := filepath.Base(clean)
+	if filepath.Dir(clean) != tmpDir || !strings.HasPrefix(base, "sld_import_") {
+		return "", fmt.Errorf("invalid temp_path")
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return "", fmt.Errorf("temp file not found")
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("invalid temp_path")
+	}
+	return clean, nil
 }
 
 func (s *Server) handleDBImportExecute(w http.ResponseWriter, r *http.Request) {
@@ -1229,11 +1289,17 @@ func (s *Server) handleDBImportExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	d, _ := daemon.GetClient()
-	err := d.DatabaseService.ExecuteImport(req.Database, req.Table, req.TempPath, req.Format, req.Mapping)
+	safePath, err := validateImportTempPath(req.TempPath)
+	if err != nil {
+		jsonResponse(w, ErrorResponse{Error: err.Error()}, 400)
+		return
+	}
 
-	// Clean up temp file
-	os.Remove(req.TempPath)
+	d, _ := daemon.GetClient()
+	err = d.DatabaseService.ExecuteImport(req.Database, req.Table, safePath, req.Format, req.Mapping)
+
+	// Clean up validated temp file
+	_ = os.Remove(safePath)
 
 	if err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 500)
@@ -1560,12 +1626,16 @@ func (s *Server) handleDBDownload(w http.ResponseWriter, r *http.Request) {
 	// Security: Sanitize ID to prevent directory traversal
 	// In ListSnapshots we trust filenames in the dir, but here we take user input.
 	// Simple check: must not contain slashes
-	if strings.Contains(id, "/") || strings.Contains(id, "\\") {
+	if id == "." || id == ".." || strings.Contains(id, "/") || strings.Contains(id, "\\") || filepath.Base(id) != id {
 		http.Error(w, "invalid filename", 400)
 		return
 	}
 
 	path := filepath.Join(d.DatabaseService.SnapDir, id)
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		http.Error(w, "snapshot not found", 404)
+		return
+	}
 
 	// Parse filename to extract db/table name for a clean download name
 	// Formats: db_timestamp.sql or db__table_timestamp.sql

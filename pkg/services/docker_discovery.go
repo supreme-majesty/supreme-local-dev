@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -354,8 +355,13 @@ func (d *DockerDiscoveryService) discoverDatabaseContainers(ctx context.Context)
 			defer wg.Done()
 
 			inspect, err := d.cli.ContainerInspect(ctx, c.ID)
+			if err != nil {
+				// Skip containers that disappeared or failed inspection instead of
+				// fabricating fallback credentials and caching broken entries.
+				return
+			}
 			envMap := make(map[string]string)
-			if err == nil && inspect.Config != nil {
+			if inspect.Config != nil {
 				for _, e := range inspect.Config.Env {
 					parts := strings.SplitN(e, "=", 2)
 					if len(parts) == 2 {
@@ -381,7 +387,7 @@ func (d *DockerDiscoveryService) discoverDatabaseContainers(ctx context.Context)
 			sharedNet := false
 			containerIP := ""
 			var netNames []string
-			if err == nil && inspect.NetworkSettings != nil {
+			if inspect.NetworkSettings != nil {
 				for netName, ep := range inspect.NetworkSettings.Networks {
 					netNames = append(netNames, netName)
 					if ep != nil && containerIP == "" && ep.IPAddress != "" {
@@ -391,6 +397,7 @@ func (d *DockerDiscoveryService) discoverDatabaseContainers(ctx context.Context)
 						sharedNet = true
 					}
 				}
+				sort.Strings(netNames)
 			}
 
 			internalPort := uint16(3306)
@@ -439,11 +446,35 @@ func (d *DockerDiscoveryService) discoverDatabaseContainers(ctx context.Context)
 
 	wg.Wait()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// Disambiguate duplicate display names (e.g. two projects both using DB "laravel")
+	// and sort deterministically so polls never reshuffle.
+	nameCounts := make(map[string]int, len(databases))
+	for _, db := range databases {
+		nameCounts[strings.ToLower(db.Name)]++
+	}
+	for i := range databases {
+		if nameCounts[strings.ToLower(databases[i].Name)] > 1 && databases[i].ContainerName != "" {
+			databases[i].Name = fmt.Sprintf("%s (%s)", databases[i].Name, databases[i].ContainerName)
+		}
+	}
+	sort.Slice(databases, func(i, j int) bool {
+		ni, nj := strings.ToLower(databases[i].Name), strings.ToLower(databases[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return databases[i].ID < databases[j].ID
+	})
+
 	return databases, nil
 }
 
-// EnsureNetworkAccess attaches the current SLD container to the target DB's bridge network
-// when running inside Docker and the target has neither a shared network nor a published host port.
+// EnsureNetworkAccess attaches the current SLD container to the target DB's user-defined
+// bridge network when running inside Docker and the target has neither a shared network
+// nor a published host port.
 func (d *DockerDiscoveryService) EnsureNetworkAccess(ctx context.Context, target *DiscoveredDatabase) (string, string, error) {
 	if target == nil {
 		return "", "", fmt.Errorf("nil database target")
@@ -464,7 +495,8 @@ func (d *DockerDiscoveryService) EnsureNetworkAccess(ctx context.Context, target
 	}
 
 	for _, netName := range target.Networks {
-		if netName == "" || netName == "none" || netName == "host" {
+		// Default "bridge" has no embedded container-name DNS.
+		if netName == "" || netName == "none" || netName == "host" || netName == "bridge" {
 			continue
 		}
 		err := d.cli.NetworkConnect(ctx, netName, hostname, nil)
@@ -604,7 +636,9 @@ func resolveDatabaseEndpoint(driver, name string, isInsideDocker, sharedNetwork 
 	if pubPort > 0 {
 		return "127.0.0.1", fmt.Sprintf("%d", pubPort)
 	}
-	return "127.0.0.1", defaultPort
+	// On the host with no published port, do not fabricate 127.0.0.1:<defaultPort>
+	// (which would silently hit the host's own database server).
+	return "", ""
 }
 
 func firstNonEmpty(vals ...string) string {

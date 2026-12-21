@@ -116,23 +116,36 @@ func MySQLUser() string { return envOr("SLD_DB_USER", "root") }
 // MySQLPassword is the database password (empty for local socket/root).
 func MySQLPassword() string { return os.Getenv("SLD_DB_PASS") }
 
+// formatMySQLDSN builds a properly escaped go-sql-driver/mysql DSN so passwords
+// containing special characters (@, /, ?, #) and Unix sockets always parse cleanly.
+func formatMySQLDSN(user, pass, host, port, socket, dbName string) string {
+	cfg := mysql.NewConfig()
+	cfg.User = user
+	cfg.Passwd = pass
+	if socket != "" {
+		cfg.Net = "unix"
+		cfg.Addr = socket
+	} else {
+		cfg.Net = "tcp"
+		cfg.Addr = fmt.Sprintf("%s:%s", host, port)
+	}
+	cfg.DBName = dbName
+	cfg.Timeout = 5 * time.Second
+	cfg.ReadTimeout = 15 * time.Second
+	cfg.WriteTimeout = 15 * time.Second
+	return cfg.FormatDSN()
+}
+
 // MySQLDSN builds a go-sql-driver DSN from environment, used by the daemon in Docker.
 func MySQLDSN() string {
-	user := MySQLUser()
-	pass := MySQLPassword()
-	host := MySQLHost()
-	port := MySQLPort()
-	if pass == "" {
-		return fmt.Sprintf("%s@tcp(%s:%s)/?timeout=5s&readTimeout=15s&writeTimeout=15s", user, host, port)
-	}
-	return fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&readTimeout=15s&writeTimeout=15s", user, pass, host, port)
+	return formatMySQLDSN(MySQLUser(), MySQLPassword(), MySQLHost(), MySQLPort(), "", "")
 }
 
 func (d *MySQLDriver) Connect(config ConnectionConfig) error {
 	var dsn string
 
-	// If config is provided, use it
-	if config.User != "" || config.Host != "" {
+	// If config is provided, use it (including Unix socket configs).
+	if config.User != "" || config.Host != "" || config.Socket != "" {
 		user := config.User
 		if user == "" {
 			user = "root"
@@ -145,11 +158,7 @@ func (d *MySQLDriver) Connect(config ConnectionConfig) error {
 		if port == "" {
 			port = "3306"
 		}
-		if config.Password == "" {
-			dsn = fmt.Sprintf("%s@tcp(%s:%s)/?timeout=5s&readTimeout=15s&writeTimeout=15s", user, host, port)
-		} else {
-			dsn = fmt.Sprintf("%s:%s@tcp(%s:%s)/?timeout=5s&readTimeout=15s&writeTimeout=15s", user, config.Password, host, port)
-		}
+		dsn = formatMySQLDSN(user, config.Password, host, port, config.Socket, "")
 	} else {
 		// Auto-discovery logic (copied from original database.go)
 
@@ -169,7 +178,7 @@ func (d *MySQLDriver) Connect(config ConnectionConfig) error {
 			if currentUser != "" && currentUser != "root" {
 				for _, sock := range socketPaths {
 					if _, err := os.Stat(sock); err == nil {
-						dsn = fmt.Sprintf("%s@unix(%s)/?timeout=5s&readTimeout=15s&writeTimeout=15s", currentUser, sock)
+						dsn = formatMySQLDSN(currentUser, "", "", "", sock, "")
 						socketFound = true
 						break
 					}
@@ -180,7 +189,7 @@ func (d *MySQLDriver) Connect(config ConnectionConfig) error {
 			if !socketFound {
 				for _, sock := range socketPaths {
 					if _, err := os.Stat(sock); err == nil {
-						dsn = fmt.Sprintf("root@unix(%s)/?timeout=5s&readTimeout=15s&writeTimeout=15s", sock)
+						dsn = formatMySQLDSN("root", "", "", "", sock, "")
 						socketFound = true
 						break
 					}
@@ -189,7 +198,7 @@ func (d *MySQLDriver) Connect(config ConnectionConfig) error {
 
 			// 4. Fallback TCP
 			if !socketFound {
-				dsn = "root@tcp(127.0.0.1:3306)/?timeout=5s&readTimeout=15s&writeTimeout=15s"
+				dsn = formatMySQLDSN("root", "", "127.0.0.1", "3306", "", "")
 			}
 		}
 	}
@@ -207,29 +216,69 @@ func (d *MySQLDriver) Connect(config ConnectionConfig) error {
 		return err
 	}
 
+	d.closeActiveTxs()
 	d.closePerDB()
-	if d.db != nil {
-		_ = d.db.Close()
-	}
+	d.mu.Lock()
+	oldDB := d.db
 	d.db = db
 	d.dsn = dsn
 	d.cfg = config
+	d.mu.Unlock()
+	if oldDB != nil {
+		_ = oldDB.Close()
+	}
 	return nil
 }
 
+func (d *MySQLDriver) closeActiveTxs() {
+	d.mu.Lock()
+	txs := d.activeTxs
+	d.activeTxs = make(map[string]*sql.Tx)
+	d.mu.Unlock()
+	for _, tx := range txs {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}
+}
+
+func (d *MySQLDriver) evictPerDB(name string) {
+	if name == "" {
+		return
+	}
+	d.mu.Lock()
+	p := d.perDB[name]
+	delete(d.perDB, name)
+	d.mu.Unlock()
+	if p != nil {
+		_ = p.Close()
+	}
+}
+
 func (d *MySQLDriver) Close() error {
+	d.closeActiveTxs()
 	d.closePerDB()
-	if d.db != nil {
-		return d.db.Close()
+	d.mu.Lock()
+	db := d.db
+	d.db = nil
+	d.mu.Unlock()
+	if db != nil {
+		return db.Close()
 	}
 	return nil
 }
 
 func (d *MySQLDriver) IsConnected() bool {
-	return d.db != nil && d.db.Ping() == nil
+	d.mu.Lock()
+	db := d.db
+	d.mu.Unlock()
+	return db != nil && db.Ping() == nil
 }
 
 func (d *MySQLDriver) ListDatabases() ([]string, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database not connected")
+	}
 	rows, err := d.db.Query("SHOW DATABASES")
 	if err != nil {
 		return nil, err
@@ -275,16 +324,26 @@ func (d *MySQLDriver) TableCounts() (map[string]int, error) {
 }
 
 func (d *MySQLDriver) CreateDatabase(name string) error {
+	if d.db == nil {
+		return fmt.Errorf("database not connected")
+	}
 	_, err := d.db.Exec("CREATE DATABASE " + quoteMy(name))
 	return err
 }
 
 func (d *MySQLDriver) DeleteDatabase(name string) error {
+	if d.db == nil {
+		return fmt.Errorf("database not connected")
+	}
+	d.evictPerDB(name)
 	_, err := d.db.Exec("DROP DATABASE " + quoteMy(name))
 	return err
 }
 
 func (d *MySQLDriver) RenameDatabase(oldName, newName string) error {
+	if d.db == nil {
+		return fmt.Errorf("database not connected")
+	}
 	// MySQL doesn't support RENAME DATABASE directly.
 	// We must CREATE new, RENAME TABLEs, DROP old.
 	if err := d.CreateDatabase(newName); err != nil {
@@ -435,6 +494,10 @@ func (d *MySQLDriver) GetTableDataEx(database, table string, page, perPage int, 
 	}
 	dataQuery += fmt.Sprintf(" LIMIT %d OFFSET %d", perPage, offset)
 
+	// Fetch column metadata BEFORE opening data rows so we never hold two
+	// simultaneous connections from the same perDB pool (avoids self-deadlock).
+	columns, _ := d.GetTableColumns(database, table)
+
 	var queryTime float64
 	start := time.Now()
 	rows, err := db.Query(dataQuery)
@@ -447,9 +510,6 @@ func (d *MySQLDriver) GetTableDataEx(database, table string, page, perPage int, 
 	}
 
 	colNames, _ := rows.Columns()
-
-	// Fetch column info for frontend mapping
-	columns, _ := d.GetTableColumns(database, table)
 
 	var data []map[string]interface{}
 	for rows.Next() {
@@ -483,33 +543,52 @@ func (d *MySQLDriver) GetTableDataEx(database, table string, page, perPage int, 
 	}, nil
 }
 
-// ExecuteQuery executes one or more SQL statements sequentially on a single
-// pinned connection (preserving session variables like @var and transactions).
+// ExecuteQuery executes one or more SQL statements sequentially on an isolated
+// single connection (so session state like SET @var, USE, LOCK TABLES, or
+// START TRANSACTION works across statements and never pollutes the shared pool).
 func (d *MySQLDriver) ExecuteQuery(database, query string, txId string) (*QueryResult, error) {
 	if d.db == nil {
 		return nil, fmt.Errorf("database not connected")
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
 	if txId != "" {
 		tx, ok := d.tx(txId)
 		if !ok {
 			return nil, fmt.Errorf("transaction %s not found or expired", txId)
 		}
-		return executeSQLScript(ctx, tx, query, false)
+		return executeSQLScriptFor(ctx, tx, query, "mysql", false)
 	}
 
-	db, err := d.dbFor(database)
+	// Open a dedicated single-connection pool for this query execution and close
+	// it on return so session-scoped mutations (USE, SET @var, SET autocommit=0,
+	// LOCK TABLES, temp tables) can never leak into d.perDB.
+	d.mu.Lock()
+	baseDSN := d.dsn
+	d.mu.Unlock()
+
+	cfg, err := mysql.ParseDSN(baseDSN)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := db.Conn(ctx)
+	cfg.DBName = database
+	tempDB, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		return nil, err
+	}
+	tempDB.SetMaxOpenConns(1)
+	tempDB.SetMaxIdleConns(0)
+	defer tempDB.Close()
+
+	conn, err := tempDB.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
 
-	return executeSQLScript(ctx, conn, query, true)
+	return executeSQLScriptFor(ctx, conn, query, "mysql", true)
 }
 
 func (d *MySQLDriver) BeginTransaction(database string) (string, error) {
@@ -526,7 +605,7 @@ func (d *MySQLDriver) BeginTransaction(database string) (string, error) {
 		return "", err
 	}
 
-	txId := fmt.Sprintf("tx_%d", time.Now().UnixNano())
+	txId := newTxID()
 	d.mu.Lock()
 	d.activeTxs[txId] = tx
 	d.mu.Unlock()
@@ -683,41 +762,33 @@ func (d *MySQLDriver) Query(database, query string, args []interface{}) ([]map[s
 }
 
 func (d *MySQLDriver) GetTableInfo(database, table string) (*TableInfo, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database not connected")
+	}
 	query := `
 		SELECT 
 			TABLE_NAME, 
-			TABLE_ROWS, 
-			ENGINE, 
-			TABLE_COLLATION, 
-			DATA_LENGTH + INDEX_LENGTH as SIZE,
-			DATA_FREE as OVERHEAD
+			COALESCE(TABLE_ROWS, 0), 
+			COALESCE(ENGINE, ''), 
+			COALESCE(TABLE_COLLATION, ''), 
+			COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0),
+			COALESCE(DATA_FREE, 0)
 		FROM INFORMATION_SCHEMA.TABLES 
 		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
 	`
-	rows, err := d.Query("", query, []interface{}{database, table})
-	if err != nil || len(rows) == 0 {
-		return nil, fmt.Errorf("table info not found: %v", err)
+	var info TableInfo
+	err := d.db.QueryRow(query, database, table).Scan(
+		&info.Name,
+		&info.RowCount,
+		&info.Engine,
+		&info.Collation,
+		&info.Size,
+		&info.Overhead,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("table info not found: %w", err)
 	}
-
-	row := rows[0]
-	info := &TableInfo{
-		Name:      row["TABLE_NAME"].(string),
-		Engine:    row["ENGINE"].(string),
-		Collation: row["TABLE_COLLATION"].(string),
-	}
-
-	// Handle numeric types safely
-	if v, ok := row["TABLE_ROWS"].(int64); ok {
-		info.RowCount = v
-	}
-	if v, ok := row["SIZE"].(int64); ok {
-		info.Size = v
-	}
-	if v, ok := row["OVERHEAD"].(int64); ok {
-		info.Overhead = v
-	}
-
-	return info, nil
+	return &info, nil
 }
 
 func (d *MySQLDriver) GetStats(database string) (map[string]interface{}, error) {

@@ -92,17 +92,26 @@ func PostgresDB() string {
 	return envOr("POSTGRES_DB", "postgres")
 }
 
+// formatPostgresDSN builds a properly escaped PostgreSQL URL so credentials
+// containing special characters (@, :, /, #, ?, %) never corrupt URL parsing.
+func formatPostgresDSN(user, pass, host, port, db string) string {
+	u := &url.URL{
+		Scheme:   "postgres",
+		Host:     fmt.Sprintf("%s:%s", host, port),
+		Path:     "/" + db,
+		RawQuery: "sslmode=disable&connect_timeout=5",
+	}
+	if pass != "" {
+		u.User = url.UserPassword(user, pass)
+	} else if user != "" {
+		u.User = url.User(user)
+	}
+	return u.String()
+}
+
 // PostgresDSN builds connection URL for PostgreSQL.
 func PostgresDSN() string {
-	user := PostgresUser()
-	pass := PostgresPassword()
-	host := PostgresHost()
-	port := PostgresPort()
-	db := PostgresDB()
-	if pass == "" {
-		return fmt.Sprintf("postgres://%s@%s:%s/%s?sslmode=disable&connect_timeout=5", user, host, port, db)
-	}
-	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable&connect_timeout=5", user, pass, host, port, db)
+	return formatPostgresDSN(PostgresUser(), PostgresPassword(), PostgresHost(), PostgresPort(), PostgresDB())
 }
 
 func (d *PostgresDriver) Connect(config ConnectionConfig) error {
@@ -121,12 +130,7 @@ func (d *PostgresDriver) Connect(config ConnectionConfig) error {
 		if port == "" {
 			port = "5432"
 		}
-		dbName := "postgres"
-		if config.Password != "" {
-			dsn = fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable&connect_timeout=5", user, config.Password, host, port, dbName)
-		} else {
-			dsn = fmt.Sprintf("postgres://%s@%s:%s/%s?sslmode=disable&connect_timeout=5", user, host, port, dbName)
-		}
+		dsn = formatPostgresDSN(user, config.Password, host, port, "postgres")
 	} else {
 		dsn = PostgresDSN()
 	}
@@ -144,27 +148,54 @@ func (d *PostgresDriver) Connect(config ConnectionConfig) error {
 		return fmt.Errorf("failed to connect to PostgreSQL: %w", err)
 	}
 
-	if d.db != nil {
-		_ = d.db.Close()
-	}
+	d.closeActiveTxs()
+	d.mu.Lock()
+	oldDB := d.db
 	d.db = db
 	d.dsn = dsn
 	d.cfg = config
+	d.mu.Unlock()
+	if oldDB != nil {
+		_ = oldDB.Close()
+	}
 	return nil
 }
 
+func (d *PostgresDriver) closeActiveTxs() {
+	d.mu.Lock()
+	txs := d.activeTxs
+	d.activeTxs = make(map[string]*pgTx)
+	d.mu.Unlock()
+	for _, tx := range txs {
+		if tx != nil {
+			_ = tx.finish(tx.Rollback())
+		}
+	}
+}
+
 func (d *PostgresDriver) Close() error {
-	if d.db != nil {
-		return d.db.Close()
+	d.closeActiveTxs()
+	d.mu.Lock()
+	db := d.db
+	d.db = nil
+	d.mu.Unlock()
+	if db != nil {
+		return db.Close()
 	}
 	return nil
 }
 
 func (d *PostgresDriver) IsConnected() bool {
-	return d.db != nil && d.db.Ping() == nil
+	d.mu.Lock()
+	db := d.db
+	d.mu.Unlock()
+	return db != nil && db.Ping() == nil
 }
 
 func (d *PostgresDriver) ListDatabases() ([]string, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database not connected")
+	}
 	rows, err := d.db.Query("SELECT datname FROM pg_database WHERE datistemplate = false;")
 	if err != nil {
 		return nil, err
@@ -211,16 +242,25 @@ func (d *PostgresDriver) TableCounts() (map[string]int, error) {
 }
 
 func (d *PostgresDriver) CreateDatabase(name string) error {
+	if d.db == nil {
+		return fmt.Errorf("database not connected")
+	}
 	_, err := d.db.Exec("CREATE DATABASE " + quotePG(name))
 	return err
 }
 
 func (d *PostgresDriver) DeleteDatabase(name string) error {
+	if d.db == nil {
+		return fmt.Errorf("database not connected")
+	}
 	_, err := d.db.Exec("DROP DATABASE " + quotePG(name))
 	return err
 }
 
 func (d *PostgresDriver) RenameDatabase(oldName, newName string) error {
+	if d.db == nil {
+		return fmt.Errorf("database not connected")
+	}
 	// Terminate other connections to the database before renaming
 	d.db.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, oldName)
 	_, err := d.db.Exec("ALTER DATABASE " + quotePG(oldName) + " RENAME TO " + quotePG(newName))
@@ -259,13 +299,13 @@ func (d *PostgresDriver) ListTables(database string) ([]TableInfo, error) {
 	query := `
 		SELECT 
 			table_name,
-			(SELECT n_live_tup FROM pg_stat_user_tables WHERE relname = table_name) as row_count,
+			COALESCE((SELECT n_live_tup FROM pg_stat_user_tables WHERE schemaname = 'public' AND relname = table_name LIMIT 1), 0) as row_count,
 			'heap' as engine,
 			'default' as collation,
 			pg_total_relation_size(quote_ident(table_name)) as size,
 			0 as overhead
 		FROM information_schema.tables 
-		WHERE table_schema = 'public' 
+		WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
 		ORDER BY table_name
 	`
 
@@ -465,13 +505,15 @@ func (d *PostgresDriver) GetTableDataEx(database, table string, page, perPage in
 }
 
 func (d *PostgresDriver) ExecuteQuery(database, query string, txId string) (*QueryResult, error) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
 	if txId != "" {
 		tx, ok := d.tx(txId)
 		if !ok {
 			return nil, fmt.Errorf("transaction %s not found", txId)
 		}
-		return executeSQLScript(ctx, tx, query, false)
+		return executeSQLScriptFor(ctx, tx, query, "postgres", false)
 	}
 
 	targetDSN := replacePostgresDB(d.dsn, database)
@@ -479,6 +521,8 @@ func (d *PostgresDriver) ExecuteQuery(database, query string, txId string) (*Que
 	if err != nil {
 		return nil, err
 	}
+	targetDB.SetMaxOpenConns(1)
+	targetDB.SetMaxIdleConns(0)
 	defer targetDB.Close()
 
 	conn, err := targetDB.Conn(ctx)
@@ -487,7 +531,7 @@ func (d *PostgresDriver) ExecuteQuery(database, query string, txId string) (*Que
 	}
 	defer conn.Close()
 
-	return executeSQLScript(ctx, conn, query, true)
+	return executeSQLScriptFor(ctx, conn, query, "postgres", true)
 }
 
 func (d *PostgresDriver) BeginTransaction(database string) (string, error) {
@@ -518,7 +562,7 @@ func (d *PostgresDriver) BeginTransaction(database string) (string, error) {
 		t.pool = pool
 	}
 
-	txId := fmt.Sprintf("tx_%d", time.Now().UnixNano())
+	txId := newTxID()
 	d.mu.Lock()
 	d.activeTxs[txId] = t
 	d.mu.Unlock()
@@ -598,12 +642,21 @@ func (d *PostgresDriver) BatchInsert(database, table string, columns []string, d
 
 	// Use transaction if provided
 	var tx *pgTx
+	var tempDB *sql.DB
 	if txId != "" {
 		var ok bool
 		tx, ok = d.tx(txId)
 		if !ok {
 			return fmt.Errorf("transaction %s not found", txId)
 		}
+	} else {
+		targetDSN := replacePostgresDB(d.dsn, database)
+		var openErr error
+		tempDB, openErr = sql.Open("postgres", targetDSN)
+		if openErr != nil {
+			return openErr
+		}
+		defer tempDB.Close()
 	}
 
 	// Batch size
@@ -633,15 +686,7 @@ func (d *PostgresDriver) BatchInsert(database, table string, columns []string, d
 		if tx != nil {
 			_, err = tx.Exec(query, values...)
 		} else {
-			// If not in a persistent transaction, we still need the right database connection.
-			// Reusing the logic from ExecuteQuery for simple connection per query.
-			targetDSN := replacePostgresDB(d.dsn, database)
-			tempDB, err := sql.Open("postgres", targetDSN)
-			if err != nil {
-				return err
-			}
 			_, err = tempDB.Exec(query, values...)
-			tempDB.Close()
 		}
 
 		if err != nil {
@@ -977,7 +1022,7 @@ func (d *PostgresDriver) GetTableIndexes(database, table string) ([]IndexInfo, e
 			continue
 		}
 
-		unique := strings.Contains(strings.ToUpper(def), "UNIQUE")
+		unique := strings.HasPrefix(strings.ToUpper(strings.TrimSpace(def)), "CREATE UNIQUE INDEX")
 		primary := strings.HasSuffix(name, "_pkey")
 
 		// Extract columns from def: CREATE INDEX ... ON ... USING ... (col1, col2)
@@ -1029,16 +1074,17 @@ func (d *PostgresDriver) Maintenance(database string, tables []string, operation
 
 	for _, table := range tables {
 		var sqlOp string
+		qTable := quotePG(table)
 		switch strings.ToUpper(operation) {
 		case "ANALYZE":
-			sqlOp = fmt.Sprintf("ANALYZE %s", table)
+			sqlOp = fmt.Sprintf("ANALYZE %s", qTable)
 		case "CHECK":
 			// PG doesn't have CHECK TABLE, but we can use ANALYZE for stats
-			sqlOp = fmt.Sprintf("ANALYZE %s", table)
+			sqlOp = fmt.Sprintf("ANALYZE %s", qTable)
 		case "OPTIMIZE":
-			sqlOp = fmt.Sprintf("VACUUM FULL %s", table)
+			sqlOp = fmt.Sprintf("VACUUM FULL %s", qTable)
 		case "REPAIR":
-			sqlOp = fmt.Sprintf("REINDEX TABLE %s", table)
+			sqlOp = fmt.Sprintf("REINDEX TABLE %s", qTable)
 		default:
 			continue
 		}
@@ -1161,6 +1207,9 @@ func (d *PostgresDriver) GetCollations() ([]CollationInfo, error) {
 }
 
 func (d *PostgresDriver) GetDatabaseSettings(database string) (*DatabaseSettings, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database not connected")
+	}
 	// In PG, collation is set at DB creation (datcollate, datctype)
 	var coll, ctype string
 	err := d.db.QueryRow("SELECT datcollate, datctype FROM pg_database WHERE datname = $1", database).Scan(&coll, &ctype)
@@ -1171,6 +1220,14 @@ func (d *PostgresDriver) GetDatabaseSettings(database string) (*DatabaseSettings
 }
 
 func (d *PostgresDriver) ExplainQuery(database, query string) (*QueryExplanation, error) {
+	if err := GuardCatalogSQL(query); err != nil {
+		return nil, err
+	}
+	stmts, err := splitSQLStatementsFor(strings.NewReader(query), "postgres")
+	if err != nil || len(stmts) != 1 {
+		return nil, fmt.Errorf("EXPLAIN requires a single SQL statement")
+	}
+
 	// Connect to target DB
 	targetDSN := replacePostgresDB(d.dsn, database)
 	tempDB, err := sql.Open("postgres", targetDSN)
@@ -1179,8 +1236,8 @@ func (d *PostgresDriver) ExplainQuery(database, query string) (*QueryExplanation
 	}
 	defer tempDB.Close()
 
-	// 1. Run EXPLAIN (VERBOSE, FORMAT JSON)
-	explainQuery := "EXPLAIN (FORMAT JSON) " + query
+	// 1. Run EXPLAIN (FORMAT JSON) on the single validated statement
+	explainQuery := "EXPLAIN (FORMAT JSON) " + stmts[0]
 	var jsonPlan string
 	err = tempDB.QueryRow(explainQuery).Scan(&jsonPlan)
 	if err != nil {

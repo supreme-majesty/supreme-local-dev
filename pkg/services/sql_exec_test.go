@@ -108,23 +108,51 @@ GROUP BY enable_sr_no;
 
 	// Verify PostgreSQL dollar-quoted blocks stay intact (not split on internal semicolons).
 	pgScript := `
+--comment without space; don't split
+/* outer /* nested ; */ still comment */
 DO $$
 BEGIN
   PERFORM 1;
   PERFORM 2;
 END
 $$;
-SELECT 1;
+SELECT data #>> '{user,name}' FROM events WHERE path = 'C:\';
+SELECT foo$bar$baz FROM items;
 `
-	pgStmts, err := splitSQLStatements(strings.NewReader(pgScript))
+	pgStmts, err := splitSQLStatementsFor(strings.NewReader(pgScript), "postgres")
 	if err != nil {
 		t.Fatalf("pg split error: %v", err)
 	}
-	if len(pgStmts) != 2 {
-		t.Fatalf("got %d pg stmts, want 2: %#v", len(pgStmts), pgStmts)
+	if len(pgStmts) != 3 {
+		t.Fatalf("got %d pg stmts, want 3: %#v", len(pgStmts), pgStmts)
 	}
 	if !strings.HasPrefix(pgStmts[0], "DO $$") || !strings.HasSuffix(pgStmts[0], "$$") {
 		t.Errorf("dollar-quoted statement mangled: %q", pgStmts[0])
+	}
+	if !strings.Contains(pgStmts[1], `#>> '{user,name}'`) || !strings.Contains(pgStmts[1], `'C:\'`) {
+		t.Errorf("postgres JSONB / backslash literal mangled: %q", pgStmts[1])
+	}
+	if !strings.Contains(pgStmts[2], "foo$bar$baz") {
+		t.Errorf("identifier with $ mangled: %q", pgStmts[2])
+	}
+
+	// Verify GuardCatalogSQL blocks comment-prefixed DROP DATABASE and allows ALTER TABLE RENAME TO test.
+	if err := GuardCatalogSQL("/*x*/ DROP DATABASE mysql;"); err == nil {
+		t.Errorf("GuardCatalogSQL should block comment-prefixed DROP DATABASE mysql")
+	}
+	if err := GuardCatalogSQL("ALTER TABLE orders RENAME TO test;"); err != nil {
+		t.Errorf("GuardCatalogSQL falsely blocked ALTER TABLE RENAME TO test: %v", err)
+	}
+
+	// Verify returnsRows handles RETURNING, CALL, and WITH ... UPDATE.
+	if !returnsRows("INSERT INTO users (name) VALUES ('a') RETURNING id") {
+		t.Errorf("expected INSERT ... RETURNING to return rows")
+	}
+	if !returnsRows("CALL my_proc(1)") {
+		t.Errorf("expected CALL to return rows")
+	}
+	if returnsRows("WITH c AS (SELECT 1) UPDATE t SET x = 1") {
+		t.Errorf("expected WITH ... UPDATE without RETURNING to use Exec")
 	}
 
 	// Verify inline comment between tokens does not glue tokens together.

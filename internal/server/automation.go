@@ -42,7 +42,7 @@ func (s *Server) settingsView(st Settings) map[string]any {
 
 func isValidEditorID(id string) bool {
 	if id == "" {
-		return true
+		return false
 	}
 	for _, ed := range editorSchemes {
 		if ed.ID == id {
@@ -73,8 +73,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.DefaultEditor != nil {
-		ed := strings.TrimSpace(*req.DefaultEditor)
-		if !isValidEditorID(ed) {
+		ed := strings.ToLower(strings.TrimSpace(*req.DefaultEditor))
+		if ed != "" && !isValidEditorID(ed) {
 			writeError(w, http.StatusBadRequest, "unknown editor id: "+ed)
 			return
 		}
@@ -85,7 +85,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if req.EnabledEditors != nil {
 		seen := make(map[string]bool, len(*req.EnabledEditors))
 		for _, raw := range *req.EnabledEditors {
-			id := strings.TrimSpace(raw)
+			id := strings.ToLower(strings.TrimSpace(raw))
 			if id == "" {
 				continue
 			}
@@ -99,6 +99,28 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		enabledSet = seen
+	}
+	// Reject setting default_editor to an editor excluded by enabled_editors.
+	if req.DefaultEditor != nil && *req.DefaultEditor != "" {
+		var effectiveEnabled []string
+		if req.EnabledEditors != nil {
+			effectiveEnabled = normalizedEnabled
+		} else {
+			effectiveEnabled = s.settings.Get().EnabledEditors
+		}
+		if len(effectiveEnabled) > 0 {
+			allowed := false
+			for _, id := range effectiveEnabled {
+				if id == *req.DefaultEditor {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				writeError(w, http.StatusBadRequest, "default_editor must be one of enabled_editors: "+*req.DefaultEditor)
+				return
+			}
+		}
 	}
 	updated, err := s.settings.Update(func(st *Settings) {
 		if req.AutoSetup != nil {
@@ -129,6 +151,23 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// If enabled_editors was reset to [], verify default_editor is still in the
+	// fallback resolved editors (SLD_EDITORS / native detection); otherwise clear it.
+	if req.EnabledEditors != nil && len(normalizedEnabled) == 0 && updated.DefaultEditor != "" {
+		_, active := s.resolveEditors(false)
+		found := false
+		for _, ed := range active {
+			if ed.ID == updated.DefaultEditor {
+				found = true
+				break
+			}
+		}
+		if !found {
+			if cleared, cErr := s.settings.Update(func(st *Settings) { st.DefaultEditor = "" }); cErr == nil {
+				updated = cleared
+			}
+		}
 	}
 	if req.AutoSetup != nil && *req.AutoSetup {
 		s.invalidateScan() // set up newly found projects on the next listing
@@ -232,12 +271,13 @@ func (s *Server) RunStartupTasks(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		root := res.Root
+		actionFn := s.projectActionFunc(res, "start", false)
 		job, err := s.jobs.Start("start", p.ID, func(ctx context.Context, job *Job) error {
 			fmt.Fprintf(job, "[SLD] Automatic start of %s (SLD started)\n", p.Name)
-			err := s.newRunner(job).Start(ctx, root)
+			err := actionFn(ctx, job)
 			if err == nil {
 				s.recordRunning(p.ID, "start")
+				s.activity.clearSlept(p.ID)
 			}
 			s.invalidateScan()
 			return err

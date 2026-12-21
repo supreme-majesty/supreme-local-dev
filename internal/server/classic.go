@@ -173,7 +173,28 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 // --- adding / removing projects ---
 
-// inWorkspace resolves path and checks it lies inside a workspace folder.
+// canonicalizePath resolves symlinks on path or, if path does not exist yet,
+// on its deepest existing ancestor so symlink escapes cannot bypass workspace checks.
+func canonicalizePath(abs string) string {
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	cur := abs
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{resolved}, tail...)...)
+		}
+	}
+}
+
+// inWorkspace resolves path (including symlinks) and checks it lies inside a workspace folder.
 func (s *Server) inWorkspace(path string) (string, error) {
 	if path == "" {
 		return "", errors.New("path is required")
@@ -182,9 +203,15 @@ func (s *Server) inWorkspace(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	resolvedAbs := canonicalizePath(abs)
 	for _, ws := range s.opts.Workspaces {
-		if rel, err := filepath.Rel(ws, abs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return abs, nil
+		wsAbs, err := filepath.Abs(ws)
+		if err != nil {
+			continue
+		}
+		resolvedWS := canonicalizePath(wsAbs)
+		if rel, err := filepath.Rel(resolvedWS, resolvedAbs); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return resolvedAbs, nil
 		}
 	}
 	return "", fmt.Errorf("%s is outside the workspace (%s). SLD finds projects in the workspace folders mounted into it",

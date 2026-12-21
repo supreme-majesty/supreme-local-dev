@@ -182,6 +182,12 @@ export default function Settings() {
             className="h-9 min-w-[200px] rounded-lg border border-[var(--border)] bg-[var(--input)] px-3 text-sm text-[var(--foreground)] focus:outline-none focus:border-[var(--ring)]"
           >
             <option value="">Ask every time</option>
+            {settings?.default_editor &&
+              !editors.some((ed) => ed.id === settings.default_editor) && (
+                <option value={settings.default_editor}>
+                  {settings.default_editor} (not enabled)
+                </option>
+              )}
             {editors.map((ed) => (
               <option key={ed.id} value={ed.id}>
                 {ed.name}

@@ -244,8 +244,13 @@ export default function Database() {
   } = useDatabaseSources();
   const sources = useMemo(() => rawSources || [], [rawSources]);
   const activeSource = useMemo(
-    () => sources.find((s) => s.is_active) || sources[0],
-    [sources],
+    () =>
+      (dbStatus?.active_target
+        ? sources.find((s) => s.id === dbStatus.active_target)
+        : undefined) ||
+      sources.find((s) => s.is_active) ||
+      sources[0],
+    [sources, dbStatus?.active_target],
   );
   const activeSourceId = dbStatus?.active_target || activeSource?.id || "default";
   // SQL dialect of the server that runs this page's statements. Selecting a
@@ -1277,7 +1282,9 @@ $mysqli->close();
           activeSourceId={activeSourceId}
           serverLabel={
             activeSource?.name ||
-            (dbStatus?.host ? `${dbStatus.host}:${dbStatus.port || "3306"}` : "Localhost")
+            (dbStatus?.host
+              ? `${dbStatus.host}:${dbStatus.port || (activeDriver === "postgres" ? "5432" : "3306")}`
+              : "Localhost")
           }
           connected={dbStatus?.connected}
           onSelectDb={handleSelectDb}
@@ -1310,15 +1317,10 @@ $mysqli->close();
             >
               <Server size={16} className="shrink-0" />
               <span className="truncate whitespace-nowrap">
-                {activeSource?.database &&
-                !["postgres", "mysql", "mariadb", "root"].includes(
-                  activeSource.database.toLowerCase(),
-                )
-                  ? activeSource.database
-                  : activeSource?.name ||
-                    (dbStatus?.host
-                      ? `${dbStatus.host}:${dbStatus.port || (dbDriver === "postgres" ? "5432" : "3306")}`
-                      : "127.0.0.1")}
+                {activeSource?.name ||
+                  (dbStatus?.host
+                    ? `${dbStatus.host}:${dbStatus.port || (activeDriver === "postgres" ? "5432" : "3306")}`
+                    : "127.0.0.1")}
               </span>
             </div>
             {selectedDB && (
@@ -1423,12 +1425,18 @@ $mysqli->close();
               value={dbDriver}
               disabled={setDriverMutation.isPending || setTargetMutation.isPending}
               onChange={(e) => {
+                const prev = dbDriver;
                 const val = e.target.value as "mysql" | "postgres";
                 setDbDriver(val);
                 localStorage.setItem("db_driver", val);
                 setSelectedDB(null);
                 setSelectedTable(null);
-                setDriverMutation.mutate(val);
+                setDriverMutation.mutate(val, {
+                  onError: () => {
+                    setDbDriver(prev);
+                    localStorage.setItem("db_driver", prev);
+                  },
+                });
               }}
               className="bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)] text-xs rounded-md px-2 py-1 focus:outline-none focus:ring-1 focus:ring-[var(--primary)] disabled:opacity-50"
             >
@@ -2457,7 +2465,11 @@ $mysqli->close();
           {activeTab === "sql" && (
             <div className="flex-1 overflow-hidden">
               <Suspense fallback={LazyFallback}>
-                <SQLConsole database={selectedDB || ""} />
+                <SQLConsole
+                  key={`${activeSourceId}::${selectedDB || ""}`}
+                  sourceId={activeSourceId}
+                  database={selectedDB || ""}
+                />
               </Suspense>
             </div>
           )}

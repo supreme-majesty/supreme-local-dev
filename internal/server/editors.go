@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Editors are opened through their URL schemes: the browser hands the link to
@@ -57,13 +59,19 @@ func remoteWSL(scheme string) func(string, string) string {
 	}
 }
 
+func queryEscapePath(p string) string {
+	// RFC 3986 percent-encoding (%20 instead of +) so strict macOS NSURLComponents
+	// parsers (such as Nova) never interpret spaces as literal '+' characters.
+	return strings.ReplaceAll(url.QueryEscape(p), "+", "%20")
+}
+
 func jetbrains(scheme string) func(string) string {
-	return func(p string) string { return scheme + "://open?file=" + url.QueryEscape(p) }
+	return func(p string) string { return scheme + "://open?file=" + queryEscapePath(p) }
 }
 
 func openFileURL(scheme string) func(string) string {
 	return func(p string) string {
-		return scheme + "://open?url=" + url.QueryEscape("file://"+slashPrefixed(p))
+		return scheme + "://open?url=" + queryEscapePath("file://"+slashPrefixed(p))
 	}
 }
 
@@ -248,7 +256,7 @@ var editorSchemes = []editorScheme{
 	{
 		ID: "nova", Name: "Nova",
 		build: func(p string) string {
-			return "nova://open?path=" + url.QueryEscape(p)
+			return "nova://open?path=" + queryEscapePath(p)
 		},
 		lineStyle: "query",
 		bins:      []string{"nova"},
@@ -273,7 +281,8 @@ var editorSchemes = []editorScheme{
 // slashPrefixed returns p as a URL path: a leading slash and each segment
 // percent-encoded ("C:/Users/Supreme Majesty" -> "/C:/Users/Supreme%20Majesty").
 func slashPrefixed(p string) string {
-	segments := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	trimmed := strings.TrimLeft(p, "/")
+	segments := strings.Split(trimmed, "/")
 	for i, s := range segments {
 		segments[i] = strings.ReplaceAll(url.PathEscape(s), "%3A", ":")
 	}
@@ -281,7 +290,7 @@ func slashPrefixed(p string) string {
 }
 
 var (
-	desktopMount = regexp.MustCompile(`^/run/desktop/mnt/host/([a-zA-Z])(/.*)?$`)
+	desktopMount = regexp.MustCompile(`^(?:/run/desktop/mnt/host|/host_mnt|/mnt/host)/([a-zA-Z])(/.*)?$`)
 	wslShare     = regexp.MustCompile(`(?i)^//wsl(?:\$|\.localhost)/([^/]+)(/.*)?$`)
 )
 
@@ -306,7 +315,11 @@ func editorLinkWithLine(ed editorScheme, hostPath string, line int) string {
 	}
 	if link == "" {
 		if m := desktopMount.FindStringSubmatch(p); m != nil {
-			p = strings.ToUpper(m[1]) + ":" + m[2]
+			rest := m[2]
+			if rest == "" {
+				rest = "/"
+			}
+			p = strings.ToUpper(m[1]) + ":" + rest
 		}
 		link = ed.build(p)
 	}
@@ -337,9 +350,25 @@ func parseEnvEditors(raw string) []string {
 	return out
 }
 
+var (
+	detectedEditorsMu    sync.Mutex
+	detectedEditorsCache map[string]bool
+	detectedEditorsAt    time.Time
+)
+
 // detectInstalledEditors inspects the local machine for installed editors when
-// SLD runs natively outside a container.
+// SLD runs natively outside a container (cached for 60s to avoid per-request
+// PATH/filesystem scans).
 func detectInstalledEditors() map[string]bool {
+	detectedEditorsMu.Lock()
+	defer detectedEditorsMu.Unlock()
+	if detectedEditorsCache != nil && time.Since(detectedEditorsAt) < 60*time.Second {
+		cp := make(map[string]bool, len(detectedEditorsCache))
+		for k, v := range detectedEditorsCache {
+			cp[k] = v
+		}
+		return cp
+	}
 	found := make(map[string]bool)
 	home, _ := os.UserHomeDir()
 	for _, ed := range editorSchemes {
@@ -347,7 +376,13 @@ func detectInstalledEditors() map[string]bool {
 			found[ed.ID] = true
 		}
 	}
-	return found
+	detectedEditorsCache = found
+	detectedEditorsAt = time.Now()
+	cp := make(map[string]bool, len(found))
+	for k, v := range found {
+		cp[k] = v
+	}
+	return cp
 }
 
 func isEditorInstalledLocally(ed editorScheme, home string) bool {
@@ -361,6 +396,12 @@ func isEditorInstalledLocally(ed editorScheme, home string) bool {
 		localAppData := os.Getenv("LOCALAPPDATA")
 		programFiles := os.Getenv("ProgramFiles")
 		for _, tmpl := range ed.winPaths {
+			if strings.Contains(tmpl, "%LOCALAPPDATA%") && localAppData == "" {
+				continue
+			}
+			if strings.Contains(tmpl, "%ProgramFiles%") && programFiles == "" {
+				continue
+			}
 			p := strings.ReplaceAll(tmpl, "%LOCALAPPDATA%", localAppData)
 			p = strings.ReplaceAll(p, "%ProgramFiles%", programFiles)
 			if p != "" && !strings.Contains(p, "%") {
@@ -370,14 +411,17 @@ func isEditorInstalledLocally(ed editorScheme, home string) bool {
 			}
 		}
 		if ed.jetbrains != "" {
-			for _, base := range []string{
-				filepath.Join(programFiles, "JetBrains"),
-				filepath.Join(localAppData, "Programs"),
-				filepath.Join(localAppData, "JetBrains", "Toolbox", "apps"),
-			} {
-				if base == "" {
-					continue
-				}
+			var bases []string
+			if programFiles != "" {
+				bases = append(bases, filepath.Join(programFiles, "JetBrains"))
+			}
+			if localAppData != "" {
+				bases = append(bases,
+					filepath.Join(localAppData, "Programs"),
+					filepath.Join(localAppData, "JetBrains", "Toolbox", "apps"),
+				)
+			}
+			for _, base := range bases {
 				if matches, _ := filepath.Glob(filepath.Join(base, ed.jetbrains+"*")); len(matches) > 0 {
 					return true
 				}
@@ -454,17 +498,13 @@ func isEditorInstalledLocally(ed editorScheme, home string) bool {
 //  2. SLD_EDITORS environment variable (when non-empty)
 //  3. Native host auto-detection when not running inside a container
 //  4. Full catalog (fallback in containers before the user customizes it)
-func (s *Server) resolveEditors() (all []editorView, enabled []editorView) {
-	var detected map[string]bool
-	if s.opts.Env != nil && !s.opts.Env.InContainer() {
-		detected = detectInstalledEditors()
-	}
-
+func (s *Server) resolveEditors(includeDetection bool) (all []editorView, enabled []editorView) {
 	enabledSet := make(map[string]bool)
 	var customOrder []string
 	if s.settings != nil {
 		if configured := s.settings.Get().EnabledEditors; len(configured) > 0 {
 			for _, id := range configured {
+				id = strings.ToLower(strings.TrimSpace(id))
 				if isValidEditorID(id) && !enabledSet[id] {
 					enabledSet[id] = true
 					customOrder = append(customOrder, id)
@@ -480,6 +520,12 @@ func (s *Server) resolveEditors() (all []editorView, enabled []editorView) {
 			}
 		}
 	}
+
+	var detected map[string]bool
+	if (includeDetection || len(enabledSet) == 0) && s.opts.Env != nil && !s.opts.Env.InContainer() {
+		detected = detectInstalledEditors()
+	}
+
 	if len(enabledSet) == 0 && len(detected) > 0 {
 		for id := range detected {
 			enabledSet[id] = true
@@ -525,9 +571,10 @@ func (s *Server) resolveEditors() (all []editorView, enabled []editorView) {
 // handleEditors lists editors: GET /api/system/editors (enabled only) or
 // GET /api/system/editors?all=1 (full catalog with enabled/detected flags).
 func (s *Server) handleEditors(w http.ResponseWriter, r *http.Request) {
-	all, enabled := s.resolveEditors()
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("all")))
-	if q == "1" || q == "true" {
+	wantAll := q == "1" || q == "true"
+	all, enabled := s.resolveEditors(wantAll)
+	if wantAll {
 		writeJSON(w, http.StatusOK, all)
 		return
 	}
@@ -566,12 +613,16 @@ func (s *Server) handleOpenEditor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	wantedEditor := strings.TrimSpace(body.Editor)
+	wantedEditor := strings.ToLower(strings.TrimSpace(body.Editor))
+	if wantedEditor != "" && !isValidEditorID(wantedEditor) {
+		writeError(w, http.StatusBadRequest, "unknown editor id: "+wantedEditor)
+		return
+	}
 	if wantedEditor == "" && s.settings != nil {
-		wantedEditor = s.settings.Get().DefaultEditor
+		wantedEditor = strings.ToLower(strings.TrimSpace(s.settings.Get().DefaultEditor))
 	}
 	if wantedEditor == "" {
-		_, enabled := s.resolveEditors()
+		_, enabled := s.resolveEditors(false)
 		if len(enabled) > 0 {
 			wantedEditor = enabled[0].ID
 		}
@@ -584,7 +635,7 @@ func (s *Server) handleOpenEditor(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	hostPath := path
-	if s.opts.Env.InContainer() {
+	if s.opts.Env != nil && s.opts.Env.InContainer() {
 		hp, err := s.opts.Env.HostPath(path)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "cannot tell where this folder is on your machine: "+err.Error())

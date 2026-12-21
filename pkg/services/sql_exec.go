@@ -2,17 +2,30 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
 )
+
+func newTxID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return "tx_" + hex.EncodeToString(b[:])
+	}
+	return fmt.Sprintf("tx_%d", time.Now().UnixNano())
+}
 
 // maxDetailedStatementResults bounds how many per-statement result entries are
 // returned in QueryResult.Results so huge DML scripts (e.g. 2,000 INSERTs)
 // still execute completely without bloating the JSON payload with thousands of
 // empty statement objects.
 const maxDetailedStatementResults = 50
+
+// maxQueryResultRows caps rows buffered per single SELECT result set in RAM.
+const maxQueryResultRows = 10000
 
 // sqlStmtRunner is satisfied by both *sql.Conn and *sql.Tx so multi-statement
 // SQL scripts can run sequentially on a single pinned database connection
@@ -23,7 +36,11 @@ type sqlStmtRunner interface {
 }
 
 func executeSQLScript(ctx context.Context, run sqlStmtRunner, query string, rollbackOnErr bool) (*QueryResult, error) {
-	stmts, err := splitSQLStatements(strings.NewReader(query))
+	return executeSQLScriptFor(ctx, run, query, "mysql", rollbackOnErr)
+}
+
+func executeSQLScriptFor(ctx context.Context, run sqlStmtRunner, query, dialect string, rollbackOnErr bool) (*QueryResult, error) {
+	stmts, err := splitSQLStatementsFor(strings.NewReader(query), dialect)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse SQL: %w", err)
 	}
@@ -41,30 +58,40 @@ func executeSQLScript(ctx context.Context, run sqlStmtRunner, query string, roll
 	var totalAffected int64
 	inScriptTx := false
 
+	rollbackOpenTx := func() {
+		if rollbackOnErr && inScriptTx {
+			rbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, _ = run.ExecContext(rbCtx, "ROLLBACK")
+			cancel()
+			inScriptTx = false
+		}
+	}
+
 	for idx, stmt := range stmts {
 		stmtStart := time.Now()
 		kw := leadingSQLKeyword(stmt)
 		switch kw {
 		case "START", "BEGIN":
 			inScriptTx = true
-		case "COMMIT", "ROLLBACK":
+		case "COMMIT":
 			inScriptTx = false
+		case "ROLLBACK":
+			// "ROLLBACK TO [SAVEPOINT] sp" keeps the transaction open!
+			if !isRollbackToSavepoint(stmt) {
+				inScriptTx = false
+			}
 		}
 
 		if returnsRows(stmt) {
 			rows, err := run.QueryContext(ctx, stmt)
 			if err != nil {
-				if rollbackOnErr && inScriptTx {
-					_, _ = run.ExecContext(ctx, "ROLLBACK")
-				}
+				rollbackOpenTx()
 				return nil, formatStmtError(idx, len(stmts), stmt, err)
 			}
 			cols, data, scanErr := scanSQLRows(rows)
 			_ = rows.Close()
 			if scanErr != nil {
-				if rollbackOnErr && inScriptTx {
-					_, _ = run.ExecContext(ctx, "ROLLBACK")
-				}
+				rollbackOpenTx()
 				return nil, formatStmtError(idx, len(stmts), stmt, scanErr)
 			}
 			sr := StatementResult{
@@ -79,16 +106,13 @@ func executeSQLScript(ctx context.Context, run sqlStmtRunner, query string, roll
 			if keepAll || len(results) < maxDetailedStatementResults {
 				results = append(results, sr)
 			} else {
-				// Sliding window of the most recent row-returning results for massive scripts.
 				copy(results, results[1:])
 				results[len(results)-1] = sr
 			}
 		} else {
 			res, err := run.ExecContext(ctx, stmt)
 			if err != nil {
-				if rollbackOnErr && inScriptTx {
-					_, _ = run.ExecContext(ctx, "ROLLBACK")
-				}
+				rollbackOpenTx()
 				return nil, formatStmtError(idx, len(stmts), stmt, err)
 			}
 			aff, _ := res.RowsAffected()
@@ -107,6 +131,10 @@ func executeSQLScript(ctx context.Context, run sqlStmtRunner, query string, roll
 			}
 		}
 	}
+
+	// If a script opened START TRANSACTION / BEGIN without a COMMIT (and is not
+	// running inside an explicit UI txId), roll back so we never leak locks.
+	rollbackOpenTx()
 
 	out := &QueryResult{
 		Columns:         []string{},
@@ -128,16 +156,43 @@ func executeSQLScript(ctx context.Context, run sqlStmtRunner, query string, roll
 	return out, nil
 }
 
+func isRollbackToSavepoint(stmt string) bool {
+	fields := strings.Fields(strings.ToUpper(stmt))
+	if len(fields) < 2 || fields[0] != "ROLLBACK" {
+		return false
+	}
+	// ROLLBACK TO ... or ROLLBACK WORK TO ... or ROLLBACK TRANSACTION TO ...
+	for _, f := range fields[1:min(len(fields), 4)] {
+		if f == "TO" {
+			return true
+		}
+	}
+	return false
+}
+
 func scanSQLRows(rows *sql.Rows) ([]string, []map[string]interface{}, error) {
-	cols, err := rows.Columns()
+	rawCols, err := rows.Columns()
 	if err != nil {
 		return nil, nil, err
 	}
-	if cols == nil {
-		cols = []string{}
+	// Disambiguate duplicate column names (e.g. SELECT u.id, p.id FROM ...)
+	// so earlier columns are never silently overwritten in the row map.
+	cols := make([]string, len(rawCols))
+	seen := make(map[string]int, len(rawCols))
+	for i, c := range rawCols {
+		seen[c]++
+		if seen[c] == 1 {
+			cols[i] = c
+		} else {
+			cols[i] = fmt.Sprintf("%s_%d", c, seen[c])
+		}
 	}
+
 	data := make([]map[string]interface{}, 0)
 	for rows.Next() {
+		if len(data) >= maxQueryResultRows {
+			break
+		}
 		values := make([]interface{}, len(cols))
 		valuePtrs := make([]interface{}, len(cols))
 		for i := range values {
@@ -160,11 +215,17 @@ func scanSQLRows(rows *sql.Rows) ([]string, []map[string]interface{}, error) {
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	// Drain any remaining result sets (e.g. from stored procedure CALL) so the
+	// underlying connection stays synchronized.
+	for rows.NextResultSet() {
+		for rows.Next() {
+		}
+	}
 	return cols, data, nil
 }
 
 func leadingSQLKeyword(stmt string) string {
-	s := strings.TrimSpace(stmt)
+	s := stripLeadingSQLNoise(stmt)
 	if i := strings.IndexAny(s, " \t\r\n(;"); i >= 0 {
 		s = s[:i]
 	}

@@ -117,27 +117,29 @@ func (st *settingsStore) copyLocked() Settings {
 	return c
 }
 
-// Update applies fn to the settings and saves them.
+// Update applies fn to a copy of the settings, persists them to disk, and
+// commits the new state in memory only after the atomic rename succeeds.
 func (st *settingsStore) Update(fn func(*Settings)) (Settings, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	fn(&st.s)
-	for id, on := range st.s.Autostart { // keep the file small
+	next := st.copyLocked()
+	fn(&next)
+	for id, on := range next.Autostart { // keep the file small
 		if !on {
-			delete(st.s.Autostart, id)
+			delete(next.Autostart, id)
 		}
 	}
-	for id, on := range st.s.Running {
+	for id, on := range next.Running {
 		if !on {
-			delete(st.s.Running, id)
+			delete(next.Running, id)
 		}
 	}
-	for id, on := range st.s.SleepExempt {
+	for id, on := range next.SleepExempt {
 		if !on {
-			delete(st.s.SleepExempt, id)
+			delete(next.SleepExempt, id)
 		}
 	}
-	data, err := json.MarshalIndent(st.s, "", "  ")
+	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return Settings{}, err
 	}
@@ -149,8 +151,10 @@ func (st *settingsStore) Update(fn func(*Settings)) (Settings, error) {
 		return Settings{}, err
 	}
 	if err := os.Rename(tmp, st.path); err != nil {
+		_ = os.Remove(tmp)
 		return Settings{}, err
 	}
+	st.s = next
 	return st.copyLocked(), nil
 }
 

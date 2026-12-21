@@ -3,6 +3,9 @@ package services
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 func TestIsSystemDatabase(t *testing.T) {
@@ -83,9 +86,13 @@ func TestDSNHelpers(t *testing.T) {
 	t.Setenv("SLD_DB_HOST", "test-db")
 	t.Setenv("SLD_DB_PORT", "3307")
 	t.Setenv("SLD_DB_USER", "admin")
-	t.Setenv("SLD_DB_PASS", "secret")
-	if got := MySQLDSN(); got != "admin:secret@tcp(test-db:3307)/?timeout=5s&readTimeout=15s&writeTimeout=15s" {
-		t.Fatalf("unexpected MySQLDSN: %s", got)
+	t.Setenv("SLD_DB_PASS", "sec@ret/1?2")
+	parsed, err := mysql.ParseDSN(MySQLDSN())
+	if err != nil {
+		t.Fatalf("ParseDSN(MySQLDSN()) failed: %v", err)
+	}
+	if parsed.User != "admin" || parsed.Passwd != "sec@ret/1?2" || parsed.Addr != "test-db:3307" || parsed.Timeout != 5*time.Second || parsed.ReadTimeout != 15*time.Second || parsed.WriteTimeout != 15*time.Second {
+		t.Fatalf("unexpected MySQLDSN parsed config: %+v", parsed)
 	}
 
 	t.Setenv("SLD_PG_HOST", "test-pg")

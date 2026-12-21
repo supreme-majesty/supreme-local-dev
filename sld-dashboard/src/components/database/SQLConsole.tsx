@@ -30,6 +30,7 @@ import { ChartBuilder } from "./ChartBuilder";
 
 interface SQLConsoleProps {
   database: string | null;
+  sourceId?: string;
 }
 
 interface StatementResult {
@@ -214,13 +215,13 @@ function convertToCSV(columns: string[], rows: any[]): string {
   return `${header}\n${body}`;
 }
 
-export function SQLConsole({ database }: SQLConsoleProps) {
+export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
   const driver = useSqlDriver();
   const qi = (name: string) => quoteIdent(driver, name);
+  const storageKey = database ? `sld_sql_tabs_${sourceId || "default"}_${database}` : null;
+  const legacyStorageKey = database ? `sld_sql_tabs_${database}` : null;
   const [tabs, setTabs] = useState<QueryTab[]>(() => {
-    const saved = localStorage.getItem(`sld_sql_tabs_${database}`);
-    if (saved) return JSON.parse(saved);
-    return [
+    const fallback: QueryTab[] = [
       {
         id: "1",
         title: "Query 1",
@@ -230,19 +231,56 @@ export function SQLConsole({ database }: SQLConsoleProps) {
         error: null,
       },
     ];
+    try {
+      const saved =
+        (storageKey ? localStorage.getItem(storageKey) : null) ??
+        (legacyStorageKey ? localStorage.getItem(legacyStorageKey) : null);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const valid = parsed
+            .filter((t): t is Partial<QueryTab> & { id: string } => Boolean(t && typeof t.id === "string"))
+            .map((t, i) => ({
+              id: t.id,
+              title: typeof t.title === "string" && t.title ? t.title : `Query ${i + 1}`,
+              query: typeof t.query === "string" ? t.query : "",
+              result: null,
+              isExecuting: false,
+              error: null,
+            }));
+          if (valid.length > 0) return valid;
+        }
+      }
+    } catch {
+      // Corrupt localStorage entry — fall back to a clean tab.
+    }
+    return fallback;
   });
-  const [activeTabId, setActiveTabId] = useState<string>("1");
+  const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0]?.id ?? "1");
   const activeTabIdRef = useRef(activeTabId);
   useEffect(() => {
     activeTabIdRef.current = activeTabId;
+    setEditingCell(null);
   }, [activeTabId]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
 
   const [autoSave, setAutoSave] = useState(() => {
-    return localStorage.getItem("sld_sql_autosave") === "true";
+    const raw = localStorage.getItem("sld_sql_autosave");
+    return raw === null ? true : raw === "true";
   });
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem(HISTORY_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore corrupt history JSON.
+    }
+    return [];
+  });
   const [showHistory, setShowHistory] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
   const [showBuilder, setShowBuilder] = useState(false);
@@ -264,16 +302,36 @@ export function SQLConsole({ database }: SQLConsoleProps) {
   } | null>(null);
 
   const { data: tables } = useTables(database || "");
+  const tablesRef = useRef(tables);
+  const driverRef = useRef(driver);
+  const completionDisposableRef = useRef<{ dispose: () => void } | null>(null);
+  const savingCellRef = useRef(false);
+
+  useEffect(() => {
+    tablesRef.current = tables;
+  }, [tables]);
+
+  useEffect(() => {
+    driverRef.current = driver;
+  }, [driver]);
+
+  useEffect(() => {
+    return () => {
+      completionDisposableRef.current?.dispose();
+      completionDisposableRef.current = null;
+    };
+  }, []);
+
   const { data: snippets = [] } = useSnippets();
   const saveSnippetMutation = useSaveSnippetMutation();
   const [isSavingSnippet, setIsSavingSnippet] = useState(false);
   const [snippetLabel, setSnippetLabel] = useState("");
   const [viewMode, setViewMode] = useState<'table' | 'chart'>('table');
 
-  // Save tabs on change (persist only query text, never large result sets,
-  // so huge multi-statement outputs cannot exceed localStorage quota).
+  // Save tabs on change when Auto Save is ON (persist only query text, never large
+  // result sets, so huge multi-statement outputs cannot exceed localStorage quota).
   useEffect(() => {
-    if (!database) return;
+    if (!storageKey || !autoSave) return;
     try {
       const compact = tabs.map((t) => ({
         id: t.id,
@@ -283,11 +341,11 @@ export function SQLConsole({ database }: SQLConsoleProps) {
         isExecuting: false,
         error: null,
       }));
-      localStorage.setItem(`sld_sql_tabs_${database}`, JSON.stringify(compact));
+      localStorage.setItem(storageKey, JSON.stringify(compact));
     } catch {
       // Ignore storage quota errors for massive scripts.
     }
-  }, [tabs, database]);
+  }, [tabs, storageKey, autoSave]);
 
   // Persist auto-save preference
   useEffect(() => {
@@ -359,12 +417,13 @@ export function SQLConsole({ database }: SQLConsoleProps) {
     },
   });
 
-  const { mutate: runQuery, isPending, error: queryError, reset: resetQuery } = useMutation({
+  const { mutate: runQuery, isPending, reset: resetQuery } = useMutation({
     mutationFn: async (vars: { database: string; query: string; txId?: string; tabId: string }) => {
+      updateTab(vars.tabId, { error: null });
       const data = await executeQuery(vars.database, vars.query, vars.txId);
       return { data, tabId: vars.tabId };
     },
-    onSuccess: ({ data, tabId }) => {
+    onSuccess: ({ data, tabId }, vars) => {
       let defaultIdx: number | undefined = undefined;
       if (data.results && data.results.length > 1) {
         const lastWithRows = [...data.results]
@@ -374,26 +433,34 @@ export function SQLConsole({ database }: SQLConsoleProps) {
         defaultIdx = lastWithRows ? lastWithRows.idx : data.results.length - 1;
       }
       updateTab(tabId, { result: data, selectedResultIdx: defaultIdx, error: null });
-      // Add to history
-      if (activeTab.query.trim() && database) {
+      setEditingCell(null);
+      // Record the exact executed query & database (works even if the user switched tabs).
+      const executed = vars.query.trim();
+      if (executed && vars.database) {
         const entry: HistoryEntry = {
-          query: activeTab.query.trim(),
-          database,
+          query: executed,
+          database: vars.database,
           timestamp: Date.now(),
         };
-        const newHistory = [
-          entry,
-          ...history.filter((h) => h.query !== entry.query),
-        ];
-        setHistory(newHistory);
-        saveHistory(newHistory);
+        setHistory((prev) => {
+          const next = [entry, ...prev.filter((h) => h.query !== entry.query)];
+          try {
+            saveHistory(next);
+          } catch {
+            // Ignore localStorage quota errors.
+          }
+          return next;
+        });
       }
     },
     onError: (err, vars) => {
-      if (err instanceof Error && err.message.includes("not found or expired")) {
-        updateTab(vars.tabId, { txId: undefined });
+      const message = err instanceof Error ? err.message : String(err);
+      const patch: Partial<QueryTab> = { error: message };
+      if (message.includes("not found or expired")) {
+        patch.txId = undefined;
       }
-    }
+      updateTab(vars.tabId, patch);
+    },
   });
   const handleRun = useCallback(() => {
     if (!database) return;
@@ -478,11 +545,11 @@ export function SQLConsole({ database }: SQLConsoleProps) {
     }
   };
 
-  const handleEditorMount = (editor: { addCommand: (key: number, cb: () => void) => void; getSelection?: () => { isEmpty: () => boolean } | null; getModel?: () => { getValueInRange: (range: unknown) => string } | null }, monaco: { languages: { registerCompletionItemProvider: (lang: string, provider: unknown) => void; CompletionItemKind: Record<string, number> }; KeyMod: { CtrlCmd: number }; KeyCode: { Enter: number } }) => {
+  const handleEditorMount = (editor: { addCommand: (key: number, cb: () => void) => void; getSelection?: () => { isEmpty: () => boolean } | null; getModel?: () => { getValueInRange: (range: unknown) => string } | null }, monaco: { languages: { registerCompletionItemProvider: (lang: string, provider: unknown) => { dispose: () => void }; CompletionItemKind: Record<string, number> }; KeyMod: { CtrlCmd: number }; KeyCode: { Enter: number } }) => {
     editorRef.current = editor;
-    // Register SQL keywords autocomplete
-    // Register SQL keywords and schema autocomplete
-    monaco.languages.registerCompletionItemProvider("sql", {
+    completionDisposableRef.current?.dispose();
+    // Register SQL keywords and live schema autocomplete (disposed on unmount)
+    completionDisposableRef.current = monaco.languages.registerCompletionItemProvider("sql", {
       provideCompletionItems: (model: { getWordUntilPosition: (pos: { lineNumber: number; column: number }) => { startColumn: number } }, position: { lineNumber: number; column: number }) => {
         const suggestions: { label: string; kind: number; insertText: string; range: { startLineNumber: number; endLineNumber: number; startColumn: number; endColumn: number }; detail?: string }[] = [];
         
@@ -510,13 +577,14 @@ export function SQLConsole({ database }: SQLConsoleProps) {
           });
         });
 
-        // Tables
-        if (tables) {
-          tables.forEach((t: { name: string; engine?: string }) => {
+        // Live tables from ref (never stale across DB loads or dialect switches)
+        const liveTables = tablesRef.current;
+        if (liveTables) {
+          liveTables.forEach((t: { name: string; engine?: string }) => {
             suggestions.push({
               label: t.name,
               kind: monaco.languages.CompletionItemKind.Struct,
-              insertText: `${qi(t.name)}`,
+              insertText: `${quoteIdent(driverRef.current, t.name)}`,
               detail: `Table (${t.engine})`,
               range: {
                 startLineNumber: position.lineNumber,
@@ -588,38 +656,49 @@ export function SQLConsole({ database }: SQLConsoleProps) {
   };
 
   const handleEditCell = (rowIdx: number, col: string, currentValue: string | number | boolean | null) => {
-    // Check if we can identify the table
-    const match = activeTab.query.match(/FROM\s+`?([a-zA-Z0-9_]+)`?/i);
+    // Disallow inline edits on multi-statement results where the source table
+    // for an individual statement cannot be unambiguously inferred.
+    if (activeTab.result?.results && activeTab.result.results.length > 1) {
+      return;
+    }
+    const match = activeTab.query.match(/FROM\s+[`"]?([a-zA-Z0-9_]+)[`"]?/i);
     if (!match) {
       alert("Cannot edit cell: Could not automatically determine the table name from your query. Please use a simple SELECT query.");
       return;
     }
-    setEditingCell({ rowIdx, col, value: String(currentValue === null ? "" : currentValue) });
+    setEditingCell({ rowIdx, col, value: currentValue === null ? "" : String(currentValue) });
   };
 
   const handleSaveCell = async () => {
-    if (!editingCell || !activeTab.result || !database) return;
-    
+    if (savingCellRef.current || !editingCell || !activeDisplayedResult || !activeTab.result || !database) return;
+    if (activeTab.result.results && activeTab.result.results.length > 1) {
+      setEditingCell(null);
+      return;
+    }
+
     const { rowIdx, col, value } = editingCell;
-    const row = activeTab.result.rows[rowIdx];
+    const row = activeDisplayedResult.rows?.[rowIdx];
+    if (!row) {
+      setEditingCell(null);
+      return;
+    }
     const originalValue = row[col];
-    
-    if (String(originalValue) === value) {
+    const originalStr = originalValue === null || originalValue === undefined ? "" : String(originalValue);
+    if (originalStr === value) {
       setEditingCell(null); // No change
       return;
     }
 
-    const match = activeTab.query.match(/FROM\s+`?([a-zA-Z0-9_]+)`?/i);
+    const match = activeTab.query.match(/FROM\s+[`"]?([a-zA-Z0-9_]+)[`"]?/i);
     const tableName = match ? match[1] : null;
-    
     if (!tableName) {
       alert("Could not determine table name.");
       setEditingCell(null);
       return;
     }
 
-    // Determine a row identifier. Prefer 'id', otherwise use the first column
-    const pkCol = activeTab.result.columns.includes("id") ? "id" : activeTab.result.columns[0];
+    const cols = activeDisplayedResult.columns || [];
+    const pkCol = cols.includes("id") ? "id" : cols[0];
     const pkValue = row[pkCol];
 
     if (pkValue === undefined || pkValue === null) {
@@ -629,7 +708,7 @@ export function SQLConsole({ database }: SQLConsoleProps) {
     }
 
     const escapeValue = (val: string) => {
-      if (val === "" && originalValue === null) return "NULL"; // rough guess
+      if (val === "" && originalValue === null) return "NULL";
       const num = Number(val);
       if (!isNaN(num) && val.trim() !== "") return val;
       return `'${val.replace(/'/g, "''")}'`;
@@ -637,19 +716,18 @@ export function SQLConsole({ database }: SQLConsoleProps) {
 
     const updateQuery = `UPDATE ${qi(tableName)} SET ${qi(col)} = ${escapeValue(value)} WHERE ${qi(pkCol)} = '${String(pkValue).replace(/'/g, "''")}'${driver === "postgres" ? "" : " LIMIT 1"}`;
 
+    savingCellRef.current = true;
     try {
       await executeQuery(database, updateQuery);
-      
-      // Update local state to reflect change without re-running the main query
       const newResult = { ...activeTab.result };
-      newResult.rows = [...activeTab.result.rows];
+      newResult.rows = [...(activeTab.result.rows || [])];
       newResult.rows[rowIdx] = { ...newResult.rows[rowIdx], [col]: value };
       updateActiveTab({ result: newResult });
-      
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       alert(`Update failed: ${message}`);
     } finally {
+      savingCellRef.current = false;
       setEditingCell(null);
     }
   };
@@ -1034,16 +1112,23 @@ export function SQLConsole({ database }: SQLConsoleProps) {
 
       {/* Results */}
       <div className="mt-4">
-        {queryError ? (
+        {activeTab.error ? (
           <Card className="bg-red-500/5 border-red-500/20 p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-3 text-red-500">
                 <AlertCircle size={18} className="mt-0.5 flex-shrink-0" />
                 <div className="font-mono text-sm whitespace-pre-wrap break-words">
-                  {(queryError as Error).message}
+                  {activeTab.error}
                 </div>
               </div>
-              <Button size="sm" variant="ghost" onClick={() => resetQuery()}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  resetQuery();
+                  updateActiveTab({ error: null });
+                }}
+              >
                 <Eraser size={14} />
               </Button>
             </div>
@@ -1079,7 +1164,10 @@ export function SQLConsole({ database }: SQLConsoleProps) {
                   {hasMultiResults && batchResult.results && batchResult.results.length > 12 ? (
                     <select
                       value={selectedIdx}
-                      onChange={(e) => updateActiveTab({ selectedResultIdx: Number(e.target.value) })}
+                      onChange={(e) => {
+                        setEditingCell(null);
+                        updateActiveTab({ selectedResultIdx: Number(e.target.value) });
+                      }}
                       className="h-7 max-w-md rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-xs font-mono text-[var(--foreground)] focus:outline-none focus:border-[var(--ring)]"
                     >
                       {batchResult.results.map((sr, idx) => {
@@ -1114,7 +1202,10 @@ export function SQLConsole({ database }: SQLConsoleProps) {
                           key={idx}
                           type="button"
                           title={sr.statement || `Statement ${num}`}
-                          onClick={() => updateActiveTab({ selectedResultIdx: idx })}
+                          onClick={() => {
+                          setEditingCell(null);
+                          updateActiveTab({ selectedResultIdx: idx });
+                        }}
                           className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-mono shrink-0 border transition-colors ${
                             active
                               ? "bg-[var(--primary)]/15 border-[var(--primary)] text-[var(--primary)] font-medium"
@@ -1207,7 +1298,7 @@ export function SQLConsole({ database }: SQLConsoleProps) {
                 )}
               </div>
 
-              {viewMode === 'chart' ? (
+              {viewMode === 'chart' && displayRows.length > 0 ? (
                 <div className="p-4 border-t border-[var(--border)] min-h-[400px]">
                   <ChartBuilder data={displayRows} columns={displayCols} />
                 </div>

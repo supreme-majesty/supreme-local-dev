@@ -140,15 +140,16 @@ type CatalogDatabase struct {
 
 // DatabaseService manages database connections via drivers
 type DatabaseService struct {
-	mu            sync.RWMutex
-	db            *sql.DB // Legacy, to be replaced by driver
-	Driver        DatabaseDriver
-	driverName    string
-	dsn           string
-	SnapDir       string
-	activeConfig  ConnectionConfig
-	activeTarget  string
-	sourceDrivers map[string]DatabaseDriver
+	mu                sync.RWMutex
+	db                *sql.DB // Legacy, to be replaced by driver
+	Driver            DatabaseDriver
+	driverName        string
+	defaultDriverName string
+	dsn               string
+	SnapDir           string
+	activeConfig      ConnectionConfig
+	activeTarget      string
+	sourceDrivers     map[string]DatabaseDriver
 
 	// ContainerExec runs a command in a container. When set and the active
 	// target names its container, dumps and restores run there.
@@ -158,11 +159,12 @@ type DatabaseService struct {
 // NewDatabaseService creates a new database service
 func NewDatabaseService() *DatabaseService {
 	return &DatabaseService{
-		Driver:        NewMySQLDriver(),
-		driverName:    "mysql",
-		SnapDir:       filepath.Join(stateDir(), "snapshots"),
-		activeTarget:  "default",
-		sourceDrivers: make(map[string]DatabaseDriver),
+		Driver:            NewMySQLDriver(),
+		driverName:        "mysql",
+		defaultDriverName: "mysql",
+		SnapDir:           filepath.Join(stateDir(), "snapshots"),
+		activeTarget:      "default",
+		sourceDrivers:     make(map[string]DatabaseDriver),
 	}
 }
 
@@ -174,6 +176,17 @@ func (d *DatabaseService) DriverName() string {
 		return "mysql"
 	}
 	return d.driverName
+}
+
+// DefaultDriverName returns the configured default server engine (independent of
+// whichever Docker container target is currently selected).
+func (d *DatabaseService) DefaultDriverName() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.defaultDriverName == "" {
+		return "mysql"
+	}
+	return d.defaultDriverName
 }
 
 // SetDriver switches the database driver (mysql or postgres) and reconnects atomically.
@@ -200,6 +213,7 @@ func (d *DatabaseService) SetDriver(driverName string) error {
 	oldDriver := d.Driver
 	d.Driver = nextDriver
 	d.driverName = driverName
+	d.defaultDriverName = driverName
 	d.activeConfig = ConnectionConfig{}
 	d.activeTarget = "default"
 	d.mu.Unlock()
@@ -343,6 +357,14 @@ func (d *DatabaseService) GetOrConnectSource(sourceID, driverName string, cfg Co
 	d.mu.Lock()
 	if d.sourceDrivers == nil {
 		d.sourceDrivers = make(map[string]DatabaseDriver)
+	}
+	// If another concurrent caller already populated a connected driver for this
+	// sourceID, keep the published one (which may already be in use) and close
+	// our duplicate instead of closing the in-use driver out from under them.
+	if existing := d.sourceDrivers[sourceID]; existing != nil && existing.IsConnected() {
+		d.mu.Unlock()
+		_ = drv.Close()
+		return existing, nil
 	}
 	prev := d.sourceDrivers[sourceID]
 	d.sourceDrivers[sourceID] = drv

@@ -1,6 +1,7 @@
 package orchestrate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
 	sldns "github.com/supreme-majesty/supreme-local-dev/internal/dns"
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
@@ -1114,11 +1116,15 @@ func (o *Orchestrator) readContainerStderrTail(ctx context.Context, containerID 
 		return ""
 	}
 	defer reader.Close()
-	data, err := io.ReadAll(io.LimitReader(reader, 4096))
-	if err != nil {
+	raw, err := io.ReadAll(io.LimitReader(reader, 8192))
+	if err != nil || len(raw) == 0 {
 		return ""
 	}
-	return strings.TrimSpace(string(data))
+	var stderrBuf bytes.Buffer
+	if _, err := stdcopy.StdCopy(io.Discard, &stderrBuf, bytes.NewReader(raw)); err == nil && stderrBuf.Len() > 0 {
+		return strings.TrimSpace(stderrBuf.String())
+	}
+	return strings.TrimSpace(string(raw))
 }
 
 func resolveDBHealthcheck(dbType string) *reconcile.HealthcheckConfig {
@@ -1126,6 +1132,14 @@ func resolveDBHealthcheck(dbType string) *reconcile.HealthcheckConfig {
 	case "postgres", "postgresql":
 		return &reconcile.HealthcheckConfig{
 			Test:        []string{"CMD-SHELL", `pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "${POSTGRES_DB:-postgres}" || exit 1`},
+			Interval:    5 * time.Second,
+			Timeout:     3 * time.Second,
+			StartPeriod: 10 * time.Second,
+			Retries:     5,
+		}
+	case "mariadb":
+		return &reconcile.HealthcheckConfig{
+			Test:        []string{"CMD-SHELL", "if command -v healthcheck.sh >/dev/null 2>&1; then healthcheck.sh --connect --innodb_initialized; elif command -v mariadb-admin >/dev/null 2>&1; then mariadb-admin ping -h 127.0.0.1 --silent; else mysqladmin ping -h 127.0.0.1 --silent; fi || exit 1"},
 			Interval:    5 * time.Second,
 			Timeout:     3 * time.Second,
 			StartPeriod: 10 * time.Second,
@@ -1260,7 +1274,7 @@ func resolveDatabaseImage(dbCfg config.DatabaseConfig, spec *ProjectSpec) (strin
 }
 
 var (
-	safeSQLDBNameRe = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+	safeSQLDBNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	safeSQLUserRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 )
 
@@ -1317,7 +1331,9 @@ func (o *Orchestrator) ensureDatabaseExists(ctx context.Context, containerID str
 		sqlStmt := fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`; CREATE DATABASE IF NOT EXISTS `%s`;", dbName, DefaultTestingDBName)
 		if safeSQLUserRe.MatchString(dbUser) {
 			if dbPass, err := secret.GetOrGenerate(spec.ProjectRoot, "db_password", 16); err == nil && dbPass != "" {
-				escPass := strings.ReplaceAll(dbPass, "'", "''")
+				// Escape backslashes before single quotes so passwords containing \ or \' cannot break SQL literals.
+				escPass := strings.ReplaceAll(dbPass, `\`, `\\`)
+				escPass = strings.ReplaceAll(escPass, "'", "''")
 				sqlStmt += fmt.Sprintf(
 					" CREATE USER IF NOT EXISTS '%s'@'%%' IDENTIFIED BY '%s'; ALTER USER '%s'@'%%' IDENTIFIED BY '%s';",
 					dbUser, escPass, dbUser, escPass,
@@ -1328,26 +1344,41 @@ func (o *Orchestrator) ensureDatabaseExists(ctx context.Context, containerID str
 				dbName, dbUser, DefaultTestingDBName, dbUser,
 			)
 		}
-		script := `cli=mysql; command -v mariadb >/dev/null 2>&1 && cli=mariadb; pw="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; "$cli" -u root -p"$pw" -e "$1"`
-		_, _ = execer.Exec(ectx, containerID, docker.ExecOptions{
-			Cmd: []string{"sh", "-c", script, "sh", sqlStmt},
+		script := `cli=mysql; command -v mariadb >/dev/null 2>&1 && cli=mariadb; pw="${MYSQL_ROOT_PASSWORD:-$MARIADB_ROOT_PASSWORD}"; "$cli" -u root -p"$pw" -e "$1" || "$cli" -u root -e "$1"`
+		var stderrBuf bytes.Buffer
+		exitCode, err := execer.Exec(ectx, containerID, docker.ExecOptions{
+			Cmd:    []string{"sh", "-c", script, "sh", sqlStmt},
+			Stdout: io.Discard,
+			Stderr: &stderrBuf,
 		})
+		if (err != nil || exitCode != 0) && o.buildLog != nil {
+			fmt.Fprintf(o.buildLog, "[sld] warning: database bootstrap/sync failed for %s (exit %d): %v %s\n", dbName, exitCode, err, strings.TrimSpace(stderrBuf.String()))
+		}
 	case "postgres", "postgresql":
+		if !safeSQLUserRe.MatchString(dbUser) {
+			return
+		}
 		dbs := []string{dbName, DefaultTestingDBName}
 		var parts []string
 		// Keep the Postgres role's password in sync with .sld/secrets.json
-		// (handles existing volumes, Ghost clones, or regenerated secrets).
+		// using psql's :"user" identifier and :'pw' literal escaping over stdin.
 		parts = append(parts,
-			`if [ -n "$POSTGRES_PASSWORD" ]; then printf "ALTER ROLE \"%s\" WITH PASSWORD :'pw';\n" "$POSTGRES_USER" | psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v pw="$POSTGRES_PASSWORD"; fi`,
+			`if [ -n "$POSTGRES_PASSWORD" ]; then printf 'ALTER ROLE :"user" WITH PASSWORD :'\''pw'\'';\n' | psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v user="$POSTGRES_USER" -v pw="$POSTGRES_PASSWORD"; fi`,
 		)
 		for _, target := range dbs {
 			parts = append(parts,
-				fmt.Sprintf(`(psql -U "$POSTGRES_USER" -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='%s'" | grep -q 1 || psql -U "$POSTGRES_USER" -d postgres -c 'CREATE DATABASE "%s"')`, target, target),
-				fmt.Sprintf(`psql -U "$POSTGRES_USER" -d postgres -c 'GRANT ALL PRIVILEGES ON DATABASE "%s" TO "'"$POSTGRES_USER"'"'`, target),
+				fmt.Sprintf(`(printf "SELECT 1 FROM pg_database WHERE datname = :'db';\n" | psql -tA -U "$POSTGRES_USER" -d postgres -v db=%q | grep -q 1 || printf 'CREATE DATABASE :"db";\n' | psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v db=%q)`, target, target),
+				fmt.Sprintf(`printf 'GRANT ALL PRIVILEGES ON DATABASE :"db" TO :"user";\n' | psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -v db=%q -v user="$POSTGRES_USER"`, target),
 			)
 		}
-		_, _ = execer.Exec(ectx, containerID, docker.ExecOptions{
-			Cmd: []string{"sh", "-c", strings.Join(parts, " && ")},
+		var stderrBuf bytes.Buffer
+		exitCode, err := execer.Exec(ectx, containerID, docker.ExecOptions{
+			Cmd:    []string{"sh", "-c", strings.Join(parts, " && ")},
+			Stdout: io.Discard,
+			Stderr: &stderrBuf,
 		})
+		if (err != nil || exitCode != 0) && o.buildLog != nil {
+			fmt.Fprintf(o.buildLog, "[sld] warning: postgres bootstrap/sync failed for %s (exit %d): %v %s\n", dbName, exitCode, err, strings.TrimSpace(stderrBuf.String()))
+		}
 	}
 }
