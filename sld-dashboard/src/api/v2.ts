@@ -1780,6 +1780,13 @@ export const v2 = {
       { method: "DELETE" },
     ),
 
+  shellSuggestions: (id: string, container?: string) => {
+    const q = container ? `?container=${encodeURIComponent(container)}` : "";
+    return request<ShellSuggestionsResponse>(
+      `/projects/${encodeURIComponent(id)}/shell/suggestions${q}`,
+    );
+  },
+
   /** Streams a job's output; returns a function that stops listening. */
   followJob(
     id: string,
@@ -2310,4 +2317,19 @@ export interface ReplSnippet {
   mode: string;
   code: string;
   updated_at: string;
+}
+
+export interface ShellSuggestion {
+  command: string;
+  label: string;
+  description: string;
+  category: string;
+  insert_only?: boolean;
+}
+
+export interface ShellSuggestionsResponse {
+  project: string;
+  container: string;
+  service: string;
+  suggestions: ShellSuggestion[];
 }

@@ -146,3 +146,70 @@ func TestWebShellIsolationIOAndResize(t *testing.T) {
 	}
 }
 
+func TestShellSuggestionsAPI(t *testing.T) {
+	wsDir := t.TempDir()
+	writeTree(t, wsDir, map[string]string{
+		"shop/.git/HEAD":        "ref: refs/heads/main\n",
+		"shop/artisan":          "#!/usr/bin/env php\n",
+		"shop/composer.json":    `{"scripts":{"lint":"pint --test","post-autoload-dump":"@php artisan package:discover"}}`,
+		"shop/package.json":     `{"scripts":{"dev":"vite","build":"vite build"}}`,
+		"shop/pnpm-lock.yaml":   "lockfileVersion: '9.0'\n",
+		"shop/Makefile":         "deploy:\n\techo deploy\n",
+		"shop/.sld/config.yaml": "version: 2\nname: shop\napps:\n  web:\n    runtime: php\n    version: \"8.4\"\ntasks:\n  seed-demo:\n    command: php artisan db:seed --class=DemoSeeder\n    description: Seed demo data\n",
+	})
+	env := hostenv.Host(t.TempDir())
+	projID, err := env.ProjectIdentity(filepath.Join(wsDir, "shop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := &fakePTYEngine{
+		fakeEngine: fakeEngine{
+			containers: []*reconcile.ActualContainer{
+				{ID: "cid-shop-php", Name: "sld-shop-php", Service: "php", State: "running", Labels: map[string]string{"com.supreme.sld.project": projID.ID}},
+				{ID: "cid-shop-db", Name: "sld-shop-db", Service: "postgres", State: "running", Labels: map[string]string{"com.supreme.sld.project": projID.ID}},
+			},
+		},
+	}
+
+	auth, token := newAuth(t)
+	srv := New(Options{Engine: eng, Env: env, Auth: auth, Workspaces: []string{wsDir}, Version: "test"})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	h := auth.Middleware(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/projects/"+projID.ID+"/shell/suggestions?container=sld-shop-php", nil)
+	req.Host = "127.0.0.1:2025"
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("suggestions status = %d: %s", rec.Code, rec.Body)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		"seed-demo",
+		"Seed demo data",
+		"composer lint",
+		"pnpm run build",
+		"make deploy",
+		"DB_DATABASE=testing",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("app suggestions missing %q in %s", want, body)
+		}
+	}
+	if strings.Contains(body, "post-autoload-dump") {
+		t.Errorf("composer lifecycle hook should be filtered out")
+	}
+
+	// Sidecar postgres container returns psql suggestions.
+	pgReq := httptest.NewRequest(http.MethodGet, "/api/v2/projects/"+projID.ID+"/shell/suggestions?container=sld-shop-db", nil)
+	pgReq.Host = "127.0.0.1:2025"
+	pgReq.Header.Set("Authorization", "Bearer "+token)
+	pgRec := httptest.NewRecorder()
+	h.ServeHTTP(pgRec, pgReq)
+	if pgRec.Code != http.StatusOK || !strings.Contains(pgRec.Body.String(), "psql -U") {
+		t.Fatalf("postgres sidecar suggestions = %d: %s", pgRec.Code, pgRec.Body)
+	}
+}
+

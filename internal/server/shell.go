@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 func (s *Server) registerShell(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/projects/{id}/shell", s.handleShell)
+	mux.HandleFunc("GET /api/v2/projects/{id}/shell/suggestions", s.handleShellSuggestions)
 }
 
 var shellUpgrader = websocket.Upgrader{
@@ -138,16 +140,40 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// Prefer interactive bash when installed, otherwise fall back to POSIX sh.
-	// Avoid `-l` so login profiles do not reset the container's WorkingDir (/app).
+	// Build a rich interactive shell environment: 256-color / truecolor TERM,
+	// smart readline completion (case-insensitive, Up/Down prefix history search),
+	// git-aware colored prompt (avoiding "I have no name!"), persistent history,
+	// and helpful aliases — while preserving the container's WorkingDir (/app).
+	projName := proj.Name
+	if projName == "" {
+		projName = filepath.Base(proj.Root)
+	}
+	envVars := []string{
+		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"CLICOLOR=1",
+		"FORCE_COLOR=1",
+		"LS_COLORS=rs=0:di=01;34:ln=01;36:mh=00:pi=33:so=01;35:do=01;35:bd=01;33:cd=01;33:or=01;31:mi=00:su=37;41:sg=30;43:ca=00:tw=01;34:ow=01;34:st=01;34:ex=01;32",
+		"INPUTRC=/tmp/.sld-inputrc",
+		"HISTFILE=/tmp/.sld-shell-history",
+		"SLD_SHELL_PROJECT=" + sanitizeShellLabel(projName),
+		"SLD_SHELL_SERVICE=" + sanitizeShellLabel(target.Service),
+	}
+	if runsAsOwner(target) {
+		envVars = append(envVars,
+			"HOME=/tmp",
+			"COMPOSER_HOME=/tmp/.composer",
+			"npm_config_cache=/tmp/.npm",
+		)
+	}
 	execOpts := docker.ExecOptions{
-		Cmd:         []string{"sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi"},
+		Cmd:         []string{"sh", "-c", interactiveShellBootstrap},
+		Env:         envVars,
 		TTY:         true,
 		ConsoleSize: &size,
 	}
 	if runsAsOwner(target) {
 		execOpts.User = projectOwner(proj.Root)
-		execOpts.Env = []string{"HOME=/tmp", "COMPOSER_HOME=/tmp/.composer", "npm_config_cache=/tmp/.npm"}
 	}
 	session, err := ptyExec.StartPTY(ctx, target.ID, execOpts)
 	if err != nil {
