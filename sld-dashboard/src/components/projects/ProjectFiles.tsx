@@ -3,24 +3,19 @@ import { useQuery } from "@tanstack/react-query";
 import Editor, { DiffEditor, type BeforeMount, type OnMount } from "@monaco-editor/react";
 import {
   AlertTriangle,
+  Braces,
   Check,
   ChevronDown,
   ChevronRight,
-  Code2,
   Copy,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   File,
-  FileCode2,
-  FileImage,
-  FileJson,
   FilePlus,
-  FileText,
   Folder,
   FolderMinus,
-  FolderOpen,
   FolderPlus,
   GitCompare,
   Maximize2,
@@ -45,6 +40,7 @@ import {
   type FileEntry,
   type FileNameMatch,
 } from "@/api/v2";
+import { MaterialFileIcon, MaterialFolderIcon } from "@/components/projects/MaterialFileIcons";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { useTheme } from "@/hooks/useTheme";
@@ -204,34 +200,7 @@ function formatRelativeTime(iso?: string): string {
 }
 
 function fileIconFor(name: string, className = "shrink-0") {
-  const lower = name.toLowerCase();
-  const ext = extOf(lower);
-  if (IMAGE_EXTS.has(ext)) return <FileImage size={14} className={cn(className, "text-purple-400")} />;
-  if (ext === "json" || ext === "jsonc" || lower === "composer.lock" || lower === "package-lock.json") {
-    return <FileJson size={14} className={cn(className, "text-amber-400")} />;
-  }
-  if (ext === "php") return <FileCode2 size={14} className={cn(className, "text-indigo-400")} />;
-  if (ext === "ts" || ext === "tsx") return <FileCode2 size={14} className={cn(className, "text-blue-400")} />;
-  if (ext === "js" || ext === "jsx" || ext === "mjs" || ext === "cjs") {
-    return <FileCode2 size={14} className={cn(className, "text-yellow-400")} />;
-  }
-  if (ext === "rb" || lower === "gemfile" || lower === "rakefile") {
-    return <FileCode2 size={14} className={cn(className, "text-rose-400")} />;
-  }
-  if (ext === "py") return <FileCode2 size={14} className={cn(className, "text-emerald-400")} />;
-  if (ext === "go") return <FileCode2 size={14} className={cn(className, "text-cyan-400")} />;
-  if (ext === "css" || ext === "scss" || ext === "less") {
-    return <FileCode2 size={14} className={cn(className, "text-sky-400")} />;
-  }
-  if (ext === "html" || ext === "vue" || ext === "svelte" || lower.endsWith(".blade.php")) {
-    return <FileCode2 size={14} className={cn(className, "text-orange-400")} />;
-  }
-  if (ext === "sql") return <FileCode2 size={14} className={cn(className, "text-teal-400")} />;
-  if (ext === "yml" || ext === "yaml" || ext === "toml" || lower.startsWith(".env") || lower === "dockerfile") {
-    return <Code2 size={14} className={cn(className, "text-emerald-300")} />;
-  }
-  if (ext === "md" || ext === "txt") return <FileText size={14} className={cn(className, "text-slate-300")} />;
-  return <File size={14} className={cn(className, "text-[var(--muted-foreground)]")} />;
+  return <MaterialFileIcon name={name} size={15} className={className} />;
 }
 
 const GIT_STATUS_STYLE: Record<string, { badge: string; text: string; title: string }> = {
@@ -316,13 +285,55 @@ const defineSldThemes: BeforeMount = (monaco) => {
       "editorWidget.border": "#1e293b",
       "diffEditor.insertedTextBackground": "#22c55e22",
       "diffEditor.removedTextBackground": "#ef444422",
+      // 6-level Rainbow Brackets + Active Bracket Guides (Dark)
+      "editorBracketHighlight.foreground1": "#FFD700",
+      "editorBracketHighlight.foreground2": "#DA70D6",
+      "editorBracketHighlight.foreground3": "#38BDF8",
+      "editorBracketHighlight.foreground4": "#4ADE80",
+      "editorBracketHighlight.foreground5": "#FB923C",
+      "editorBracketHighlight.foreground6": "#22D3EE",
+      "editorBracketHighlight.unexpectedBracket.foreground": "#FF5555",
+      "editorBracketPairGuide.activeBackground1": "#FFD700aa",
+      "editorBracketPairGuide.activeBackground2": "#DA70D6aa",
+      "editorBracketPairGuide.activeBackground3": "#38BDF8aa",
+      "editorBracketPairGuide.activeBackground4": "#4ADE80aa",
+      "editorBracketPairGuide.activeBackground5": "#FB923Caa",
+      "editorBracketPairGuide.activeBackground6": "#22D3EEaa",
+      "editorBracketPairGuide.background1": "#FFD70028",
+      "editorBracketPairGuide.background2": "#DA70D628",
+      "editorBracketPairGuide.background3": "#38BDF828",
+      "editorBracketPairGuide.background4": "#4ADE8028",
+      "editorBracketPairGuide.background5": "#FB923C28",
+      "editorBracketPairGuide.background6": "#22D3EE28",
+    },
+  });
+
+  monaco.editor.defineTheme("sld-light", {
+    base: "vs",
+    inherit: true,
+    rules: [],
+    colors: {
+      // 6-level Rainbow Brackets + Active Bracket Guides (Light)
+      "editorBracketHighlight.foreground1": "#B45309",
+      "editorBracketHighlight.foreground2": "#9333EA",
+      "editorBracketHighlight.foreground3": "#0284C7",
+      "editorBracketHighlight.foreground4": "#15803D",
+      "editorBracketHighlight.foreground5": "#C2410C",
+      "editorBracketHighlight.foreground6": "#0E7490",
+      "editorBracketHighlight.unexpectedBracket.foreground": "#DC2626",
+      "editorBracketPairGuide.activeBackground1": "#B45309aa",
+      "editorBracketPairGuide.activeBackground2": "#9333EAaa",
+      "editorBracketPairGuide.activeBackground3": "#0284C7aa",
+      "editorBracketPairGuide.activeBackground4": "#15803Daa",
+      "editorBracketPairGuide.activeBackground5": "#C2410Caa",
+      "editorBracketPairGuide.activeBackground6": "#0E7490aa",
     },
   });
 };
 
 export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const { isDark } = useTheme();
-  const editorTheme = isDark ? "sld-dark" : "light";
+  const editorTheme = isDark ? "sld-dark" : "sld-light";
   const { success, error: toastError } = useToast();
 
   // Resizable & collapsible sidebar state
@@ -354,6 +365,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 });
   const [wordWrap, setWordWrap] = useState(true);
   const [minimap, setMinimap] = useState(false);
+  const [rainbowBrackets, setRainbowBrackets] = useState(true);
   const [fontSize, setFontSize] = useState(13);
   const [fullscreen, setFullscreen] = useState(false);
   const [imageZoom, setImageZoom] = useState<"fit" | 100 | 150 | 200>("fit");
@@ -1060,7 +1072,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                 className="flex items-center gap-1.5 pr-2 py-1"
               >
                 {entry.is_dir ? (
-                  <Folder size={14} className="text-blue-400 shrink-0" />
+                  <MaterialFolderIcon name={entry.name} size={15} />
                 ) : (
                   fileIconFor(entry.name)
                 )}
@@ -1132,11 +1144,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                         <ChevronRight size={12} />
                       )}
                     </span>
-                    {isExpanded ? (
-                      <FolderOpen size={14} className="shrink-0 text-blue-400" />
-                    ) : (
-                      <Folder size={14} className="shrink-0 text-blue-400/90" />
-                    )}
+                    <MaterialFolderIcon name={entry.name} open={isExpanded} size={15} />
                   </>
                 ) : (
                   <>
@@ -1311,24 +1319,24 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
             }}
             onDrop={(e) => onDropOnDir(e, "")}
             className={cn(
-              "relative flex shrink-0 flex-col bg-[var(--background)]/40",
+              "relative flex shrink-0 flex-col overflow-hidden bg-[var(--background)]/40",
               dragTargetDir === "" && "ring-2 ring-inset ring-blue-500/60",
             )}
           >
-          {/* Sidebar Mode & Action Bar */}
-          <div className="flex items-center justify-between gap-1 border-b border-[var(--border)] px-2 py-1.5">
-            <div className="flex items-center gap-0.5 rounded-lg bg-[var(--muted)]/60 p-0.5">
+          {/* Sidebar Mode Switcher (Row 1 — always fits even at narrow widths) */}
+          <div className="border-b border-[var(--border)] px-2 py-1.5">
+            <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-[var(--muted)]/60 p-0.5">
               <button
                 type="button"
                 onClick={() => setSidebarMode("explorer")}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                  "inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
                   sidebarMode === "explorer"
                     ? "bg-[var(--card)] text-[var(--foreground)] shadow-sm"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
                 )}
               >
-                <Folder size={12} /> Explorer
+                <Folder size={12} className="shrink-0" /> Explorer
               </button>
               <button
                 type="button"
@@ -1337,75 +1345,79 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                   setTimeout(() => contentInputRef.current?.focus(), 0);
                 }}
                 className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors",
+                  "inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
                   sidebarMode === "search"
                     ? "bg-[var(--card)] text-[var(--foreground)] shadow-sm"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
                 )}
               >
-                <Search size={12} /> Search
+                <Search size={12} className="shrink-0" /> Search
               </button>
             </div>
-
-            {sidebarMode === "explorer" && (
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  title={`New file in ${currentTargetDir || "root"}`}
-                  onClick={() => startInlineCreate("new-file", currentTargetDir)}
-                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  <FilePlus size={13} />
-                </button>
-                <button
-                  type="button"
-                  title={`New folder in ${currentTargetDir || "root"}`}
-                  onClick={() => startInlineCreate("new-folder", currentTargetDir)}
-                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  <FolderPlus size={13} />
-                </button>
-                <button
-                  type="button"
-                  title={`Upload files to ${currentTargetDir || "root"}`}
-                  onClick={() => {
-                    uploadDirRef.current = currentTargetDir;
-                    fileInputRef.current?.click();
-                  }}
-                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  <Upload size={13} className={cn(uploading && "animate-pulse text-blue-400")} />
-                </button>
-                <button
-                  type="button"
-                  title={showHidden ? "Hide dotfiles" : "Show dotfiles"}
-                  onClick={() => setShowHidden((v) => !v)}
-                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                </button>
-                <button
-                  type="button"
-                  title="Collapse all folders"
-                  onClick={() => setExpanded(new Set([""]))}
-                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  <FolderMinus size={13} />
-                </button>
-                <button
-                  type="button"
-                  title="Refresh tree"
-                  onClick={() => void refreshTree()}
-                  className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  <RefreshCw size={13} className={cn(loadingDirs.size > 0 && "animate-spin")} />
-                </button>
-              </div>
-            )}
           </div>
 
           {sidebarMode === "explorer" ? (
             <>
+              {/* Explorer Action Toolbar (Row 2) */}
+              <div className="flex items-center justify-between gap-1 border-b border-[var(--border)]/70 px-2.5 py-1">
+                <span className="truncate text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                  {projectName || "Files"}
+                </span>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    title={`New file in ${currentTargetDir || "root"}`}
+                    onClick={() => startInlineCreate("new-file", currentTargetDir)}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <FilePlus size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title={`New folder in ${currentTargetDir || "root"}`}
+                    onClick={() => startInlineCreate("new-folder", currentTargetDir)}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <FolderPlus size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title={`Upload files to ${currentTargetDir || "root"}`}
+                    onClick={() => {
+                      uploadDirRef.current = currentTargetDir;
+                      fileInputRef.current?.click();
+                    }}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <Upload size={13} className={cn(uploading && "animate-pulse text-blue-400")} />
+                  </button>
+                  <button
+                    type="button"
+                    title={showHidden ? "Hide dotfiles" : "Show dotfiles"}
+                    onClick={() => setShowHidden((v) => !v)}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
+                  </button>
+                  <button
+                    type="button"
+                    title="Collapse all folders"
+                    onClick={() => setExpanded(new Set([""]))}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <FolderMinus size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Refresh tree"
+                    onClick={() => void refreshTree()}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <RefreshCw size={13} className={cn(loadingDirs.size > 0 && "animate-spin")} />
+                  </button>
+                </div>
+              </div>
+
               {/* Quick Open trigger */}
               <div className="border-b border-[var(--border)]/70 px-2 py-1.5">
                 <button
@@ -1651,6 +1663,19 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                       <span className="hidden xl:inline">Diff</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setRainbowBrackets((v) => !v)}
+                    title={rainbowBrackets ? "Disable Rainbow Brackets" : "Enable Rainbow Brackets"}
+                    className={cn(
+                      "p-1.5 rounded-md border transition-colors",
+                      rainbowBrackets
+                        ? "border-amber-400/40 bg-gradient-to-r from-amber-500/15 via-fuchsia-500/15 to-sky-500/15 text-amber-300"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    <Braces size={12} />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setWordWrap((v) => !v)}
@@ -1990,6 +2015,10 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                         fontSize,
                         scrollBeyondLastLine: false,
                         minimap: { enabled: false },
+                        bracketPairColorization: {
+                          enabled: rainbowBrackets,
+                          independentColorPoolPerBracketType: true,
+                        },
                       }}
                     />
                   </div>
@@ -2018,8 +2047,18 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                   smoothScrolling: true,
                   tabSize: 2,
                   automaticLayout: true,
-                  bracketPairColorization: { enabled: true },
-                  guides: { indentation: true },
+                  matchBrackets: "always",
+                  bracketPairColorization: {
+                    enabled: rainbowBrackets,
+                    independentColorPoolPerBracketType: true,
+                  },
+                  guides: {
+                    indentation: true,
+                    highlightActiveIndentation: true,
+                    bracketPairs: rainbowBrackets ? "active" : false,
+                    bracketPairsHorizontal: rainbowBrackets ? "active" : false,
+                    highlightActiveBracketPair: rainbowBrackets,
+                  },
                 }}
               />
             )}
