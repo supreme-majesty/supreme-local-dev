@@ -536,6 +536,66 @@ func (s *Server) handleDBDriver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := d.DatabaseService.SetDriver(req.Driver); err != nil {
+		// Default server for this engine isn't running (e.g. built-in postgres is
+		// behind Compose profile "postgres"). Fall back to any running Docker
+		// container for the requested engine so switching to PostgreSQL/MySQL
+		// seamlessly connects to a running project database when available.
+		if d.DockerDiscovery != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			discovered, dErr := d.DockerDiscovery.DiscoverDatabaseContainers(ctx)
+			cancel()
+			if dErr == nil {
+				for i := range discovered {
+					cand := discovered[i]
+					if cand.Status != "running" || cand.Driver != req.Driver {
+						continue
+					}
+					netCtx, netCancel := context.WithTimeout(context.Background(), 3*time.Second)
+					host, port, _ := d.DockerDiscovery.EnsureNetworkAccess(netCtx, &cand)
+					netCancel()
+					if host == "" {
+						host = cand.Host
+					}
+					if port == "" {
+						port = cand.Port
+					}
+					if host == "" {
+						continue
+					}
+					cfg := services.ConnectionConfig{
+						Host:      host,
+						Port:      port,
+						User:      cand.User,
+						Password:  cand.Password,
+						Container: cand.ContainerName,
+					}
+					if tErr := d.DatabaseService.SetTarget(cand.ID, cand.Driver, cfg); tErr == nil {
+						jsonResponse(w, map[string]string{
+							"driver": d.DatabaseService.DriverName(),
+							"target": cand.ID,
+							"name":   cand.Name,
+						}, 200)
+						return
+					}
+					if cand.AltUser != "" && cand.AltUser != cfg.User {
+						cfg.User = cand.AltUser
+						cfg.Password = cand.AltPassword
+						if tErr := d.DatabaseService.SetTarget(cand.ID, cand.Driver, cfg); tErr == nil {
+							jsonResponse(w, map[string]string{
+								"driver": d.DatabaseService.DriverName(),
+								"target": cand.ID,
+								"name":   cand.Name,
+							}, 200)
+							return
+						}
+					}
+				}
+			}
+		}
+		if req.Driver == "postgres" {
+			jsonResponse(w, ErrorResponse{Error: "No running PostgreSQL server found. Start a PostgreSQL project or enable SLD's built-in Postgres with: docker compose --profile postgres up -d"}, 500)
+			return
+		}
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 500)
 		return
 	}
