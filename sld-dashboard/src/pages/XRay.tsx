@@ -240,162 +240,165 @@ export default function XRay() {
   return (
     <div className="flex flex-col h-[calc(100vh-var(--topbar-height)-2rem)] space-y-4">
       {/* Header / Toolbar */}
-      <div className="flex items-center justify-between bg-[var(--card)] p-4 rounded-xl border border-[var(--border)] shadow-sm">
-        <div className="flex items-center gap-4">
-          <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-500">
-            <Zap size={24} fill="currentColor" />
+      <div className="bg-[var(--card)] p-4 rounded-xl border border-[var(--border)] shadow-sm space-y-3 shrink-0">
+        {/* Top Row: Title + Search + Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-lg bg-blue-500/10 flex items-center justify-center text-blue-500 shrink-0">
+              <Zap size={22} fill="currentColor" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl font-bold leading-tight truncate">X-Ray Profiler</h1>
+              <p className="text-xs sm:text-sm text-[var(--muted-foreground)] truncate">
+                {mode === "http"
+                  ? "Real-time HTTP traffic monitoring"
+                  : mode === "captures"
+                    ? "Webhook payloads captured on Share tunnels"
+                    : mode === "dumps"
+                      ? "Live debug dumps streamed from local apps"
+                      : mode === "lab"
+                        ? "Saved local API requests & signed HMAC webhook tester"
+                        : mode === "bench"
+                          ? "Concurrent HTTP load & latency benchmark runner"
+                          : mode === "mocks"
+                            ? "Local Mock API server routes and hit log"
+                            : mode === "traces"
+                              ? "OpenTelemetry local trace collector & span waterfall"
+                              : "Real-time Database Query Watcher"}
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-xl font-bold">X-Ray Profiler</h1>
-            <p className="text-sm text-[var(--muted-foreground)]">
-              {mode === "http"
-                ? "Real-time HTTP traffic monitoring"
-                : mode === "captures"
-                  ? "Webhook payloads captured on Share tunnels"
-                  : mode === "dumps"
-                    ? "Live debug dumps streamed from local apps"
-                    : mode === "lab"
-                      ? "Saved local API requests & signed HMAC webhook tester"
-                      : mode === "bench"
-                        ? "Concurrent HTTP load & latency benchmark runner"
-                        : mode === "mocks"
-                          ? "Local Mock API server routes and hit log"
-                          : mode === "traces"
-                            ? "OpenTelemetry local trace collector & span waterfall"
-                            : "Real-time Database Query Watcher"}
-            </p>
+
+          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap shrink-0">
+            {/* Search */}
+            <div className="relative group">
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] group-focus-within:text-blue-500 transition-colors pointer-events-none"
+                size={15}
+              />
+              <input
+                type="text"
+                placeholder="Search traffic..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="h-9 pl-9 pr-3 bg-[var(--background)] border border-[var(--border)] rounded-lg text-sm w-56 sm:w-64 focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all"
+              />
+            </div>
+
+            {mode !== "captures" && mode !== "dumps" && mode !== "lab" && mode !== "bench" && mode !== "mocks" && mode !== "traces" && (
+              <>
+                <div className="h-6 w-px bg-[var(--border)] mx-0.5 hidden sm:block" />
+
+                {/* Controls */}
+                <button
+                  onClick={() => setIsPaused(!isPaused)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+                    isPaused
+                      ? "bg-amber-500/10 text-amber-500 hover:bg-amber-500/20"
+                      : "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
+                  )}
+                >
+                  {isPaused ? (
+                    <Play size={15} fill="currentColor" />
+                  ) : (
+                    <Pause size={15} fill="currentColor" />
+                  )}
+                  {isPaused ? "Resume" : "Live"}
+                </button>
+
+                <button
+                  onClick={clearLogs}
+                  className="inline-flex items-center justify-center h-9 w-9 text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 rounded-lg shrink-0 transition-colors"
+                  title="Clear logs"
+                >
+                  <Trash2 size={18} />
+                </button>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {/* Mode Switcher */}
-          <div className="flex bg-[var(--background)] border border-[var(--border)] rounded-lg p-1 mr-2">
-            <button
-              onClick={() => setMode("http")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "http" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-            >
-              <Globe size={14} /> HTTP
-            </button>
-            <button
-              onClick={() => setMode("database")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "database" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-            >
-              <Database size={14} /> Queries
-            </button>
-            <button
-              onClick={() => setMode("captures")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "captures" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-              title="Full request bodies and webhook headers captured on Share tunnels"
-            >
-              <Radar size={14} /> Captures
-            </button>
-            <button
-              onClick={() => setMode("dumps")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "dumps" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-              title="Live variable & payload dumps sent from your apps"
-            >
-              <Bug size={14} /> Dumps
-            </button>
-            <button
-              onClick={() => setMode("lab")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "lab" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-              title="Send signed HMAC webhooks and manage saved local API requests"
-            >
-              <FlaskConical size={14} /> API Lab
-            </button>
-            <button
-              onClick={() => setMode("bench")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "bench" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-              title="Run concurrent HTTP load & latency benchmarks against local project domains"
-            >
-              <Gauge size={14} /> Bench
-            </button>
-            <button
-              onClick={() => setMode("mocks")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "mocks" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-              title="Stub local third-party APIs on mock.sld.<tld> and inspect incoming calls"
-            >
-              <Server size={14} /> Mocks
-            </button>
-            <button
-              onClick={() => setMode("traces")}
-              className={cn(
-                "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
-                mode === "traces" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground"
-              )}
-              title="Inspect distributed OpenTelemetry traces and span waterfalls"
-            >
-              <GitMerge size={14} /> Traces
-            </button>
-          </div>
-
-          {/* Search */}
-          <div className="relative group">
-            <Search
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--muted-foreground)] group-focus-within:text-blue-500 transition-colors"
-              size={16}
-            />
-            <input
-              type="text"
-              placeholder="Search traffic..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="pl-9 pr-4 py-2 bg-[var(--background)] border border-[var(--border)] rounded-lg text-sm w-64 focus:outline-none focus:ring-2 focus:ring-blue-500/20 transition-all"
-            />
-          </div>
-
-          {mode !== "captures" && mode !== "dumps" && mode !== "lab" && mode !== "bench" && mode !== "mocks" && mode !== "traces" && (
-          <>
-          <div className="h-6 w-px bg-[var(--border)] mx-1" />
-
-          {/* Controls */}
+        {/* Bottom Row: Mode Switcher */}
+        <div className="flex items-center gap-1 overflow-x-auto bg-[var(--background)] border border-[var(--border)] rounded-lg p-1 w-full">
           <button
-            onClick={() => setIsPaused(!isPaused)}
+            onClick={() => setMode("http")}
             className={cn(
-              "flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors",
-              isPaused
-                ? "bg-amber-500/10 text-amber-500 hover:bg-amber-500/20"
-                : "bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20"
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "http" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
             )}
           >
-            {isPaused ? (
-              <Play size={16} fill="currentColor" />
-            ) : (
-              <Pause size={16} fill="currentColor" />
-            )}
-            {isPaused ? "Resume" : "Live"}
+            <Globe size={14} className="shrink-0" /> HTTP
           </button>
-
           <button
-            onClick={clearLogs}
-            className="p-2 text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-colors"
-            title="Clear logs"
+            onClick={() => setMode("database")}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "database" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
+            )}
           >
-            <Trash2 size={20} />
+            <Database size={14} className="shrink-0" /> Queries
           </button>
-          </>
-          )}
+          <button
+            onClick={() => setMode("captures")}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "captures" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
+            )}
+            title="Full request bodies and webhook headers captured on Share tunnels"
+          >
+            <Radar size={14} className="shrink-0" /> Captures
+          </button>
+          <button
+            onClick={() => setMode("dumps")}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "dumps" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
+            )}
+            title="Live variable & payload dumps sent from your apps"
+          >
+            <Bug size={14} className="shrink-0" /> Dumps
+          </button>
+          <button
+            onClick={() => setMode("lab")}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "lab" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
+            )}
+            title="Send signed HMAC webhooks and manage saved local API requests"
+          >
+            <FlaskConical size={14} className="shrink-0" /> API Lab
+          </button>
+          <button
+            onClick={() => setMode("bench")}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "bench" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
+            )}
+            title="Run concurrent HTTP load & latency benchmarks against local project domains"
+          >
+            <Gauge size={14} className="shrink-0" /> Bench
+          </button>
+          <button
+            onClick={() => setMode("mocks")}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "mocks" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
+            )}
+            title="Stub local third-party APIs on mock.sld.<tld> and inspect incoming calls"
+          >
+            <Server size={14} className="shrink-0" /> Mocks
+          </button>
+          <button
+            onClick={() => setMode("traces")}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium whitespace-nowrap shrink-0 transition-colors",
+              mode === "traces" ? "bg-[var(--primary)] text-primary-foreground shadow-sm" : "text-[var(--muted-foreground)] hover:text-foreground hover:bg-[var(--card-hover)]"
+            )}
+            title="Inspect distributed OpenTelemetry traces and span waterfalls"
+          >
+            <GitMerge size={14} className="shrink-0" /> Traces
+          </button>
         </div>
       </div>
 
