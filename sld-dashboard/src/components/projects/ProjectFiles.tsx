@@ -255,9 +255,21 @@ async function openFileInIDE(projectId: string, filePath: string, line = 0) {
 }
 
 const SIDEBAR_WIDTH_KEY = "sld_files_sidebar_width";
+const AUTO_SAVE_KEY = "sld_files_autosave";
 const DEFAULT_SIDEBAR_WIDTH = 288;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 560;
+
+function loadAutoSave(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_SAVE_KEY);
+    if (raw === "false") return false;
+    if (raw === "true") return true;
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
 
 function loadSidebarWidth(): number {
   try {
@@ -383,6 +395,23 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const justSyncedTimerRef = useRef<number | null>(null);
   const recentlySavedRef = useRef<Map<string, { modTime: string; at: number }>>(new Map());
   const lastGitRefetchRef = useRef<number>(0);
+
+  // Auto Save state (persisted in localStorage, 900ms debounce after typing stops)
+  const [autoSave, setAutoSave] = useState<boolean>(loadAutoSave);
+  const [autoSavedFlash, setAutoSavedFlash] = useState(false);
+  const autoSavedTimerRef = useRef<number | null>(null);
+
+  const toggleAutoSave = useCallback(() => {
+    setAutoSave((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(AUTO_SAVE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   // Quick Open (Ctrl+P)
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
@@ -655,26 +684,29 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   }, [activeTab]);
 
   const saveTab = useCallback(
-    async (tab: OpenFileTab | null, force = false) => {
+    async (tab: OpenFileTab | null, force = false, opts?: { silent?: boolean }) => {
       if (!tab || tab.kind !== "text") return;
-      if (!force && tab.content === tab.originalContent) return;
+      const contentToSave = tab.content;
+      if (!force && contentToSave === tab.originalContent) return;
       setSavingPath(tab.path);
       try {
         const res = await v2.writeFile(
           projectId,
           tab.path,
-          tab.content,
+          contentToSave,
           force ? undefined : tab.modTime || undefined,
         );
-        const newSize = new TextEncoder().encode(tab.content).length;
+        const newSize = new TextEncoder().encode(contentToSave).length;
         const savedModTime = res.mod_time ?? tab.modTime;
         recentlySavedRef.current.set(tab.path, { modTime: savedModTime, at: Date.now() });
+        // Preserve any keystrokes typed while the save request was in flight by
+        // setting originalContent to contentToSave rather than overwriting t.content.
         setTabs((prev) =>
           prev.map((t) =>
             t.path === tab.path
               ? {
                   ...t,
-                  originalContent: tab.content,
+                  originalContent: contentToSave,
                   modTime: savedModTime,
                   size: newSize,
                   conflict: false,
@@ -683,7 +715,18 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
               : t,
           ),
         );
-        success("Saved", tab.path);
+        if (opts?.silent) {
+          setAutoSavedFlash(true);
+          if (autoSavedTimerRef.current !== null) {
+            window.clearTimeout(autoSavedTimerRef.current);
+          }
+          autoSavedTimerRef.current = window.setTimeout(() => {
+            setAutoSavedFlash(false);
+            autoSavedTimerRef.current = null;
+          }, 1600);
+        } else {
+          success("Saved", tab.path);
+        }
         void gitStatusQuery.refetch();
         if (tab.path === ".sld/config.yaml") onConfigSaved?.();
       } catch (e) {
@@ -698,6 +741,41 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
     },
     [projectId, success, toastError, gitStatusQuery, onConfigSaved],
   );
+
+  // Debounced Auto Save (900ms after last edit). Automatically pauses on conflicted or deleted tabs.
+  useEffect(() => {
+    if (!autoSave || !activeTab || activeTab.kind !== "text") return;
+    if (activeTab.loading || activeTab.conflict || activeTab.deletedOnDisk) return;
+    if (activeTab.content === activeTab.originalContent) return;
+    if (savingPath === activeTab.path) return;
+
+    const targetPath = activeTab.path;
+    const timer = window.setTimeout(() => {
+      const latest = tabsRef.current.find((t) => t.path === targetPath);
+      if (
+        latest &&
+        latest.kind === "text" &&
+        !latest.conflict &&
+        !latest.deletedOnDisk &&
+        latest.content !== latest.originalContent
+      ) {
+        void saveTab(latest, false, { silent: true });
+      }
+    }, 900);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    autoSave,
+    activeTab?.path,
+    activeTab?.kind,
+    activeTab?.loading,
+    activeTab?.content,
+    activeTab?.originalContent,
+    activeTab?.conflict,
+    activeTab?.deletedOnDisk,
+    savingPath,
+    saveTab,
+  ]);
 
   // Keep latest mutable refs so SSE watcher handlers never stale-close or cause reconnect loops.
   const tabsRef = useRef(tabs);
@@ -1850,7 +1928,21 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                 return (
                   <div
                     key={tab.path}
-                    onClick={() => setActivePath(tab.path)}
+                    onClick={() => {
+                      // Flush pending auto-save on the outgoing tab when switching tabs.
+                      if (
+                        autoSave &&
+                        activeTab &&
+                        activeTab.path !== tab.path &&
+                        activeTab.kind === "text" &&
+                        !activeTab.conflict &&
+                        !activeTab.deletedOnDisk &&
+                        activeTab.content !== activeTab.originalContent
+                      ) {
+                        void saveTab(activeTab, false, { silent: true });
+                      }
+                      setActivePath(tab.path);
+                    }}
                     onMouseDown={(e) => {
                       if (e.button === 1) {
                         e.preventDefault();
@@ -1995,6 +2087,29 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
 
               {activeTab && activeTab.kind === "text" && (
                 <>
+                  <button
+                    type="button"
+                    onClick={toggleAutoSave}
+                    title={
+                      autoSave
+                        ? "Auto Save is ON (saves 0.9s after typing stops) — click to disable"
+                        : "Auto Save is OFF — click to enable"
+                    }
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] whitespace-nowrap transition-colors",
+                      autoSave
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        autoSave ? "bg-emerald-400" : "bg-slate-500",
+                      )}
+                    />
+                    <span className="hidden xl:inline">Auto Save</span>
+                  </button>
                   {activeDirty && (
                     <Button
                       size="sm"
@@ -2419,6 +2534,11 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                   Git: {GIT_STATUS_STYLE[activeGitCode].title}
                 </span>
               )}
+              {savingPath === activeTab.path ? (
+                <span className="font-mono text-amber-300">Saving…</span>
+              ) : autoSavedFlash ? (
+                <span className="font-mono text-emerald-400">Auto-saved</span>
+              ) : null}
             </>
           ) : (
             <span>Ready · drag files onto tree to upload</span>
