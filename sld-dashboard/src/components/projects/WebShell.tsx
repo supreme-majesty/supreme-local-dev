@@ -4,8 +4,10 @@ import { Terminal as XTerm, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import {
+  CheckSquare,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
   Copy,
   CornerDownLeft,
   Maximize2,
@@ -45,11 +47,23 @@ interface SearchMatch {
   length: number;
 }
 
+interface ContextMenuState {
+  x: number;
+  y: number;
+  hasSelection: boolean;
+}
+
 interface TerminalHandle {
   send: (text: string) => void;
+  pasteText: (text: string) => void;
   focus: () => void;
   clear: () => void;
+  selectAll: () => void;
+  clearSelection: () => void;
+  hasSelection: () => boolean;
+  copySelection: () => Promise<boolean>;
   copySelectionOrBuffer: () => Promise<boolean>;
+  copyBuffer: () => Promise<boolean>;
   fit: () => void;
   findMatches: (query: string) => SearchMatch[];
   highlightMatch: (match: SearchMatch) => void;
@@ -107,6 +121,49 @@ function looksSensitive(cmd: string): boolean {
   return /(?:password|passwd|secret|token|api[_-]?key|mysql_pwd|pgpassword)\s*=\s*\S+/i.test(cmd);
 }
 
+/**
+ * Copies text to clipboard using Clipboard API when available, falling back
+ * to a hidden textarea + execCommand('copy') so Copy works on non-HTTPS hosts too.
+ */
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to legacy textarea copy
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+async function readClipboardText(): Promise<string | null> {
+  try {
+    if (navigator.clipboard?.readText) {
+      return await navigator.clipboard.readText();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 async function openFileInIDE(projectId: string, filePath: string, line?: number) {
   const res = await fetch("/api/system/open-editor", {
     method: "POST",
@@ -141,6 +198,9 @@ const TerminalSession = forwardRef<
     onCommandSubmitted: (cmd: string) => void;
     onOpenSearch: () => void;
     onFocusCommandBar: () => void;
+    onContextMenuRequest: (x: number, y: number, hasSelection: boolean) => void;
+    onCopied: (label?: string) => void;
+    onPasteBlocked: () => void;
   }
 >(function TerminalSession(
   {
@@ -153,6 +213,9 @@ const TerminalSession = forwardRef<
     onCommandSubmitted,
     onOpenSearch,
     onFocusCommandBar,
+    onContextMenuRequest,
+    onCopied,
+    onPasteBlocked,
   },
   ref,
 ) {
@@ -167,6 +230,9 @@ const TerminalSession = forwardRef<
     onCommandSubmitted,
     onOpenSearch,
     onFocusCommandBar,
+    onContextMenuRequest,
+    onCopied,
+    onPasteBlocked,
   });
   useEffect(() => {
     callbacksRef.current = {
@@ -174,8 +240,19 @@ const TerminalSession = forwardRef<
       onCommandSubmitted,
       onOpenSearch,
       onFocusCommandBar,
+      onContextMenuRequest,
+      onCopied,
+      onPasteBlocked,
     };
-  }, [onStateChange, onCommandSubmitted, onOpenSearch, onFocusCommandBar]);
+  }, [
+    onStateChange,
+    onCommandSubmitted,
+    onOpenSearch,
+    onFocusCommandBar,
+    onContextMenuRequest,
+    onCopied,
+    onPasteBlocked,
+  ]);
 
   const sendBytes = useCallback((text: string) => {
     const ws = wsRef.current;
@@ -205,16 +282,50 @@ const TerminalSession = forwardRef<
     ref,
     () => ({
       send: (text: string) => sendBytes(text),
+      pasteText: (text: string) => {
+        if (!text) return;
+        const term = termRef.current;
+        if (term) {
+          term.paste(text);
+          term.focus();
+        } else {
+          sendBytes(text);
+        }
+      },
       focus: () => termRef.current?.focus(),
       clear: () => termRef.current?.clear(),
+      selectAll: () => termRef.current?.selectAll(),
+      clearSelection: () => termRef.current?.clearSelection(),
+      hasSelection: () => Boolean(termRef.current?.hasSelection()),
       fit: () => fitAndResize(),
+      copySelection: async () => {
+        const term = termRef.current;
+        if (!term) return false;
+        const sel = term.getSelection();
+        if (!sel) return false;
+        const ok = await copyTextToClipboard(sel);
+        if (ok) term.clearSelection();
+        return ok;
+      },
+      copyBuffer: async () => {
+        const term = termRef.current;
+        if (!term) return false;
+        const buf = term.buffer.active;
+        const lines: string[] = [];
+        for (let i = 0; i < buf.length; i++) {
+          const line = buf.getLine(i);
+          if (line) lines.push(line.translateToString(true));
+        }
+        const text = lines.join("\n").trimEnd();
+        if (!text) return false;
+        return copyTextToClipboard(text);
+      },
       copySelectionOrBuffer: async () => {
         const term = termRef.current;
         if (!term) return false;
         const sel = term.getSelection();
         if (sel) {
-          await navigator.clipboard?.writeText(sel);
-          return true;
+          return copyTextToClipboard(sel);
         }
         const buf = term.buffer.active;
         const lines: string[] = [];
@@ -224,8 +335,7 @@ const TerminalSession = forwardRef<
         }
         const text = lines.join("\n").trimEnd();
         if (!text) return false;
-        await navigator.clipboard?.writeText(text);
-        return true;
+        return copyTextToClipboard(text);
       },
       findMatches: (query: string) => {
         const term = termRef.current;
@@ -293,7 +403,8 @@ const TerminalSession = forwardRef<
         foreground: "#e2e8f0",
         cursor: "#60a5fa",
         cursorAccent: "#090d16",
-        selectionBackground: "#2563eb66",
+        selectionBackground: "#3b82f688",
+        selectionInactiveBackground: "#3b82f644",
         black: "#1e293b",
         red: "#f87171",
         green: "#4ade80",
@@ -387,35 +498,70 @@ const TerminalSession = forwardRef<
     const encoder = new TextEncoder();
 
     // Keyboard shortcuts:
-    // - Ctrl+Shift+C / Ctrl+Shift+V: clipboard (keeps Ctrl+C as SIGINT)
+    // - Ctrl+C / Cmd+C: copies selection when text is highlighted; otherwise sends SIGINT (^C)
+    // - Ctrl+Shift+C: always copies selection (never sends SIGINT)
+    // - Ctrl+V / Cmd+V: lets browser fire native paste into xterm's textarea (bracketed paste, works on HTTP & HTTPS)
+    // - Ctrl+Shift+V: programmatic clipboard paste
     // - Ctrl+Shift+F: in-terminal search
     // - Ctrl+/: focus IntelliSense command bar
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown") return true;
-      if (ev.ctrlKey && ev.shiftKey) {
-        const key = ev.key.toLowerCase();
-        if (key === "c") {
+      const mod = ev.ctrlKey || ev.metaKey;
+      const key = ev.key.toLowerCase();
+
+      if (mod && !ev.altKey && key === "c") {
+        if (ev.shiftKey) {
+          ev.preventDefault();
           const sel = term.getSelection();
-          if (sel) navigator.clipboard?.writeText(sel).catch(() => undefined);
-          return false;
-        }
-        if (key === "v") {
-          navigator.clipboard
-            ?.readText()
-            .then((txt) => {
-              if (txt && ws.readyState === WebSocket.OPEN) {
-                ws.send(encoder.encode(txt));
+          if (sel) {
+            void copyTextToClipboard(sel).then((ok) => {
+              if (ok) {
+                term.clearSelection();
+                callbacksRef.current.onCopied("Selection copied");
               }
-            })
-            .catch(() => undefined);
+            });
+          }
           return false;
         }
-        if (key === "f") {
-          callbacksRef.current.onOpenSearch();
+        if (term.hasSelection()) {
+          ev.preventDefault();
+          const sel = term.getSelection();
+          void copyTextToClipboard(sel).then((ok) => {
+            if (ok) {
+              term.clearSelection();
+              callbacksRef.current.onCopied("Selection copied");
+            }
+          });
           return false;
         }
+        // No selection: allow Ctrl+C to send SIGINT (^C) to the PTY.
+        return true;
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === "/") {
+
+      if (mod && !ev.altKey && key === "v") {
+        if (ev.shiftKey) {
+          ev.preventDefault();
+          void readClipboardText().then((txt) => {
+            if (txt === null) {
+              callbacksRef.current.onPasteBlocked();
+            } else if (txt.length > 0) {
+              term.paste(txt);
+            }
+          });
+          return false;
+        }
+        // Return false WITHOUT preventDefault so the browser triggers its native
+        // 'paste' event into xterm's hidden textarea (zero double-paste, works on HTTP).
+        return false;
+      }
+
+      if (ev.ctrlKey && ev.shiftKey && key === "f") {
+        ev.preventDefault();
+        callbacksRef.current.onOpenSearch();
+        return false;
+      }
+
+      if (mod && ev.key === "/") {
         ev.preventDefault();
         callbacksRef.current.onFocusCommandBar();
         return false;
@@ -444,26 +590,113 @@ const TerminalSession = forwardRef<
       }
     });
 
-    // Right-click copies active selection or pastes clipboard (Windows Terminal / PuTTY style).
+    // Right-click opens our custom Copy/Paste/Select All context menu while preserving active selection.
     const hostEl = hostRef.current;
     const onContextMenu = (ev: MouseEvent) => {
       ev.preventDefault();
-      const sel = term.getSelection();
-      if (sel) {
-        navigator.clipboard?.writeText(sel).catch(() => undefined);
-        term.clearSelection();
-      } else {
-        navigator.clipboard
-          ?.readText()
-          .then((txt) => {
-            if (txt && ws.readyState === WebSocket.OPEN) {
-              ws.send(encoder.encode(txt));
-            }
-          })
-          .catch(() => undefined);
+      ev.stopPropagation();
+      callbacksRef.current.onContextMenuRequest(ev.clientX, ev.clientY, term.hasSelection());
+    };
+    hostEl.addEventListener("contextmenu", onContextMenu, true);
+
+    // Smooth drag-selection auto-scroll when dragging near/past the bottom or top edge
+    // (or using the mouse wheel while holding left-click to select off-screen output).
+    let isDraggingSelect = false;
+    let dragStartY = 0;
+    let dragLastX = 0;
+    let dragLastY = 0;
+    let dragMoved = false;
+    let synthMoveGuard = false;
+    let edgeScrollTimer: number | null = null;
+
+    const dispatchSelectionMove = (clientX: number, clientY: number) => {
+      synthMoveGuard = true;
+      try {
+        document.dispatchEvent(
+          new MouseEvent("mousemove", {
+            clientX,
+            clientY,
+            bubbles: true,
+            cancelable: true,
+            buttons: 1,
+          }),
+        );
+      } finally {
+        synthMoveGuard = false;
       }
     };
-    hostEl.addEventListener("contextmenu", onContextMenu);
+
+    const stopDragSelect = () => {
+      isDraggingSelect = false;
+      dragMoved = false;
+      if (edgeScrollTimer !== null) {
+        window.clearInterval(edgeScrollTimer);
+        edgeScrollTimer = null;
+      }
+    };
+
+    const onHostMouseDown = (ev: MouseEvent) => {
+      if (ev.button !== 0) return;
+      isDraggingSelect = true;
+      dragStartY = ev.clientY;
+      dragLastX = ev.clientX;
+      dragLastY = ev.clientY;
+      dragMoved = false;
+      if (edgeScrollTimer !== null) window.clearInterval(edgeScrollTimer);
+      edgeScrollTimer = window.setInterval(() => {
+        if (!isDraggingSelect || !dragMoved) return;
+        const rect = hostEl.getBoundingClientRect();
+        const bottomEdge = Math.min(rect.bottom, window.innerHeight);
+        const topEdge = Math.max(rect.top, 0);
+
+        // Near bottom edge (where cursor hits screen/container bottom and xterm's own _dragScroll returns 0)
+        if (dragLastY >= bottomEdge - 28 && dragLastY > dragStartY + 8) {
+          const dist = Math.max(1, dragLastY - (bottomEdge - 28));
+          const step = dist > 20 ? 2 : 1;
+          if (dragLastY <= rect.bottom + 2) {
+            term.scrollLines(step);
+            // Keep synthetic clientY just inside rect.bottom so xterm updates selectionEnd
+            // to the newly scrolled bottom row without double-triggering its own _dragScroll.
+            dispatchSelectionMove(dragLastX, rect.bottom - 2);
+          }
+        } else if (dragLastY <= topEdge + 24 && dragLastY < dragStartY - 8) {
+          const dist = Math.max(1, topEdge + 24 - dragLastY);
+          const step = dist > 20 ? -2 : -1;
+          if (dragLastY >= rect.top - 2) {
+            term.scrollLines(step);
+            dispatchSelectionMove(dragLastX, rect.top + 2);
+          }
+        }
+      }, 50);
+    };
+
+    const onWindowMouseMove = (ev: MouseEvent) => {
+      if (!isDraggingSelect || synthMoveGuard) return;
+      if ((ev.buttons & 1) === 0) {
+        stopDragSelect();
+        return;
+      }
+      dragLastX = ev.clientX;
+      dragLastY = ev.clientY;
+      if (Math.abs(ev.clientY - dragStartY) > 6) {
+        dragMoved = true;
+      }
+    };
+
+    const onWindowWheelWhileSelecting = () => {
+      if (!isDraggingSelect) return;
+      requestAnimationFrame(() => {
+        if (isDraggingSelect) {
+          dispatchSelectionMove(dragLastX, dragLastY);
+        }
+      });
+    };
+
+    hostEl.addEventListener("mousedown", onHostMouseDown);
+    window.addEventListener("mousemove", onWindowMouseMove);
+    window.addEventListener("mouseup", stopDragSelect);
+    window.addEventListener("blur", stopDragSelect);
+    window.addEventListener("wheel", onWindowWheelWhileSelecting, { passive: true });
 
     let disposed = false;
 
@@ -501,8 +734,14 @@ const TerminalSession = forwardRef<
 
     return () => {
       disposed = true;
+      stopDragSelect();
       ro.disconnect();
-      hostEl.removeEventListener("contextmenu", onContextMenu);
+      hostEl.removeEventListener("contextmenu", onContextMenu, true);
+      hostEl.removeEventListener("mousedown", onHostMouseDown);
+      window.removeEventListener("mousemove", onWindowMouseMove);
+      window.removeEventListener("mouseup", stopDragSelect);
+      window.removeEventListener("blur", stopDragSelect);
+      window.removeEventListener("wheel", onWindowWheelWhileSelecting);
       linkProvider.dispose();
       onDataDisposable.dispose();
       ws.close();
@@ -524,7 +763,7 @@ const TerminalSession = forwardRef<
 });
 
 export function WebShell({ project }: Props) {
-  const { success } = useToast();
+  const { success, info } = useToast();
   const runningContainers = useMemo(
     () => (project.services ?? []).filter((s) => s.state === "running"),
     [project.services],
@@ -588,7 +827,36 @@ export function WebShell({ project }: Props) {
   const intelInputRef = useRef<HTMLInputElement | null>(null);
   const intelWrapRef = useRef<HTMLDivElement | null>(null);
 
+  // Custom right-click terminal context menu
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+
   const termRefs = useRef<Record<string, TerminalHandle | null>>({});
+
+  // Dismiss terminal context menu on outside click, Escape, or window resize.
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (contextMenuRef.current && !contextMenuRef.current.contains(e.target as Node)) {
+        setContextMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setContextMenu(null);
+        if (activeTabId) termRefs.current[activeTabId]?.focus();
+      }
+    };
+    const onDismiss = () => setContextMenu(null);
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onDismiss);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onDismiss);
+    };
+  }, [contextMenu, activeTabId]);
 
   // Sync tabs when containers start/stop.
   useEffect(() => {
@@ -1190,9 +1458,145 @@ export function WebShell({ project }: Props) {
               intelInputRef.current?.focus();
               setIntelOpen(true);
             }}
+            onContextMenuRequest={(clientX, clientY, hasSelection) => {
+              const menuW = 216;
+              const menuH = 248;
+              const x = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
+              const y = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
+              setContextMenu({ x, y, hasSelection });
+            }}
+            onCopied={(label) => success("Copied", label ?? "Copied to clipboard")}
+            onPasteBlocked={() =>
+              info("Press Ctrl+V to paste", "Clipboard read permission was blocked by the browser")
+            }
           />
         ))}
       </div>
+
+      {/* Terminal Right-Click Context Menu */}
+      {contextMenu && activeTab && (
+        <div
+          ref={contextMenuRef}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-50 w-52 rounded-xl border border-[var(--border)] bg-[var(--card)]/98 backdrop-blur-md p-1.5 shadow-2xl text-xs"
+        >
+          <button
+            type="button"
+            disabled={!contextMenu.hasSelection}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={async () => {
+              setContextMenu(null);
+              const ok = await termRefs.current[activeTab.id]?.copySelection();
+              if (ok) success("Copied", "Selection copied to clipboard");
+              termRefs.current[activeTab.id]?.focus();
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)] disabled:opacity-40 disabled:pointer-events-none transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Copy size={13} className="text-blue-400" />
+              Copy
+            </span>
+            <kbd className="text-[10px] font-mono text-[var(--muted-foreground)]">Ctrl+C</kbd>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={async () => {
+              setContextMenu(null);
+              const txt = await readClipboardText();
+              if (txt === null) {
+                info("Press Ctrl+V to paste", "Browser blocked programmatic clipboard read");
+                termRefs.current[activeTab.id]?.focus();
+                return;
+              }
+              if (txt.length > 0) {
+                termRefs.current[activeTab.id]?.pasteText(txt);
+              } else {
+                termRefs.current[activeTab.id]?.focus();
+              }
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <ClipboardPaste size={13} className="text-emerald-400" />
+              Paste
+            </span>
+            <kbd className="text-[10px] font-mono text-[var(--muted-foreground)]">Ctrl+V</kbd>
+          </button>
+
+          <div className="my-1 border-t border-[var(--border)]/70" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setContextMenu(null);
+              termRefs.current[activeTab.id]?.selectAll();
+              termRefs.current[activeTab.id]?.focus();
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <CheckSquare size={13} className="text-[var(--muted-foreground)]" />
+              Select All
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={async () => {
+              setContextMenu(null);
+              const ok = await termRefs.current[activeTab.id]?.copyBuffer();
+              if (ok) success("Copied", "All terminal output copied");
+              termRefs.current[activeTab.id]?.focus();
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Copy size={13} className="text-[var(--muted-foreground)]" />
+              Copy All Output
+            </span>
+          </button>
+
+          <div className="my-1 border-t border-[var(--border)]/70" />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setContextMenu(null);
+              setSearchOpen(true);
+              setTimeout(() => searchInputRef.current?.focus(), 0);
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Search size={13} className="text-[var(--muted-foreground)]" />
+              Find in Output
+            </span>
+            <kbd className="text-[10px] font-mono text-[var(--muted-foreground)]">Ctrl+Shift+F</kbd>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setContextMenu(null);
+              termRefs.current[activeTab.id]?.clear();
+              termRefs.current[activeTab.id]?.focus();
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--foreground)] hover:bg-[var(--card-hover)] transition-colors"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Trash2 size={13} className="text-[var(--muted-foreground)]" />
+              Clear Terminal
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Subtle Footer Hint */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--muted-foreground)]">
@@ -1202,7 +1606,7 @@ export function WebShell({ project }: Props) {
           click any <span className="font-mono text-blue-400">file:line</span> or URL in output to open in your IDE
         </span>
         <span className="font-mono text-[10px]">
-          Right-click copy/paste · Ctrl+Shift+F find · Ctrl+/ IntelliSense
+          Ctrl+C/V or Right-click copy/paste · Ctrl+Shift+F find · Ctrl+/ IntelliSense
         </span>
       </div>
     </div>
