@@ -154,8 +154,6 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 		"CLICOLOR=1",
 		"FORCE_COLOR=1",
 		"LS_COLORS=rs=0:di=01;34:ln=01;36:mh=00:pi=33:so=01;35:do=01;35:bd=01;33:cd=01;33:or=01;31:mi=00:su=37;41:sg=30;43:ca=00:tw=01;34:ow=01;34:st=01;34:ex=01;32",
-		"INPUTRC=/tmp/.sld-inputrc",
-		"HISTFILE=/tmp/.sld-shell-history",
 		"SLD_SHELL_PROJECT=" + sanitizeShellLabel(projName),
 		"SLD_SHELL_SERVICE=" + sanitizeShellLabel(target.Service),
 	}

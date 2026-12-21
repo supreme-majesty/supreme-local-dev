@@ -23,7 +23,13 @@ import (
 // search, persistent history, colored aliases, and a fast git-aware prompt
 // before exec'ing interactive bash (or falling back cleanly to POSIX sh).
 const interactiveShellBootstrap = `
-cat > /tmp/.sld-inputrc <<'SLD_INPUTRC'
+_sld_uid="$(id -u 2>/dev/null || echo 0)"
+_sld_inputrc="/tmp/.sld-inputrc-${_sld_uid}"
+_sld_bashrc="/tmp/.sld-bashrc-${_sld_uid}"
+export HISTFILE="/tmp/.sld-shell-history-${_sld_uid}"
+export INPUTRC="${_sld_inputrc}"
+
+cat > "${_sld_inputrc}" <<'SLD_INPUTRC'
 set completion-ignore-case on
 set completion-map-case on
 set show-all-if-ambiguous on
@@ -41,16 +47,16 @@ set completion-query-items 150
 SLD_INPUTRC
 
 if command -v bash >/dev/null 2>&1; then
-cat > /tmp/.sld-bashrc <<'SLD_BASHRC'
+cat > "${_sld_bashrc}" <<'SLD_BASHRC'
 [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc 2>/dev/null
 [ -r /usr/share/bash-completion/bash_completion ] && . /usr/share/bash-completion/bash_completion 2>/dev/null
 [ -r /etc/bash_completion ] && . /etc/bash_completion 2>/dev/null
 
-export HISTFILE=/tmp/.sld-shell-history
+export HISTFILE="/tmp/.sld-shell-history-$(id -u 2>/dev/null || echo 0)"
 export HISTSIZE=2000
 export HISTFILESIZE=4000
 export HISTCONTROL=ignoreboth:erasedups
-export INPUTRC=/tmp/.sld-inputrc
+export INPUTRC="/tmp/.sld-inputrc-$(id -u 2>/dev/null || echo 0)"
 export LS_COLORS='rs=0:di=01;34:ln=01;36:mh=00:pi=33:so=01;35:do=01;35:bd=01;33:cd=01;33:or=01;31:mi=00:su=37;41:sg=30;43:ca=00:tw=01;34:ow=01;34:st=01;34:ex=01;32:*.tar=01;31:*.tgz=01;31:*.zip=01;31:*.gz=01;31:*.bz2=01;31:*.xz=01;31:*.zst=01;31:*.jpg=01;35:*.jpeg=01;35:*.png=01;35:*.gif=01;35:*.webp=01;35:*.svg=01;35:*.mp4=01;35:*.mp3=00;36:*.log=00;90'
 shopt -s histappend checkwinsize cdspell dirspell 2>/dev/null || true
 
@@ -97,7 +103,7 @@ alias gs='git status -sb'
 alias gl='git log --oneline -15'
 alias gd='git diff --stat'
 SLD_BASHRC
-exec bash --rcfile /tmp/.sld-bashrc -i
+exec bash --rcfile "${_sld_bashrc}" -i
 else
 export PS1="${SLD_SHELL_PROJECT:-app}:${SLD_SHELL_SERVICE:-shell} \w \$ "
 exec sh -i

@@ -211,5 +211,15 @@ func TestShellSuggestionsAPI(t *testing.T) {
 	if pgRec.Code != http.StatusOK || !strings.Contains(pgRec.Body.String(), "psql -U") {
 		t.Fatalf("postgres sidecar suggestions = %d: %s", pgRec.Code, pgRec.Body)
 	}
+
+	// Verify interactiveShellBootstrap uses per-UID /tmp paths and readable LS_COLORS (no ;42 green bg on ow/tw dirs).
+	for _, want := range []string{"_sld_uid=", "ow=01;34", "tw=01;34"} {
+		if !strings.Contains(interactiveShellBootstrap, want) {
+			t.Errorf("interactiveShellBootstrap missing %q", want)
+		}
+	}
+	if strings.Contains(interactiveShellBootstrap, ";42") {
+		t.Errorf("interactiveShellBootstrap must not use unreadable green background (;42) in LS_COLORS")
+	}
 }
 
