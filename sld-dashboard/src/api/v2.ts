@@ -484,6 +484,14 @@ export interface FileDiffResponse {
   is_new: boolean;
 }
 
+export interface FileWatchDelta {
+  dirs?: string[];
+  changed_files?: string[];
+  deleted_files?: string[];
+  file_mod_times?: Record<string, string>;
+  git_changed?: boolean;
+}
+
 export interface EnvVar {
   key: string;
   value: string;
@@ -1117,6 +1125,12 @@ export const v2 = {
     request<FileGitStatusResponse>(`/projects/${encodeURIComponent(id)}/files/git-status`),
   fileDiff: (id: string, path: string) =>
     request<FileDiffResponse>(`/projects/${encodeURIComponent(id)}/file/diff?path=${encodeURIComponent(path)}`),
+  watchFilesUrl: (id: string, dirs: string[], files: string[]) => {
+    const params = new URLSearchParams();
+    for (const d of dirs) params.append("dir", d);
+    for (const f of files) params.append("file", f);
+    return `/api/v2/projects/${encodeURIComponent(id)}/files/watch?${params.toString()}`;
+  },
   env: (id: string) => request<{ files: EnvFileView[]; known: string[] }>(`/projects/${encodeURIComponent(id)}/env`),
   saveEnv: (id: string, name: string, variables: EnvVar[]) =>
     request<{ saved: boolean }>(`/projects/${encodeURIComponent(id)}/env`, {

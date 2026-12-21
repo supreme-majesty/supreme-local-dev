@@ -39,6 +39,7 @@ import {
   type FileContentMatch,
   type FileEntry,
   type FileNameMatch,
+  type FileWatchDelta,
 } from "@/api/v2";
 import { MaterialFileIcon, MaterialFolderIcon } from "@/components/projects/MaterialFileIcons";
 import { registerSldAutocomplete } from "@/components/projects/monacoAutocomplete";
@@ -66,6 +67,8 @@ interface OpenFileTab {
   loading?: boolean;
   error?: string;
   conflict?: boolean;
+  deletedOnDisk?: boolean;
+  cacheBust?: number;
   diffMode?: boolean;
   diffOriginal?: string;
   diffIsNew?: boolean;
@@ -373,6 +376,14 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
 
+  // Real-time host/disk Live Sync state (SSE hybrid fsnotify + stat-delta watcher)
+  const [liveSyncEnabled, setLiveSyncEnabled] = useState(true);
+  const [liveSyncState, setLiveSyncState] = useState<"connecting" | "connected" | "paused">("connecting");
+  const [justSynced, setJustSynced] = useState(false);
+  const justSyncedTimerRef = useRef<number | null>(null);
+  const recentlySavedRef = useRef<Map<string, { modTime: string; at: number }>>(new Map());
+  const lastGitRefetchRef = useRef<number>(0);
+
   // Quick Open (Ctrl+P)
   const [quickOpenVisible, setQuickOpenVisible] = useState(false);
   const [quickQuery, setQuickQuery] = useState("");
@@ -656,15 +667,18 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
           force ? undefined : tab.modTime || undefined,
         );
         const newSize = new TextEncoder().encode(tab.content).length;
+        const savedModTime = res.mod_time ?? tab.modTime;
+        recentlySavedRef.current.set(tab.path, { modTime: savedModTime, at: Date.now() });
         setTabs((prev) =>
           prev.map((t) =>
             t.path === tab.path
               ? {
                   ...t,
                   originalContent: tab.content,
-                  modTime: res.mod_time ?? t.modTime,
+                  modTime: savedModTime,
                   size: newSize,
                   conflict: false,
+                  deletedOnDisk: false,
                 }
               : t,
           ),
@@ -684,6 +698,235 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
     },
     [projectId, success, toastError, gitStatusQuery, onConfigSaved],
   );
+
+  // Keep latest mutable refs so SSE watcher handlers never stale-close or cause reconnect loops.
+  const tabsRef = useRef(tabs);
+  const expandedRef = useRef(expanded);
+  const activePathRef = useRef(activePath);
+  const loadDirRef = useRef(loadDir);
+  const gitRefetchRef = useRef(gitStatusQuery.refetch);
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+  useEffect(() => {
+    expandedRef.current = expanded;
+  }, [expanded]);
+  useEffect(() => {
+    activePathRef.current = activePath;
+  }, [activePath]);
+  useEffect(() => {
+    loadDirRef.current = loadDir;
+  }, [loadDir]);
+  useEffect(() => {
+    gitRefetchRef.current = gitStatusQuery.refetch;
+  }, [gitStatusQuery.refetch]);
+
+  // Stable serialized watch target key: changes only when expanded folders or open tab paths change.
+  const watchTargetKey = useMemo(() => {
+    const dirs = Array.from(expanded).sort();
+    const files = tabs.map((t) => t.path).sort();
+    return JSON.stringify({ dirs, files });
+  }, [expanded, tabs]);
+
+  // Live SSE watcher: auto-updates tree, open editor tabs (preserving cursor/scroll),
+  // media previews, and Git badges whenever files/folders change from a host IDE or CLI.
+  useEffect(() => {
+    if (!projectId || !liveSyncEnabled) {
+      setLiveSyncState("paused");
+      return;
+    }
+
+    let es: EventSource | null = null;
+    let closed = false;
+    setLiveSyncState("connecting");
+
+    const flashSynced = () => {
+      setJustSynced(true);
+      if (justSyncedTimerRef.current !== null) {
+        window.clearTimeout(justSyncedTimerRef.current);
+      }
+      justSyncedTimerRef.current = window.setTimeout(() => {
+        setJustSynced(false);
+        justSyncedTimerRef.current = null;
+      }, 1800);
+    };
+
+    const connectTimer = window.setTimeout(() => {
+      if (closed) return;
+      const parsed = JSON.parse(watchTargetKey) as { dirs: string[]; files: string[] };
+      const url = v2.watchFilesUrl(projectId, parsed.dirs, parsed.files);
+      es = new EventSource(url);
+
+      es.addEventListener("ready", () => {
+        if (!closed) setLiveSyncState("connected");
+      });
+
+      es.onopen = () => {
+        if (!closed) setLiveSyncState("connected");
+      };
+
+      es.onerror = () => {
+        if (!closed) setLiveSyncState("connecting");
+      };
+
+      es.addEventListener("change", (ev) => {
+        if (closed) return;
+        let delta: FileWatchDelta;
+        try {
+          delta = JSON.parse((ev as MessageEvent<string>).data) as FileWatchDelta;
+        } catch {
+          return;
+        }
+
+        let didUpdate = false;
+
+        // 1. Refresh only expanded folders that actually changed on disk.
+        if (delta.dirs && delta.dirs.length > 0) {
+          const openDirs = expandedRef.current;
+          for (const d of delta.dirs) {
+            if (openDirs.has(d)) {
+              didUpdate = true;
+              void loadDirRef.current(d);
+            }
+          }
+        }
+
+        // 2. Sync modified open tabs (auto-reload clean tabs in place; flag dirty tabs).
+        if (delta.changed_files && delta.changed_files.length > 0) {
+          for (const filePath of delta.changed_files) {
+            const tab = tabsRef.current.find((t) => t.path === filePath);
+            if (!tab) continue;
+
+            const incomingMod = delta.file_mod_times?.[filePath];
+            const recentSave = recentlySavedRef.current.get(filePath);
+            if (
+              (incomingMod && tab.modTime && incomingMod === tab.modTime) ||
+              (recentSave && Date.now() - recentSave.at < 2500 && (!incomingMod || recentSave.modTime === incomingMod))
+            ) {
+              continue;
+            }
+
+            didUpdate = true;
+
+            if (tab.kind === "image" || tab.kind === "pdf") {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.path === filePath
+                    ? { ...t, cacheBust: Date.now(), deletedOnDisk: false, modTime: incomingMod ?? t.modTime }
+                    : t,
+                ),
+              );
+              continue;
+            }
+
+            if (tab.kind !== "text") {
+              setTabs((prev) =>
+                prev.map((t) =>
+                  t.path === filePath ? { ...t, deletedOnDisk: false, modTime: incomingMod ?? t.modTime } : t,
+                ),
+              );
+              continue;
+            }
+
+            const isDirty = tab.content !== tab.originalContent;
+            if (isDirty) {
+              setTabs((prev) =>
+                prev.map((t) => (t.path === filePath ? { ...t, conflict: true, deletedOnDisk: false } : t)),
+              );
+              continue;
+            }
+
+            // Clean open text tab -> seamlessly fetch latest code & preserve cursor/scroll!
+            void v2
+              .readFile(projectId, filePath)
+              .then(async (fresh) => {
+                if (closed) return;
+                const latestTab = tabsRef.current.find((t) => t.path === filePath);
+                if (!latestTab) return;
+                // Re-check dirty right before applying in case user started typing during fetch.
+                if (latestTab.content !== latestTab.originalContent) {
+                  setTabs((prev) =>
+                    prev.map((t) => (t.path === filePath ? { ...t, conflict: true, deletedOnDisk: false } : t)),
+                  );
+                  return;
+                }
+
+                const isActiveEditor = activePathRef.current === filePath && !latestTab.diffMode;
+                const editor = isActiveEditor ? editorRef.current : null;
+                const savedPos = editor?.getPosition() ?? null;
+                const savedScrollTop = editor?.getScrollTop() ?? null;
+
+                let diffOriginal = latestTab.diffOriginal;
+                let diffIsNew = latestTab.diffIsNew;
+                if (latestTab.diffMode) {
+                  try {
+                    const diff = await v2.fileDiff(projectId, filePath);
+                    diffOriginal = diff.original;
+                    diffIsNew = diff.is_new;
+                  } catch {
+                    // Keep existing diff base
+                  }
+                }
+
+                setTabs((prev) =>
+                  prev.map((t) =>
+                    t.path === filePath
+                      ? {
+                          ...t,
+                          content: fresh.content,
+                          originalContent: fresh.content,
+                          size: fresh.size,
+                          modTime: fresh.mod_time,
+                          conflict: false,
+                          deletedOnDisk: false,
+                          diffOriginal,
+                          diffIsNew,
+                        }
+                      : t,
+                  ),
+                );
+
+                if (editor && savedPos) {
+                  requestAnimationFrame(() => {
+                    editor.setPosition(savedPos);
+                    if (savedScrollTop !== null) editor.setScrollTop(savedScrollTop);
+                  });
+                }
+              })
+              .catch(() => {
+                // File may be mid-write or temporarily locked; next tick will retry cleanly.
+              });
+          }
+        }
+
+        // 3. Flag open tabs whose files were deleted externally on disk.
+        if (delta.deleted_files && delta.deleted_files.length > 0) {
+          const delSet = new Set(delta.deleted_files);
+          didUpdate = true;
+          setTabs((prev) =>
+            prev.map((t) => (delSet.has(t.path) ? { ...t, deletedOnDisk: true } : t)),
+          );
+        }
+
+        // 4. Refresh Git badges (throttled to at most once every 1.5s).
+        if (delta.git_changed) {
+          const now = Date.now();
+          if (now - lastGitRefetchRef.current > 1500) {
+            lastGitRefetchRef.current = now;
+            void gitRefetchRef.current();
+          }
+        }
+
+        if (didUpdate) flashSynced();
+      });
+    }, 250);
+
+    return () => {
+      closed = true;
+      window.clearTimeout(connectTimer);
+      if (es) es.close();
+    };
+  }, [projectId, liveSyncEnabled, watchTargetKey]);
 
   // Keep a ref to latest saveTab + activeTab for Monaco's Ctrl+S binding
   const saveRef = useRef<() => void>(() => {});
@@ -1823,8 +2066,27 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
             </div>
           )}
 
+          {/* Deleted-on-Disk Banner */}
+          {activeTab?.deletedOnDisk && (
+            <div className="flex items-center justify-between gap-2 border-b border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle size={14} /> This file was deleted or moved on disk.
+              </span>
+              <span className="flex gap-1.5">
+                {activeTab.kind === "text" && (
+                  <Button size="sm" variant="secondary" onClick={() => void saveTab(activeTab, true)}>
+                    Save to recreate
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => closeTab(activeTab.path)}>
+                  Close tab
+                </Button>
+              </span>
+            </div>
+          )}
+
           {/* Conflict Warning Banner */}
-          {activeTab?.conflict && (
+          {activeTab?.conflict && !activeTab.deletedOnDisk && (
             <div className="flex items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
               <span className="inline-flex items-center gap-1.5">
                 <AlertTriangle size={14} /> This file changed on disk since you opened it.
@@ -1939,7 +2201,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                   }}
                 >
                   <img
-                    src={v2.rawFileUrl(projectId, activeTab.path)}
+                    src={`${v2.rawFileUrl(projectId, activeTab.path)}${activeTab.cacheBust ? `&t=${activeTab.cacheBust}` : ""}`}
                     alt={activeTab.path}
                     onLoad={(e) =>
                       setImageDims({
@@ -1961,7 +2223,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
               </div>
             ) : activeTab.kind === "pdf" ? (
               <iframe
-                src={v2.rawFileUrl(projectId, activeTab.path)}
+                src={`${v2.rawFileUrl(projectId, activeTab.path)}${activeTab.cacheBust ? `&t=${activeTab.cacheBust}` : ""}`}
                 title={activeTab.path}
                 sandbox=""
                 className="h-full w-full border-0 bg-white"
@@ -2093,6 +2355,48 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
       {/* Bottom IDE Status Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--background)]/60 px-3 py-1 text-[11px] text-[var(--muted-foreground)]">
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setLiveSyncEnabled((v) => !v)}
+            title={
+              liveSyncEnabled
+                ? "Live disk sync active — changes from your local editor update automatically (click to pause)"
+                : "Live disk sync paused — click to resume auto-updates"
+            }
+            className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 hover:bg-[var(--card-hover)] transition-colors"
+          >
+            <span
+              className={cn(
+                "h-2 w-2 rounded-full transition-colors",
+                liveSyncState === "connected"
+                  ? justSynced
+                    ? "bg-emerald-300 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                    : "bg-emerald-400"
+                  : liveSyncState === "connecting"
+                    ? "bg-amber-400 animate-pulse"
+                    : "bg-slate-500",
+              )}
+            />
+            <span
+              className={cn(
+                "font-mono text-[10px]",
+                justSynced
+                  ? "text-emerald-300 font-semibold"
+                  : liveSyncState === "connected"
+                    ? "text-emerald-400/90"
+                    : "text-[var(--muted-foreground)]",
+              )}
+            >
+              {justSynced
+                ? "Synced"
+                : liveSyncState === "connected"
+                  ? "Live Sync"
+                  : liveSyncState === "connecting"
+                    ? "Syncing…"
+                    : "Sync Paused"}
+            </span>
+          </button>
+
           {activeTab ? (
             <>
               <span className="font-mono text-[var(--foreground)]/80">

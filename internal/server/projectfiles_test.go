@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 )
@@ -483,5 +486,128 @@ func TestProjectFilesUpload(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(ws, "blog", "assets", "uploaded.txt"))
 	if err != nil || string(got) != "hello upload" {
 		t.Fatalf("uploaded file = %q, err = %v", got, err)
+	}
+}
+
+func TestProjectFilesWatchSSE(t *testing.T) {
+	ws := t.TempDir()
+	writeTree(t, ws, map[string]string{
+		"blog/.git/HEAD":        "ref: refs/heads/main\n",
+		"blog/Dockerfile":       "FROM nginx:alpine\n",
+		"blog/src/app.ts":       "export const v = 1;\n",
+		"blog/.sld/config.yaml": "version: 2\napps:\n  web: {runtime: static}\n",
+		"secret.txt":            "outside",
+	})
+
+	auth, token := newAuth(t)
+	srv := New(Options{Engine: &fakeEngine{}, Env: hostenv.Host(t.TempDir()), Auth: auth, Workspaces: []string{ws}, Version: "test"})
+	mux := http.NewServeMux()
+	srv.Register(mux)
+	ts := httptest.NewServer(auth.Middleware(mux))
+	defer ts.Close()
+
+	// Look up project ID
+	listReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v2/projects", nil)
+	listReq.Header.Set("Authorization", "Bearer "+token)
+	listResp, err := http.DefaultClient.Do(listReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listResp.Body.Close()
+	var list []ProjectView
+	if err := json.NewDecoder(listResp.Body).Decode(&list); err != nil || len(list) == 0 {
+		t.Fatalf("list projects failed: %v", err)
+	}
+	id := list[0].ID
+
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+
+	// Include an escaping ../ path to ensure it is filtered out safely.
+	watchURL := ts.URL + "/api/v2/projects/" + id + "/files/watch?dir=&dir=src&dir=..&file=src/app.ts&file=../secret.txt&interval_ms=200"
+	watchReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, watchURL, nil)
+	watchReq.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(watchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("watch status = %d", resp.StatusCode)
+	}
+
+	type sseMsg struct {
+		event string
+		data  string
+	}
+	events := make(chan sseMsg, 16)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		var cur sseMsg
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "event: ") {
+				cur.event = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") {
+				cur.data = strings.TrimPrefix(line, "data: ")
+			} else if line == "" && cur.data != "" {
+				events <- cur
+				cur = sseMsg{}
+			}
+		}
+	}()
+
+	waitEvent := func(wantEvent string) sseMsg {
+		t.Helper()
+		for {
+			select {
+			case ev := <-events:
+				if ev.event == wantEvent {
+					return ev
+				}
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for SSE event %q", wantEvent)
+			}
+		}
+	}
+
+	ready := waitEvent("ready")
+	if !strings.Contains(ready.data, `"watching_dirs":2`) || !strings.Contains(ready.data, `"watching_files":1`) {
+		t.Fatalf("unexpected ready payload (path escapes must be filtered): %s", ready.data)
+	}
+
+	// 1. Modify watched open file on disk (simulate host IDE save).
+	time.Sleep(50 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(ws, "blog", "src", "app.ts"), []byte("export const v = 2;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ev1 := waitEvent("change")
+	var d1 fileWatchDelta
+	if err := json.Unmarshal([]byte(ev1.data), &d1); err != nil {
+		t.Fatalf("unmarshal change1: %v", err)
+	}
+	if len(d1.ChangedFiles) != 1 || d1.ChangedFiles[0] != "src/app.ts" {
+		t.Fatalf("change1 changed_files = %v, want [src/app.ts]", d1.ChangedFiles)
+	}
+
+	// 2. Create a new file in src/ and delete src/app.ts.
+	if err := os.WriteFile(filepath.Join(ws, "blog", "src", "new.ts"), []byte("export {};\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(ws, "blog", "src", "app.ts")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Collect until we see deleted_files containing src/app.ts (may arrive in 1 or 2 coalesced events).
+	sawDelete := false
+	for !sawDelete {
+		ev := waitEvent("change")
+		var d fileWatchDelta
+		_ = json.Unmarshal([]byte(ev.data), &d)
+		for _, del := range d.DeletedFiles {
+			if del == "src/app.ts" {
+				sawDelete = true
+			}
+		}
 	}
 }
