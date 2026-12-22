@@ -94,6 +94,7 @@ export default function ProjectDetail() {
     if (isTab(tabParam)) setTab(tabParam);
   }
   const [job, setJob] = useState<{ id: string; title: string } | null>(null);
+  const [filesOpenTarget, setFilesOpenTarget] = useState<{ path: string; line?: number; nonce: number } | null>(null);
   const [blueprintOpen, setBlueprintOpen] = useState(false);
   const [blueprintName, setBlueprintName] = useState("");
   const [blueprintDesc, setBlueprintDesc] = useState("");
@@ -254,7 +255,13 @@ export default function ProjectDetail() {
                 </div>
               }
             >
-              <WebShell project={project} />
+              <WebShell
+                project={project}
+                onOpenFileInDashboard={(path, line) => {
+                  setFilesOpenTarget({ path, line, nonce: Date.now() });
+                  setTab("files");
+                }}
+              />
             </Suspense>
           )}
         </TabsContent>
@@ -284,6 +291,8 @@ export default function ProjectDetail() {
             <ProjectFiles
               projectId={project.id}
               projectName={project.name}
+              project={project}
+              openTarget={filesOpenTarget}
               onConfigSaved={refresh}
             />
           </Suspense>

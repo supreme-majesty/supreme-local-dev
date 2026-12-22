@@ -2780,38 +2780,51 @@ $mysqli->close();
                 </CardContent>
               </Card>
 
-              <Card className="border-red-500/20 bg-red-500/5">
-                <CardHeader>
-                  <CardTitle className="text-lg text-red-600 flex items-center gap-2">
-                    <Trash2 size={18} /> Table Maintenance
+              <Card className="border-red-500/25 bg-red-500/[0.04]">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-semibold text-red-500 dark:text-red-400 flex items-center gap-2">
+                    <Trash2 size={17} /> Table Maintenance
                   </CardTitle>
+                  <p className="text-xs text-[var(--muted-foreground)]">
+                    Destructive actions for <span className="font-mono text-[var(--foreground)]/80">{selectedTable}</span>
+                  </p>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="flex flex-col gap-2">
-                    <div className="flex justify-between items-center p-3 rounded-md border border-red-500/20 bg-white/50">
-                      <div className="text-sm font-medium text-red-700">
-                        Empty the table (TRUNCATE)
+                <CardContent className="space-y-2.5">
+                  <div className="flex flex-wrap justify-between items-center gap-3 p-3.5 rounded-lg border border-red-500/20 bg-[var(--card)] hover:border-red-500/35 transition-colors">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-medium text-[var(--foreground)]">
+                        Empty the table <span className="font-mono text-xs text-red-400">(TRUNCATE)</span>
                       </div>
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={handleTruncateTable}
-                      >
-                        Truncate
-                      </Button>
+                      <p className="text-xs text-[var(--muted-foreground)]">
+                        Delete all rows while keeping the table structure intact.
+                      </p>
                     </div>
-                    <div className="flex justify-between items-center p-3 rounded-md border border-red-500/20 bg-white/50">
-                      <div className="text-sm font-medium text-red-700">
-                        Delete the table (DROP)
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      className="min-w-[92px] justify-center shrink-0"
+                      onClick={handleTruncateTable}
+                    >
+                      Truncate
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap justify-between items-center gap-3 p-3.5 rounded-lg border border-red-500/20 bg-[var(--card)] hover:border-red-500/35 transition-colors">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-sm font-medium text-[var(--foreground)]">
+                        Delete the table <span className="font-mono text-xs text-red-400">(DROP)</span>
                       </div>
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={handleDropTable}
-                      >
-                        Drop
-                      </Button>
+                      <p className="text-xs text-[var(--muted-foreground)]">
+                        Permanently remove this table and all its data. This cannot be undone.
+                      </p>
                     </div>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      className="min-w-[92px] justify-center shrink-0"
+                      onClick={handleDropTable}
+                    >
+                      Drop
+                    </Button>
                   </div>
                 </CardContent>
               </Card>

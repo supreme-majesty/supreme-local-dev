@@ -505,6 +505,10 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 		mode = "name"
 	}
 	caseSensitive := r.URL.Query().Get("case") == "1" || r.URL.Query().Get("case") == "true"
+	useRegex := r.URL.Query().Get("regex") == "1" || r.URL.Query().Get("regex") == "true"
+	wholeWord := r.URL.Query().Get("whole_word") == "1" || r.URL.Query().Get("whole_word") == "true"
+	includes := parseGlobList(r.URL.Query().Get("include"))
+	excludes := parseGlobList(r.URL.Query().Get("exclude"))
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -516,9 +520,10 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		needle := q
-		if !caseSensitive {
-			needle = strings.ToLower(q)
+		matcher, err := buildSearchMatcher(q, caseSensitive, useRegex, wholeWord)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid search pattern: "+err.Error())
+			return
 		}
 		var matches []fileContentMatch
 		matchedFiles := map[string]bool{}
@@ -552,6 +557,10 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 				truncated = true
 				return filepath.SkipAll
 			}
+			rel := relTo(root, path)
+			if !filePassesGlobs(rel, includes, excludes) {
+				return nil
+			}
 			info, err := d.Info()
 			if err != nil || info.Size() == 0 || info.Size() > maxSearchFileSize {
 				return nil
@@ -568,21 +577,17 @@ func (s *Server) handleSearchFiles(w http.ResponseWriter, r *http.Request) {
 			if bytes.IndexByte(probe, 0) >= 0 {
 				return nil
 			}
-			rel := relTo(root, path)
 			scanner := bufio.NewScanner(bytes.NewReader(data))
 			scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
 			lineNum := 0
 			for scanner.Scan() {
 				lineNum++
 				line := scanner.Text()
-				hay := line
-				if !caseSensitive {
-					hay = strings.ToLower(line)
-				}
-				idx := strings.Index(hay, needle)
-				if idx < 0 {
+				loc := matcher.FindStringIndex(line)
+				if loc == nil {
 					continue
 				}
+				idx := loc[0]
 				if !matchedFiles[rel] && len(matchedFiles) >= maxContentHitFiles {
 					truncated = true
 					return filepath.SkipAll
@@ -724,20 +729,35 @@ func (s *Server) handleFilesGitStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"is_git": false, "files": map[string]string{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"is_git":   false,
+			"branch":   "",
+			"files":    map[string]string{},
+			"staged":   map[string]string{},
+			"unstaged": map[string]string{},
+		})
 		return
 	}
+	branch, _ := readGitBranch(root)
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", root, "status", "--porcelain=v1", "-uall", "-z")
 	out, err := cmd.Output()
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"is_git": true, "files": map[string]string{}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"is_git":   true,
+			"branch":   branch,
+			"files":    map[string]string{},
+			"staged":   map[string]string{},
+			"unstaged": map[string]string{},
+		})
 		return
 	}
 
 	files := map[string]string{}
+	staged := map[string]string{}
+	unstaged := map[string]string{}
 	parts := bytes.Split(out, []byte{0})
 	for i := 0; i < len(parts); i++ {
 		entry := string(parts[i])
@@ -745,27 +765,43 @@ func (s *Server) handleFilesGitStatus(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		xy := entry[:2]
-		path := filepath.ToSlash(entry[3:])
+		p := filepath.ToSlash(entry[3:])
 		// For renames/copies in -z mode, the next NUL record is the original path.
 		if xy[0] == 'R' || xy[0] == 'C' {
 			i++
 		}
+		if xy == "??" {
+			files[p] = "U"
+			unstaged[p] = "U"
+			continue
+		}
+		x, y := xy[0], xy[1]
+		if x != ' ' && x != '?' {
+			staged[p] = string(x)
+		}
+		if y != ' ' && y != '?' {
+			unstaged[p] = string(y)
+		}
 		status := "M"
 		switch {
-		case xy == "??":
-			status = "U"
-		case xy[0] == 'A' || xy[1] == 'A':
+		case x == 'A' || y == 'A':
 			status = "A"
-		case xy[0] == 'D' || xy[1] == 'D':
+		case x == 'D' || y == 'D':
 			status = "D"
-		case xy[0] == 'R' || xy[1] == 'R':
+		case x == 'R' || y == 'R':
 			status = "R"
 		default:
 			status = "M"
 		}
-		files[path] = status
+		files[p] = status
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"is_git": true, "files": files})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"is_git":   true,
+		"branch":   branch,
+		"files":    files,
+		"staged":   staged,
+		"unstaged": unstaged,
+	})
 }
 
 func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {

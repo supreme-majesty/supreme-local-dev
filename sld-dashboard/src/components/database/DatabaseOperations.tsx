@@ -470,7 +470,7 @@ export function DatabaseOperations({
           {/* Danger Zone */}
           <Card className="border-red-500/20 bg-red-500/5">
             <CardHeader className="pb-3">
-              <CardTitle className="text-sm font-bold flex items-center gap-2 text-red-600">
+              <CardTitle className="text-sm font-bold flex items-center gap-2 text-red-500 dark:text-red-400">
                 <Trash2 size={16} /> Danger Zone
               </CardTitle>
             </CardHeader>

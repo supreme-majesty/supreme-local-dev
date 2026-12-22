@@ -307,7 +307,7 @@ func publicPath(path string) bool {
 	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status", "/api/dumps", "/api/ray", "/api/otel/v1/traces", "/v1/traces":
 		return true
 	}
-	if strings.HasPrefix(path, "/api/ray/locks/") {
+	if strings.HasPrefix(path, "/api/ray/locks/") || strings.HasPrefix(path, "/__sld/livereload/") {
 		return true
 	}
 	return false

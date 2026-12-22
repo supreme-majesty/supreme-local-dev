@@ -475,7 +475,29 @@ export interface FileContentMatch {
 
 export interface FileGitStatusResponse {
   is_git: boolean;
+  branch?: string;
   files: Record<string, string>;
+  staged?: Record<string, string>;
+  unstaged?: Record<string, string>;
+}
+
+export interface FileReplaceResponse {
+  dry_run: boolean;
+  files_changed: number;
+  total_replacements: number;
+  results: { path: string; count: number }[];
+}
+
+export interface FileFormatResponse {
+  formatted: string;
+  formatter: string;
+  changed: boolean;
+}
+
+export interface FileAutocompleteResponse {
+  files: string[];
+  env_keys: string[];
+  routes: string[];
 }
 
 export interface FileDiffResponse {
@@ -1117,12 +1139,85 @@ export const v2 = {
     request<{ mode: "name"; query: string; files: FileNameMatch[]; truncated: boolean }>(
       `/projects/${encodeURIComponent(id)}/files/search?mode=name&q=${encodeURIComponent(query)}`,
     ),
-  searchFilesByContent: (id: string, query: string, caseSensitive = false) =>
-    request<{ mode: "content"; query: string; matches: FileContentMatch[]; truncated: boolean }>(
-      `/projects/${encodeURIComponent(id)}/files/search?mode=content&q=${encodeURIComponent(query)}&case=${caseSensitive ? "1" : "0"}`,
-    ),
+  searchFilesByContent: (
+    id: string,
+    query: string,
+    opts: boolean | { caseSensitive?: boolean; regex?: boolean; wholeWord?: boolean; include?: string; exclude?: string } = false,
+  ) => {
+    const o = typeof opts === "boolean" ? { caseSensitive: opts } : opts;
+    const params = new URLSearchParams({ mode: "content", q: query });
+    if (o.caseSensitive) params.set("case", "1");
+    if (o.regex) params.set("regex", "1");
+    if (o.wholeWord) params.set("whole_word", "1");
+    if (o.include?.trim()) params.set("include", o.include.trim());
+    if (o.exclude?.trim()) params.set("exclude", o.exclude.trim());
+    return request<{ mode: "content"; query: string; matches: FileContentMatch[]; truncated: boolean }>(
+      `/projects/${encodeURIComponent(id)}/files/search?${params.toString()}`,
+    );
+  },
+  replaceInFiles: (
+    id: string,
+    body: {
+      query: string;
+      replacement: string;
+      case_sensitive?: boolean;
+      regex?: boolean;
+      whole_word?: boolean;
+      include?: string;
+      exclude?: string;
+      paths?: string[];
+      dry_run?: boolean;
+    },
+  ) =>
+    request<FileReplaceResponse>(`/projects/${encodeURIComponent(id)}/files/replace`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  formatFile: (id: string, path: string, content: string) =>
+    request<FileFormatResponse>(`/projects/${encodeURIComponent(id)}/file/format`, {
+      method: "POST",
+      body: JSON.stringify({ path, content }),
+    }),
+  filesAutocomplete: (id: string) =>
+    request<FileAutocompleteResponse>(`/projects/${encodeURIComponent(id)}/files/autocomplete`),
   filesGitStatus: (id: string) =>
     request<FileGitStatusResponse>(`/projects/${encodeURIComponent(id)}/files/git-status`),
+  gitStage: (id: string, body: { paths?: string[]; all?: boolean }) =>
+    request<{ staged: boolean }>(`/projects/${encodeURIComponent(id)}/files/git/stage`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  gitUnstage: (id: string, body: { paths?: string[]; all?: boolean }) =>
+    request<{ unstaged: boolean }>(`/projects/${encodeURIComponent(id)}/files/git/unstage`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  gitDiscard: (id: string, path: string) =>
+    request<{ discarded: string }>(`/projects/${encodeURIComponent(id)}/files/git/discard`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  gitCommit: (id: string, message: string, stageAll = false) =>
+    request<{ committed: boolean; hash?: string; summary?: string }>(
+      `/projects/${encodeURIComponent(id)}/files/git/commit`,
+      { method: "POST", body: JSON.stringify({ message, stage_all: stageAll }) },
+    ),
+  gitGenerateCommitMessage: (id: string) =>
+    request<{
+      message: string;
+      subject: string;
+      staged: boolean;
+      files: number;
+      type: string;
+      scope: string;
+    }>(`/projects/${encodeURIComponent(id)}/files/git/generate-commit-message`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  livePreviewUrl: (id: string, path = "/") =>
+    `/__sld/preview/${encodeURIComponent(id)}${path.startsWith("/") ? path : `/${path}`}`,
+  liveReloadScriptTag: (id: string) =>
+    `<script src="${window.location.origin}/__sld/livereload/${encodeURIComponent(id)}/client.js"></script>`,
   fileDiff: (id: string, path: string) =>
     request<FileDiffResponse>(`/projects/${encodeURIComponent(id)}/file/diff?path=${encodeURIComponent(path)}`),
   watchFilesUrl: (id: string, dirs: string[], files: string[]) => {

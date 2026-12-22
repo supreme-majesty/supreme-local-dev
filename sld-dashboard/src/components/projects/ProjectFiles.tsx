@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Editor, { DiffEditor, type BeforeMount, type OnMount } from "@monaco-editor/react";
 import {
   AlertTriangle,
+  BookOpen,
   Braces,
   Check,
   ChevronDown,
   ChevronRight,
+  Columns2,
   Copy,
   Download,
   ExternalLink,
@@ -17,7 +19,9 @@ import {
   Folder,
   FolderMinus,
   FolderPlus,
+  GitBranch,
   GitCompare,
+  Globe,
   Maximize2,
   Minimize2,
   Minus,
@@ -25,11 +29,14 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Replace,
   Save,
   Search,
   Sparkles,
+  Terminal as TerminalIcon,
   Trash2,
   Upload,
+  Wand2,
   WrapText,
   X,
 } from "lucide-react";
@@ -40,18 +47,28 @@ import {
   type FileEntry,
   type FileNameMatch,
   type FileWatchDelta,
+  type ProjectView,
 } from "@/api/v2";
+import { MarkdownPreview } from "@/components/projects/MarkdownPreview";
 import { MaterialFileIcon, MaterialFolderIcon } from "@/components/projects/MaterialFileIcons";
-import { registerSldAutocomplete } from "@/components/projects/monacoAutocomplete";
+import { ProjectFilesGitPanel } from "@/components/projects/ProjectFilesGitPanel";
+import {
+  registerSldAutocomplete,
+  setProjectAutocompleteContext,
+} from "@/components/projects/monacoAutocomplete";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { useTheme } from "@/hooks/useTheme";
 import { useToast } from "@/hooks/useToast";
 import { cn } from "@/lib/utils";
 
+const WebShell = lazy(() => import("@/components/projects/WebShell"));
+
 interface Props {
   projectId: string;
   projectName?: string;
+  project?: ProjectView;
+  openTarget?: { path: string; line?: number; nonce: number } | null;
   onConfigSaved?: () => void;
 }
 
@@ -347,7 +364,7 @@ const defineSldThemes: BeforeMount = (monaco) => {
   });
 };
 
-export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
+export function ProjectFiles({ projectId, projectName, project, openTarget, onConfigSaved }: Props) {
   const { isDark } = useTheme();
   const editorTheme = isDark ? "sld-dark" : "sld-light";
   const { success, error: toastError } = useToast();
@@ -360,7 +377,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const monacoRef = useRef<Parameters<BeforeMount>[0] | null>(null);
 
   // Sidebar & tree state
-  const [sidebarMode, setSidebarMode] = useState<"explorer" | "search">("explorer");
+  const [sidebarMode, setSidebarMode] = useState<"explorer" | "search" | "git">("explorer");
   const [showHidden, setShowHidden] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set([""]));
   const [dirCache, setDirCache] = useState<Record<string, FileEntry[]>>({});
@@ -421,20 +438,40 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   const [quickLoading, setQuickLoading] = useState(false);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Find in Files (Ctrl+Shift+F)
+  // Find & Replace in Files (Ctrl+Shift+F)
   const [contentQuery, setContentQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [showReplace, setShowReplace] = useState(false);
   const [contentCase, setContentCase] = useState(false);
+  const [contentRegex, setContentRegex] = useState(false);
+  const [contentWholeWord, setContentWholeWord] = useState(false);
+  const [includeGlob, setIncludeGlob] = useState("");
+  const [excludeGlob, setExcludeGlob] = useState("");
+  const [showGlobFilters, setShowGlobFilters] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   const [contentMatches, setContentMatches] = useState<FileContentMatch[]>([]);
   const [contentTruncated, setContentTruncated] = useState(false);
   const [contentSearching, setContentSearching] = useState(false);
   const contentInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Split editor, Markdown preview, Live Preview, Formatting & Bottom Terminal Drawer
+  const [splitPath, setSplitPath] = useState<string | null>(null);
+  const [markdownPreview, setMarkdownPreview] = useState(false);
+  const [formatting, setFormatting] = useState(false);
+  const [livePreviewOpen, setLivePreviewOpen] = useState(false);
+  const [livePreviewPath, setLivePreviewPath] = useState("/");
+  const [livePreviewKey, setLivePreviewKey] = useState(0);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalHeight, setTerminalHeight] = useState(240);
+  const [resizingTerminal, setResizingTerminal] = useState(false);
+  const [draggingTreePath, setDraggingTreePath] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadDirRef = useRef<string>("");
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
 
-  // Git status query (for badges in tree & status bar)
+  // Git status query (for badges in tree, Git sidebar & status bar)
   const gitStatusQuery = useQuery({
     queryKey: ["v2", "files-git-status", projectId],
     queryFn: () => v2.filesGitStatus(projectId),
@@ -442,6 +479,22 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
   });
   const gitFiles = useMemo(() => gitStatusQuery.data?.files ?? {}, [gitStatusQuery.data]);
   const isGitRepo = gitStatusQuery.data?.is_git ?? false;
+  const gitChangeCount = useMemo(() => Object.keys(gitFiles).length, [gitFiles]);
+
+  // Dynamic project autocomplete metadata (project file paths, .env keys, Laravel/Rails routes)
+  const autocompleteQuery = useQuery({
+    queryKey: ["v2", "files-autocomplete", projectId],
+    queryFn: () => v2.filesAutocomplete(projectId),
+    staleTime: 30_000,
+  });
+  useEffect(() => {
+    if (!autocompleteQuery.data) return;
+    setProjectAutocompleteContext({
+      files: autocompleteQuery.data.files ?? [],
+      envKeys: autocompleteQuery.data.env_keys ?? [],
+      routes: autocompleteQuery.data.routes ?? [],
+    });
+  }, [autocompleteQuery.data]);
 
   // Map folders that contain modified/untracked files so collapsed folders show a subtle dot.
   const dirtyFolderSet = useMemo(() => {
@@ -1196,7 +1249,176 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
     [projectId, refreshTree, success, toastError, openFile],
   );
 
-  // Global keyboard shortcuts inside the Files view: Ctrl+P (Quick Open), Ctrl+Shift+F (Find in Files), Ctrl+S (Save)
+  // Open external jump target (e.g. clicking file:line stack trace in Shell).
+  const openFileRef = useRef(openFile);
+  useEffect(() => {
+    openFileRef.current = openFile;
+  }, [openFile]);
+  useEffect(() => {
+    if (!openTarget?.path) return;
+    void openFileRef.current(openTarget.path, { line: openTarget.line, column: 1 });
+  }, [openTarget]);
+
+  const formatActiveTab = useCallback(async () => {
+    if (!activeTab || activeTab.kind !== "text" || activeTab.loading) return;
+    setFormatting(true);
+    try {
+      const res = await v2.formatFile(projectId, activeTab.path, activeTab.content);
+      if (res.changed) {
+        setTabs((prev) =>
+          prev.map((t) => (t.path === activeTab.path ? { ...t, content: res.formatted } : t)),
+        );
+        success("Formatted", `${baseName(activeTab.path)} (${res.formatter})`);
+      } else {
+        success("Already formatted", `${baseName(activeTab.path)} (${res.formatter})`);
+      }
+    } catch (e) {
+      toastError("Format failed", (e as Error).message);
+    } finally {
+      setFormatting(false);
+    }
+  }, [activeTab, projectId, success, toastError]);
+
+  const moveTreeEntry = useCallback(
+    async (fromPath: string, targetDir: string) => {
+      if (!fromPath || fromPath === ".git" || fromPath.startsWith(".git/")) return;
+      const name = baseName(fromPath);
+      const toPath = targetDir ? `${targetDir}/${name}` : name;
+      if (fromPath === toPath || toPath.startsWith(fromPath + "/")) return;
+      try {
+        await v2.renameFile(projectId, fromPath, toPath);
+        setTabs((prev) =>
+          prev.map((t) => {
+            if (t.path === fromPath) return { ...t, path: toPath };
+            if (t.path.startsWith(fromPath + "/")) return { ...t, path: toPath + t.path.slice(fromPath.length) };
+            return t;
+          }),
+        );
+        setActivePath((prev) => {
+          if (prev === fromPath) return toPath;
+          if (prev && prev.startsWith(fromPath + "/")) return toPath + prev.slice(fromPath.length);
+          return prev;
+        });
+        setSplitPath((prev) => {
+          if (prev === fromPath) return toPath;
+          if (prev && prev.startsWith(fromPath + "/")) return toPath + prev.slice(fromPath.length);
+          return prev;
+        });
+        setExpanded((prev) => new Set([...prev, targetDir]));
+        await refreshTree([parentDirOf(fromPath), targetDir]);
+        success("Moved", `${name} → ${targetDir || "/"}`);
+      } catch (e) {
+        toastError("Move failed", (e as Error).message);
+      }
+    },
+    [projectId, refreshTree, success, toastError],
+  );
+
+  const runReplaceAll = useCallback(async () => {
+    const q = contentQuery.trim();
+    if (!q) return;
+    setReplacing(true);
+    try {
+      const preview = await v2.replaceInFiles(projectId, {
+        query: q,
+        replacement: replaceText,
+        case_sensitive: contentCase,
+        regex: contentRegex,
+        whole_word: contentWholeWord,
+        include: includeGlob,
+        exclude: excludeGlob,
+        dry_run: true,
+      });
+      if (preview.total_replacements === 0) {
+        toastError("Nothing to replace", "No matching occurrences found.");
+        return;
+      }
+      if (
+        !window.confirm(
+          `Replace ${preview.total_replacements} occurrence${preview.total_replacements === 1 ? "" : "s"} across ${preview.files_changed} file${preview.files_changed === 1 ? "" : "s"}?`,
+        )
+      ) {
+        return;
+      }
+      const res = await v2.replaceInFiles(projectId, {
+        query: q,
+        replacement: replaceText,
+        case_sensitive: contentCase,
+        regex: contentRegex,
+        whole_word: contentWholeWord,
+        include: includeGlob,
+        exclude: excludeGlob,
+        dry_run: false,
+      });
+      success(
+        "Replaced",
+        `${res.total_replacements} occurrence${res.total_replacements === 1 ? "" : "s"} in ${res.files_changed} file${res.files_changed === 1 ? "" : "s"}`,
+      );
+      // Reload any open clean tabs that were updated
+      const touched = new Set(res.results.map((r) => r.path));
+      for (const t of tabsRef.current) {
+        if (touched.has(t.path) && t.kind === "text" && t.content === t.originalContent) {
+          void openFile(t.path, { forceReload: true });
+        }
+      }
+      // Refresh search matches & git badges
+      const refreshed = await v2.searchFilesByContent(projectId, q, {
+        caseSensitive: contentCase,
+        regex: contentRegex,
+        wholeWord: contentWholeWord,
+        include: includeGlob,
+        exclude: excludeGlob,
+      });
+      setContentMatches(refreshed.matches);
+      setContentTruncated(refreshed.truncated);
+      void gitStatusQuery.refetch();
+    } catch (e) {
+      toastError("Replace failed", (e as Error).message);
+    } finally {
+      setReplacing(false);
+    }
+  }, [
+    projectId,
+    contentQuery,
+    replaceText,
+    contentCase,
+    contentRegex,
+    contentWholeWord,
+    includeGlob,
+    excludeGlob,
+    success,
+    toastError,
+    openFile,
+    gitStatusQuery,
+  ]);
+
+  const startTerminalResize = useCallback(
+    (ev: React.MouseEvent) => {
+      ev.preventDefault();
+      const startY = ev.clientY;
+      const startH = terminalHeight;
+      setResizingTerminal(true);
+      document.body.style.cursor = "row-resize";
+      document.body.style.userSelect = "none";
+
+      const onMove = (m: MouseEvent) => {
+        const next = Math.max(140, Math.min(440, startH + (startY - m.clientY)));
+        setTerminalHeight(next);
+      };
+      const onUp = () => {
+        setResizingTerminal(false);
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [terminalHeight],
+  );
+
+  // Global keyboard shortcuts inside the Files view: Ctrl+P, Ctrl+Shift+F, Ctrl+S, Ctrl+`, Shift+Alt+F
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -1210,6 +1432,14 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
         e.preventDefault();
         setSidebarMode("search");
         setTimeout(() => contentInputRef.current?.focus(), 0);
+      } else if (mod && e.key === "`" && project) {
+        e.preventDefault();
+        setTerminalOpen((v) => !v);
+      } else if (e.shiftKey && e.altKey && e.key.toLowerCase() === "f") {
+        if (activeTab && activeTab.kind === "text") {
+          e.preventDefault();
+          void formatActiveTab();
+        }
       } else if (mod && e.key.toLowerCase() === "s") {
         if (activeTab && activeTab.kind === "text") {
           e.preventDefault();
@@ -1222,7 +1452,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, saveTab, quickOpenVisible, contextMenu]);
+  }, [activeTab, saveTab, formatActiveTab, project, quickOpenVisible, contextMenu]);
 
   // Dismiss context menu on outside click
   useEffect(() => {
@@ -1274,7 +1504,13 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
     setContentSearching(true);
     const timer = window.setTimeout(async () => {
       try {
-        const res = await v2.searchFilesByContent(projectId, q, contentCase);
+        const res = await v2.searchFilesByContent(projectId, q, {
+          caseSensitive: contentCase,
+          regex: contentRegex,
+          wholeWord: contentWholeWord,
+          include: includeGlob,
+          exclude: excludeGlob,
+        });
         if (!cancelled) {
           setContentMatches(res.matches);
           setContentTruncated(res.truncated);
@@ -1289,7 +1525,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [sidebarMode, contentQuery, contentCase, projectId]);
+  }, [sidebarMode, contentQuery, contentCase, contentRegex, contentWholeWord, includeGlob, excludeGlob, projectId]);
 
   // Group content search matches by file
   const groupedMatches = useMemo(() => {
@@ -1326,6 +1562,12 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
     e.preventDefault();
     e.stopPropagation();
     setDragTargetDir(null);
+    const movedPath = e.dataTransfer.getData("application/x-sld-path") || draggingTreePath;
+    setDraggingTreePath(null);
+    if (movedPath) {
+      void moveTreeEntry(movedPath, targetDir);
+      return;
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       void handleUpload(targetDir, e.dataTransfer.files);
     }
@@ -1420,6 +1662,17 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
               <div
                 role="button"
                 tabIndex={0}
+                draggable={entry.name !== ".git" && !entry.path.startsWith(".git/")}
+                onDragStart={(e) => {
+                  e.stopPropagation();
+                  setDraggingTreePath(entry.path);
+                  e.dataTransfer.setData("application/x-sld-path", entry.path);
+                  e.dataTransfer.effectAllowed = "move";
+                }}
+                onDragEnd={() => {
+                  setDraggingTreePath(null);
+                  setDragTargetDir(null);
+                }}
                 onClick={() => (entry.is_dir ? toggleFolder(entry.path) : void openFile(entry.path))}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
@@ -1625,8 +1878,10 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
 
       {/* Main Split Workspace: Sidebar + Resize Handle + Editor */}
       <div ref={splitContainerRef} className="relative flex min-h-0 flex-1">
-        {/* Pointer shield while dragging resize handle so Monaco/iframes don't swallow mouse events */}
-        {resizingSidebar && <div className="fixed inset-0 z-40 cursor-col-resize" />}
+        {/* Pointer shield while dragging resize handles so Monaco/iframes don't swallow mouse events */}
+        {(resizingSidebar || resizingTerminal) && (
+          <div className={cn("fixed inset-0 z-40", resizingTerminal ? "cursor-row-resize" : "cursor-col-resize")} />
+        )}
 
         {/* Left Sidebar: Explorer / Search */}
         {!sidebarCollapsed && (
@@ -1647,20 +1902,20 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
               dragTargetDir === "" && "ring-2 ring-inset ring-blue-500/60",
             )}
           >
-          {/* Sidebar Mode Switcher (Row 1 — always fits even at narrow widths) */}
+          {/* Sidebar Mode Switcher (Row 1 — Explorer | Search | Git) */}
           <div className="border-b border-[var(--border)] px-2 py-1.5">
-            <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-[var(--muted)]/60 p-0.5">
+            <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-[var(--muted)]/60 p-0.5">
               <button
                 type="button"
                 onClick={() => setSidebarMode("explorer")}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
+                  "inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
                   sidebarMode === "explorer"
                     ? "bg-[var(--card)] text-[var(--foreground)] shadow-sm"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
                 )}
               >
-                <Folder size={12} className="shrink-0" /> Explorer
+                <Folder size={11} className="shrink-0" /> Files
               </button>
               <button
                 type="button"
@@ -1669,13 +1924,34 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                   setTimeout(() => contentInputRef.current?.focus(), 0);
                 }}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
+                  "inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
                   sidebarMode === "search"
                     ? "bg-[var(--card)] text-[var(--foreground)] shadow-sm"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
                 )}
               >
-                <Search size={12} className="shrink-0" /> Search
+                <Search size={11} className="shrink-0" /> Search
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarMode("git");
+                  void gitStatusQuery.refetch();
+                }}
+                className={cn(
+                  "inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
+                  sidebarMode === "git"
+                    ? "bg-[var(--card)] text-[var(--foreground)] shadow-sm"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                )}
+              >
+                <GitBranch size={11} className="shrink-0" />
+                <span>Git</span>
+                {gitChangeCount > 0 && (
+                  <span className="rounded-full bg-amber-500/20 px-1 font-mono text-[9px] text-amber-300">
+                    {gitChangeCount}
+                  </span>
+                )}
               </button>
             </div>
           </div>
@@ -1769,19 +2045,39 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                 {renderTreeNodes("", 0)}
               </div>
 
-              {/* Drag-drop upload hint */}
+              {/* Drag-drop upload / move hint */}
               {dragTargetDir !== null && (
                 <div className="pointer-events-none absolute inset-x-2 bottom-2 rounded-lg border border-blue-400/50 bg-blue-500/20 px-3 py-2 text-center text-xs font-medium text-blue-200 backdrop-blur-sm">
-                  Drop files to upload to <span className="font-mono">{dragTargetDir || "/"}</span>
+                  {draggingTreePath ? "Drop to move into " : "Drop files to upload to "}
+                  <span className="font-mono">{dragTargetDir || "/"}</span>
                 </div>
               )}
             </>
+          ) : sidebarMode === "git" ? (
+            <ProjectFilesGitPanel
+              projectId={projectId}
+              gitStatus={gitStatusQuery.data}
+              isFetching={gitStatusQuery.isFetching}
+              onRefresh={() => void gitStatusQuery.refetch()}
+              onOpenDiff={(path) => void openFile(path, { diff: true })}
+              onTreeChanged={(dirs) => void refreshTree(dirs)}
+            />
           ) : (
-            /* Find in Files Sidebar */
+            /* Find & Replace in Files Sidebar */
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="border-b border-[var(--border)] p-2 space-y-1.5">
-                <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1 focus-within:border-[var(--primary)]/60">
-                  <Search size={12} className="text-[var(--muted-foreground)] shrink-0" />
+                <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-1.5 py-1 focus-within:border-[var(--primary)]/60">
+                  <button
+                    type="button"
+                    title={showReplace ? "Hide Replace" : "Toggle Replace"}
+                    onClick={() => setShowReplace((v) => !v)}
+                    className={cn(
+                      "p-0.5 rounded transition-colors shrink-0",
+                      showReplace ? "text-blue-400 bg-blue-500/15" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    <Replace size={11} />
+                  </button>
                   <input
                     ref={contentInputRef}
                     value={contentQuery}
@@ -1795,7 +2091,7 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                       onClick={() => setContentQuery("")}
                       className="text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                     >
-                      <X size={12} />
+                      <X size={11} />
                     </button>
                   )}
                   <button
@@ -1811,7 +2107,71 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                   >
                     Aa
                   </button>
+                  <button
+                    type="button"
+                    title="Match whole word"
+                    onClick={() => setContentWholeWord((v) => !v)}
+                    className={cn(
+                      "rounded px-1 py-0.5 font-mono text-[10px] font-semibold transition-colors",
+                      contentWholeWord
+                        ? "bg-[var(--primary)] text-white"
+                        : "text-[var(--muted-foreground)] hover:bg-[var(--muted)]",
+                    )}
+                  >
+                    ab
+                  </button>
+                  <button
+                    type="button"
+                    title="Use regular expression"
+                    onClick={() => setContentRegex((v) => !v)}
+                    className={cn(
+                      "rounded px-1 py-0.5 font-mono text-[10px] font-semibold transition-colors",
+                      contentRegex
+                        ? "bg-[var(--primary)] text-white"
+                        : "text-[var(--muted-foreground)] hover:bg-[var(--muted)]",
+                    )}
+                  >
+                    .*
+                  </button>
                 </div>
+
+                {showReplace && (
+                  <div className="flex items-center gap-1">
+                    <input
+                      value={replaceText}
+                      onChange={(e) => setReplaceText(e.target.value)}
+                      placeholder="Replace with…"
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!contentQuery.trim() || replacing}
+                      loading={replacing}
+                      onClick={() => void runReplaceAll()}
+                    >
+                      All
+                    </Button>
+                  </div>
+                )}
+
+                {showGlobFilters && (
+                  <div className="space-y-1">
+                    <input
+                      value={includeGlob}
+                      onChange={(e) => setIncludeGlob(e.target.value)}
+                      placeholder="Files to include (e.g. *.php, src/**)"
+                      className="w-full rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                    />
+                    <input
+                      value={excludeGlob}
+                      onChange={(e) => setExcludeGlob(e.target.value)}
+                      placeholder="Files to exclude (e.g. tests/**, *.min.js)"
+                      className="w-full rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                    />
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between text-[10px] text-[var(--muted-foreground)] px-0.5">
                   <span>
                     {contentSearching
@@ -1820,6 +2180,16 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                         ? `${contentMatches.length} match${contentMatches.length === 1 ? "" : "es"} in ${groupedMatches.length} file${groupedMatches.length === 1 ? "" : "s"}${contentTruncated ? " (capped)" : ""}`
                         : "Skips node_modules, vendor, .git"}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowGlobFilters((v) => !v)}
+                    className={cn(
+                      "hover:text-[var(--foreground)] underline-offset-2",
+                      (showGlobFilters || includeGlob || excludeGlob) && "text-blue-400 underline",
+                    )}
+                  >
+                    Filters
+                  </button>
                 </div>
               </div>
 
@@ -2001,6 +2371,52 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                       <span className="hidden xl:inline">Diff</span>
                     </button>
                   )}
+                  {(extOf(activeTab.path) === "md" || extOf(activeTab.path) === "mdx") && (
+                    <button
+                      type="button"
+                      onClick={() => setMarkdownPreview((v) => !v)}
+                      title={markdownPreview ? "Hide Markdown preview" : "Show live Markdown preview"}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                        markdownPreview
+                          ? "border-purple-500/50 bg-purple-500/15 text-purple-300"
+                          : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                      )}
+                    >
+                      <BookOpen size={12} />
+                      <span className="hidden xl:inline">Preview</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={formatting}
+                    onClick={() => void formatActiveTab()}
+                    title="Format document (Shift+Alt+F — json, gofmt, pint, prettier, rubocop)"
+                    className="p-1.5 rounded-md border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)] disabled:opacity-40 transition-colors"
+                  >
+                    <Wand2 size={12} className={cn(formatting && "animate-spin text-blue-400")} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (splitPath) {
+                        setSplitPath(null);
+                      } else {
+                        const other = tabs.find((t) => t.path !== activeTab.path && t.kind === "text");
+                        setSplitPath(other?.path ?? activeTab.path);
+                        setLivePreviewOpen(false);
+                      }
+                    }}
+                    title={splitPath ? "Close split editor" : "Split editor side-by-side"}
+                    className={cn(
+                      "p-1.5 rounded-md border transition-colors",
+                      splitPath
+                        ? "border-blue-500/50 bg-blue-500/15 text-blue-300"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                    )}
+                  >
+                    <Columns2 size={12} />
+                  </button>
                   <button
                     type="button"
                     onClick={() => setRainbowBrackets((v) => !v)}
@@ -2138,6 +2554,41 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                 </>
               )}
 
+              {project && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLivePreviewOpen((v) => !v);
+                      setSplitPath(null);
+                    }}
+                    title={livePreviewOpen ? "Close Live Reload Preview" : "Open Live Reload & Hot CSS Preview"}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] whitespace-nowrap transition-colors",
+                      livePreviewOpen
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                    )}
+                  >
+                    <Globe size={12} />
+                    <span className="hidden 2xl:inline">Live</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTerminalOpen((v) => !v)}
+                    title={terminalOpen ? "Hide integrated terminal (Ctrl+`)" : "Open integrated terminal (Ctrl+`)"}
+                    className={cn(
+                      "p-1.5 rounded-md border transition-colors",
+                      terminalOpen
+                        ? "border-blue-500/50 bg-blue-500/15 text-blue-300"
+                        : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                    )}
+                  >
+                    <TerminalIcon size={12} />
+                  </button>
+                </>
+              )}
+
               <button
                 type="button"
                 onClick={() => setFullscreen((v) => !v)}
@@ -2223,7 +2674,65 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
 
           {/* Active Editor / Diff / Preview Surface */}
           <div className="relative min-h-0 flex-1 bg-[var(--background)]/20">
-            {!activeTab ? (
+            {!activeTab && livePreviewOpen && project ? (
+              <div className="flex h-full flex-col bg-[var(--card)]">
+                <div className="flex items-center gap-1.5 border-b border-[var(--border)] bg-[var(--background)]/40 px-2 py-1 text-[11px]">
+                  <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" title="Live Reload + Hot CSS active" />
+                  <input
+                    value={livePreviewPath}
+                    onChange={(e) => setLivePreviewPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") setLivePreviewKey((k) => k + 1);
+                    }}
+                    placeholder="/"
+                    className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    title="Reload preview"
+                    onClick={() => setLivePreviewKey((k) => k + 1)}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <RefreshCw size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    title="Copy Live Reload <script> snippet for direct *.test browser tabs"
+                    onClick={async () => {
+                      if (await copyText(v2.liveReloadScriptTag(projectId))) {
+                        success("Copied Live Reload tag", "Paste before </body> to enable hot reload on direct *.test tabs too");
+                      }
+                    }}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <Copy size={11} />
+                  </button>
+                  <a
+                    href={v2.livePreviewUrl(projectId, livePreviewPath)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open Live Reload Preview in a full browser tab"
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <ExternalLink size={11} />
+                  </a>
+                  <button
+                    type="button"
+                    title="Close Live Preview"
+                    onClick={() => setLivePreviewOpen(false)}
+                    className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+                <iframe
+                  key={`${livePreviewPath}:${livePreviewKey}`}
+                  src={v2.livePreviewUrl(projectId, livePreviewPath)}
+                  title={`Live Preview: ${project.name}`}
+                  className="min-h-0 flex-1 w-full border-0 bg-white"
+                />
+              </div>
+            ) : !activeTab ? (
               <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center">
                 <div className="rounded-2xl border border-[var(--border)] bg-[var(--background)]/60 p-4">
                   <Sparkles size={24} className="text-blue-400" />
@@ -2405,65 +2914,255 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
                 </div>
               )
             ) : (
-              <Editor
-                height="100%"
-                theme={editorTheme}
-                beforeMount={handleBeforeMount}
-                path={activeTab.path}
-                language={languageFor(baseName(activeTab.path))}
-                value={activeTab.content}
-                onMount={handleEditorMount}
-                onChange={(val) => {
-                  const nextVal = val ?? "";
-                  setTabs((prev) =>
-                    prev.map((t) => (t.path === activeTab.path ? { ...t, content: nextVal } : t)),
+              <div className="flex h-full min-h-0">
+                <div className="min-w-0 flex-1 h-full">
+                  <Editor
+                    height="100%"
+                    theme={editorTheme}
+                    beforeMount={handleBeforeMount}
+                    path={activeTab.path}
+                    language={languageFor(baseName(activeTab.path))}
+                    value={activeTab.content}
+                    onMount={handleEditorMount}
+                    onChange={(val) => {
+                      const nextVal = val ?? "";
+                      setTabs((prev) =>
+                        prev.map((t) => (t.path === activeTab.path ? { ...t, content: nextVal } : t)),
+                      );
+                    }}
+                    options={{
+                      minimap: { enabled: minimap },
+                      fontSize,
+                      wordWrap: wordWrap ? "on" : "off",
+                      scrollBeyondLastLine: false,
+                      smoothScrolling: true,
+                      tabSize: 2,
+                      automaticLayout: true,
+                      matchBrackets: "always",
+                      quickSuggestions: { other: "on", comments: false, strings: "on" },
+                      suggestOnTriggerCharacters: true,
+                      acceptSuggestionOnEnter: "on",
+                      acceptSuggestionOnCommitCharacter: true,
+                      tabCompletion: "on",
+                      snippetSuggestions: "top",
+                      wordBasedSuggestions: "allDocuments",
+                      parameterHints: { enabled: true },
+                      autoClosingBrackets: "always",
+                      autoClosingQuotes: "always",
+                      autoSurround: "languageDefined",
+                      linkedEditing: true,
+                      formatOnPaste: true,
+                      suggest: {
+                        showIcons: true,
+                        showSnippets: true,
+                        showKeywords: true,
+                        showWords: true,
+                        preview: true,
+                        insertMode: "insert",
+                      },
+                      bracketPairColorization: {
+                        enabled: rainbowBrackets,
+                        independentColorPoolPerBracketType: true,
+                      },
+                      guides: {
+                        indentation: true,
+                        highlightActiveIndentation: true,
+                        bracketPairs: rainbowBrackets ? "active" : false,
+                        bracketPairsHorizontal: rainbowBrackets ? "active" : false,
+                        highlightActiveBracketPair: rainbowBrackets,
+                      },
+                    }}
+                  />
+                </div>
+
+                {/* Live Markdown Split Preview */}
+                {markdownPreview &&
+                  (extOf(activeTab.path) === "md" || extOf(activeTab.path) === "mdx") && (
+                    <div className="w-1/2 min-w-0 border-l border-[var(--border)] bg-[var(--card)] h-full">
+                      <MarkdownPreview content={activeTab.content} />
+                    </div>
+                  )}
+
+                {/* Secondary Side-by-Side Split Editor */}
+                {splitPath && !livePreviewOpen && (() => {
+                  const secTab = tabs.find((t) => t.path === splitPath && t.kind === "text");
+                  if (!secTab) return null;
+                  return (
+                    <div className="flex w-1/2 min-w-0 flex-col border-l border-[var(--border)] h-full">
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--background)]/40 px-2 py-1 text-xs">
+                        <select
+                          aria-label="Split pane file"
+                          value={secTab.path}
+                          onChange={(e) => setSplitPath(e.target.value)}
+                          className="min-w-0 flex-1 rounded bg-transparent font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                        >
+                          {tabs
+                            .filter((t) => t.kind === "text")
+                            .map((t) => (
+                              <option key={t.path} value={t.path} className="bg-[var(--card)] text-[var(--foreground)]">
+                                {t.path}
+                              </option>
+                            ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setSplitPath(null)}
+                          title="Close split editor"
+                          className="p-0.5 rounded hover:bg-[var(--muted)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                      <div className="min-h-0 flex-1">
+                        <Editor
+                          height="100%"
+                          theme={editorTheme}
+                          beforeMount={handleBeforeMount}
+                          path={`split://${secTab.path}`}
+                          language={languageFor(baseName(secTab.path))}
+                          value={secTab.content}
+                          onChange={(val) => {
+                            const nextVal = val ?? "";
+                            setTabs((prev) =>
+                              prev.map((t) => (t.path === secTab.path ? { ...t, content: nextVal } : t)),
+                            );
+                          }}
+                          options={{
+                            minimap: { enabled: false },
+                            fontSize,
+                            wordWrap: wordWrap ? "on" : "off",
+                            scrollBeyondLastLine: false,
+                            smoothScrolling: true,
+                            tabSize: 2,
+                            automaticLayout: true,
+                            matchBrackets: "always",
+                            quickSuggestions: { other: "on", comments: false, strings: "on" },
+                            wordBasedSuggestions: "allDocuments",
+                            bracketPairColorization: {
+                              enabled: rainbowBrackets,
+                              independentColorPoolPerBracketType: true,
+                            },
+                          }}
+                        />
+                      </div>
+                    </div>
                   );
-                }}
-                options={{
-                  minimap: { enabled: minimap },
-                  fontSize,
-                  wordWrap: wordWrap ? "on" : "off",
-                  scrollBeyondLastLine: false,
-                  smoothScrolling: true,
-                  tabSize: 2,
-                  automaticLayout: true,
-                  matchBrackets: "always",
-                  quickSuggestions: { other: "on", comments: false, strings: "on" },
-                  suggestOnTriggerCharacters: true,
-                  acceptSuggestionOnEnter: "on",
-                  acceptSuggestionOnCommitCharacter: true,
-                  tabCompletion: "on",
-                  snippetSuggestions: "top",
-                  wordBasedSuggestions: "allDocuments",
-                  parameterHints: { enabled: true },
-                  autoClosingBrackets: "always",
-                  autoClosingQuotes: "always",
-                  autoSurround: "languageDefined",
-                  linkedEditing: true,
-                  formatOnPaste: true,
-                  suggest: {
-                    showIcons: true,
-                    showSnippets: true,
-                    showKeywords: true,
-                    showWords: true,
-                    preview: true,
-                    insertMode: "insert",
-                  },
-                  bracketPairColorization: {
-                    enabled: rainbowBrackets,
-                    independentColorPoolPerBracketType: true,
-                  },
-                  guides: {
-                    indentation: true,
-                    highlightActiveIndentation: true,
-                    bracketPairs: rainbowBrackets ? "active" : false,
-                    bracketPairsHorizontal: rainbowBrackets ? "active" : false,
-                    highlightActiveBracketPair: rainbowBrackets,
-                  },
-                }}
-              />
+                })()}
+
+                {/* Zero-Config Live Reload & Hot CSS Preview Pane */}
+                {livePreviewOpen && project && (
+                  <div className="flex w-1/2 min-w-0 flex-col border-l border-[var(--border)] h-full bg-[var(--card)]">
+                    <div className="flex items-center gap-1.5 border-b border-[var(--border)] bg-[var(--background)]/40 px-2 py-1 text-[11px]">
+                      <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" title="Live Reload + Hot CSS active" />
+                      <input
+                        value={livePreviewPath}
+                        onChange={(e) => setLivePreviewPath(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") setLivePreviewKey((k) => k + 1);
+                        }}
+                        placeholder="/"
+                        className="min-w-0 flex-1 rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        title="Reload preview"
+                        onClick={() => setLivePreviewKey((k) => k + 1)}
+                        className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        <RefreshCw size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Copy Live Reload <script> snippet for direct *.test browser tabs"
+                        onClick={async () => {
+                          if (await copyText(v2.liveReloadScriptTag(projectId))) {
+                            success("Copied Live Reload tag", "Paste before </body> to enable hot reload on direct *.test tabs too");
+                          }
+                        }}
+                        className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        <Copy size={11} />
+                      </button>
+                      <a
+                        href={v2.livePreviewUrl(projectId, livePreviewPath)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open Live Reload Preview in a full browser tab"
+                        className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        <ExternalLink size={11} />
+                      </a>
+                      <button
+                        type="button"
+                        title="Close Live Preview"
+                        onClick={() => setLivePreviewOpen(false)}
+                        className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                    <iframe
+                      key={`${livePreviewPath}:${livePreviewKey}`}
+                      src={v2.livePreviewUrl(projectId, livePreviewPath)}
+                      title={`Live Preview: ${project.name}`}
+                      className="min-h-0 flex-1 w-full border-0 bg-white"
+                    />
+                  </div>
+                )}
+              </div>
             )}
           </div>
+
+          {/* Integrated Resizable Bottom PTY Terminal Drawer (Ctrl+`) */}
+          {terminalOpen && project && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize terminal drawer"
+                title="Drag to resize terminal drawer"
+                onMouseDown={startTerminalResize}
+                className={cn(
+                  "h-1.5 shrink-0 cursor-row-resize flex items-center justify-center border-t border-[var(--border)] transition-colors",
+                  resizingTerminal ? "bg-blue-500/40" : "hover:bg-blue-500/25",
+                )}
+              />
+              <div
+                style={{ height: `${terminalHeight}px` }}
+                className="flex shrink-0 flex-col bg-[var(--background)]/70 px-2 pb-2 pt-1 overflow-hidden"
+              >
+                <div className="flex items-center justify-between pb-1 px-1 text-[11px] text-[var(--muted-foreground)]">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--foreground)]">
+                    <TerminalIcon size={12} className="text-blue-400" />
+                    Integrated Terminal
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTerminalOpen(false)}
+                    title="Close terminal drawer (Ctrl+`)"
+                    className="p-0.5 rounded hover:bg-[var(--card-hover)] hover:text-[var(--foreground)]"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                <div className="min-h-0 flex-1">
+                  <Suspense
+                    fallback={
+                      <div className="flex h-full items-center justify-center text-xs text-[var(--muted-foreground)]">
+                        Starting terminal…
+                      </div>
+                    }
+                  >
+                    <WebShell
+                      project={project}
+                      compact
+                      onOpenFileInDashboard={(path, line) => void openFile(path, { line, column: 1 })}
+                    />
+                  </Suspense>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -2545,9 +3244,10 @@ export function ProjectFiles({ projectId, projectName, onConfigSaved }: Props) {
           )}
         </div>
         <div className="hidden md:flex items-center gap-3 font-mono text-[10px]">
-          <span>Ctrl+Space Autocomplete</span>
+          <span>Ctrl+` Terminal</span>
+          <span>Shift+Alt+F Format</span>
           <span>Ctrl+P Quick Open</span>
-          <span>Ctrl+Shift+F Find in Files</span>
+          <span>Ctrl+Shift+F Find/Replace</span>
           <span>Ctrl+S Save</span>
         </div>
       </div>

@@ -29,6 +29,8 @@ import { cn } from "@/lib/utils";
 
 interface Props {
   project: ProjectView;
+  compact?: boolean;
+  onOpenFileInDashboard?: (path: string, line?: number) => void;
 }
 
 type ConnState = "connecting" | "connected" | "disconnected" | "error";
@@ -201,6 +203,7 @@ const TerminalSession = forwardRef<
     onContextMenuRequest: (x: number, y: number, hasSelection: boolean) => void;
     onCopied: (label?: string) => void;
     onPasteBlocked: () => void;
+    onOpenFileLink?: (path: string, line: number | undefined, openExternal: boolean) => void;
   }
 >(function TerminalSession(
   {
@@ -216,6 +219,7 @@ const TerminalSession = forwardRef<
     onContextMenuRequest,
     onCopied,
     onPasteBlocked,
+    onOpenFileLink,
   },
   ref,
 ) {
@@ -233,6 +237,7 @@ const TerminalSession = forwardRef<
     onContextMenuRequest,
     onCopied,
     onPasteBlocked,
+    onOpenFileLink,
   });
   useEffect(() => {
     callbacksRef.current = {
@@ -243,6 +248,7 @@ const TerminalSession = forwardRef<
       onContextMenuRequest,
       onCopied,
       onPasteBlocked,
+      onOpenFileLink,
     };
   }, [
     onStateChange,
@@ -252,6 +258,7 @@ const TerminalSession = forwardRef<
     onContextMenuRequest,
     onCopied,
     onPasteBlocked,
+    onOpenFileLink,
   ]);
 
   const sendBytes = useCallback((text: string) => {
@@ -473,8 +480,13 @@ const TerminalSession = forwardRef<
               end: { x: startIdx + display.length, y: bufferLineNumber },
             },
             text: display,
-            activate: () => {
-              openFileInIDE(projectId, filePath, lineNum).catch(() => undefined);
+            activate: (ev) => {
+              const normalized = filePath.replace(/^\/(?:app|var\/www\/html)\//, "");
+              if (callbacksRef.current.onOpenFileLink) {
+                callbacksRef.current.onOpenFileLink(normalized, lineNum, Boolean(ev?.shiftKey));
+              } else {
+                openFileInIDE(projectId, filePath, lineNum).catch(() => undefined);
+              }
             },
           });
         }
@@ -762,7 +774,7 @@ const TerminalSession = forwardRef<
   );
 });
 
-export function WebShell({ project }: Props) {
+export function WebShell({ project, compact = false, onOpenFileInDashboard }: Props) {
   const { success, info } = useToast();
   const runningContainers = useMemo(
     () => (project.services ?? []).filter((s) => s.state === "running"),
@@ -1057,7 +1069,8 @@ export function WebShell({ project }: Props) {
   return (
     <div
       className={cn(
-        "flex flex-col space-y-2.5",
+        "flex flex-col",
+        compact ? "h-full min-h-0 gap-1.5" : "space-y-2.5",
         fullscreen &&
           "fixed inset-0 z-50 bg-[var(--background)] p-4 space-y-2.5",
       )}
@@ -1355,7 +1368,7 @@ export function WebShell({ project }: Props) {
       </div>
 
       {/* Contextual Quick-Run Chips */}
-      {quickChips.length > 0 && (
+      {!compact && quickChips.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-[11px] text-[var(--muted-foreground)] mr-0.5">Quick run:</span>
           {quickChips.map((item) => (
@@ -1433,8 +1446,8 @@ export function WebShell({ project }: Props) {
       {/* Live Terminal Viewport */}
       <div
         className={cn(
-          "rounded-xl border border-[var(--border)] bg-[#090d16] p-3 shadow-inner overflow-hidden",
-          fullscreen ? "flex-1 min-h-0" : "h-[540px]",
+          "rounded-xl border border-[var(--border)] bg-[#090d16] shadow-inner overflow-hidden",
+          compact ? "flex-1 min-h-0 p-2" : fullscreen ? "flex-1 min-h-0 p-3" : "h-[540px] p-3",
         )}
       >
         {tabs.map((tab) => (
@@ -1469,6 +1482,13 @@ export function WebShell({ project }: Props) {
             onPasteBlocked={() =>
               info("Press Ctrl+V to paste", "Clipboard read permission was blocked by the browser")
             }
+            onOpenFileLink={(relPath, lineNum, openExternal) => {
+              if (!openExternal && onOpenFileInDashboard) {
+                onOpenFileInDashboard(relPath, lineNum);
+              } else {
+                openFileInIDE(project.id, relPath, lineNum).catch(() => undefined);
+              }
+            }}
           />
         ))}
       </div>
@@ -1599,16 +1619,18 @@ export function WebShell({ project }: Props) {
       )}
 
       {/* Subtle Footer Hint */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--muted-foreground)]">
-        <span>
-          Tip: <span className="font-mono text-[var(--foreground)]/80">Tab</span> completes files/commands ·{" "}
-          <span className="font-mono text-[var(--foreground)]/80">↑/↓</span> searches command history ·{" "}
-          click any <span className="font-mono text-blue-400">file:line</span> or URL in output to open in your IDE
-        </span>
-        <span className="font-mono text-[10px]">
-          Ctrl+C/V or Right-click copy/paste · Ctrl+Shift+F find · Ctrl+/ IntelliSense
-        </span>
-      </div>
+      {!compact && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-[var(--muted-foreground)]">
+          <span>
+            Tip: <span className="font-mono text-[var(--foreground)]/80">Tab</span> completes files/commands ·{" "}
+            <span className="font-mono text-[var(--foreground)]/80">↑/↓</span> searches command history ·{" "}
+            click any <span className="font-mono text-blue-400">file:line</span> to open in Files (Shift+Click for IDE)
+          </span>
+          <span className="font-mono text-[10px]">
+            Ctrl+C/V or Right-click copy/paste · Ctrl+Shift+F find · Ctrl+/ IntelliSense
+          </span>
+        </div>
+      )}
     </div>
   );
 }

@@ -10,6 +10,165 @@ interface SnippetSpec {
   isSnippet?: boolean;
 }
 
+export interface ProjectAutocompleteContext {
+  files: string[];
+  envKeys: string[];
+  routes: string[];
+}
+
+let activeProjectContext: ProjectAutocompleteContext = {
+  files: [],
+  envKeys: [],
+  routes: [],
+};
+
+/**
+ * Updates the live project context used by dynamic import-path, .env key, and
+ * Laravel/Rails route completion providers without re-registering Monaco hooks.
+ */
+export function setProjectAutocompleteContext(ctx: ProjectAutocompleteContext) {
+  activeProjectContext = ctx;
+}
+
+function computeRelativeImport(fromPath: string, targetPath: string): string {
+  const fromParts = fromPath.replace(/^\/+/, "").split("/").slice(0, -1);
+  const toParts = targetPath.replace(/^\/+/, "").split("/");
+  let common = 0;
+  while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
+    common++;
+  }
+  const ups = fromParts.length - common;
+  const rel = [...Array(ups).fill(".."), ...toParts.slice(common)].join("/");
+  return ups === 0 ? `./${rel}` : rel;
+}
+
+function stripScriptExt(p: string): string {
+  return p.replace(/\.(?:ts|tsx|js|jsx|mjs|cjs)$/, "");
+}
+
+function registerDynamicProjectProviders(monaco: Monaco) {
+  const codeLangs = ["javascript", "typescript", "php", "ruby", "python", "html", "ini"];
+
+  for (const lang of codeLangs) {
+    monaco.languages.registerCompletionItemProvider(lang, {
+      triggerCharacters: ["'", '"', ".", "/", "@"],
+      provideCompletionItems(model, position) {
+        const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
+        const suggestions: {
+          label: string;
+          kind: number;
+          detail: string;
+          insertText: string;
+          range: {
+            startLineNumber: number;
+            endLineNumber: number;
+            startColumn: number;
+            endColumn: number;
+          };
+        }[] = [];
+
+        // 1. Project .env keys inside env('...'), process.env., ENV['...'], os.getenv('...')
+        const envQuote = linePrefix.match(/(?:env|getenv|ENV)\s*[([]\s*['"]([A-Za-z0-9_]*)$/);
+        const envDot = linePrefix.match(/process\.env\.([A-Za-z0-9_]*)$/);
+        if ((envQuote || envDot) && activeProjectContext.envKeys.length > 0) {
+          const typed = envQuote ? envQuote[1] : envDot![1];
+          const range = {
+            startLineNumber: position.lineNumber,
+            endLineNumber: position.lineNumber,
+            startColumn: position.column - typed.length,
+            endColumn: position.column,
+          };
+          for (const key of activeProjectContext.envKeys) {
+            suggestions.push({
+              label: key,
+              kind: monaco.languages.CompletionItemKind.Variable,
+              detail: "Project .env variable",
+              insertText: key,
+              range,
+            });
+          }
+        }
+
+        // 2. Laravel route('...') / to_route('...') named routes
+        const routeMatch = linePrefix.match(/(?:route|to_route)\s*\(\s*['"]([a-zA-Z0-9_.:-]*)$/);
+        if (routeMatch && activeProjectContext.routes.length > 0) {
+          const typed = routeMatch[1];
+          const range = {
+            startLineNumber: position.lineNumber,
+            endLineNumber: position.lineNumber,
+            startColumn: position.column - typed.length,
+            endColumn: position.column,
+          };
+          for (const r of activeProjectContext.routes) {
+            suggestions.push({
+              label: r,
+              kind: monaco.languages.CompletionItemKind.Reference,
+              detail: "Project named route",
+              insertText: r,
+              range,
+            });
+          }
+        }
+
+        // 3. Relative / @/ file path completion inside import/require/include strings
+        const pathMatch = linePrefix.match(/(?:from|import|require|include|include_once|require_once)\s*\(?\s*['"]([.@/a-zA-Z0-9_-]*)$/);
+        if (pathMatch && activeProjectContext.files.length > 0) {
+          const typed = pathMatch[1];
+          const currentPath = model.uri.path.replace(/^\/+/, "");
+          const range = {
+            startLineNumber: position.lineNumber,
+            endLineNumber: position.lineNumber,
+            startColumn: position.column - typed.length,
+            endColumn: position.column,
+          };
+          const useAlias = typed.startsWith("@/");
+          const isJS = lang === "javascript" || lang === "typescript";
+          let count = 0;
+          for (const f of activeProjectContext.files) {
+            if (f === currentPath) continue;
+            let insert = useAlias && f.startsWith("src/") ? `@/${f.slice(4)}` : computeRelativeImport(currentPath, f);
+            if (isJS) insert = stripScriptExt(insert);
+            suggestions.push({
+              label: insert,
+              kind: monaco.languages.CompletionItemKind.File,
+              detail: f,
+              insertText: insert,
+              range,
+            });
+            if (++count >= 120) break;
+          }
+        }
+
+        // 4. Rails route helpers (posts_path / posts_url) in Ruby / ERB
+        if ((lang === "ruby" || lang === "html") && activeProjectContext.routes.length > 0) {
+          const word = model.getWordUntilPosition(position);
+          if (word.word.length >= 2) {
+            const range = {
+              startLineNumber: position.lineNumber,
+              endLineNumber: position.lineNumber,
+              startColumn: word.startColumn,
+              endColumn: word.endColumn,
+            };
+            for (const r of activeProjectContext.routes) {
+              if (r.endsWith("_path") || r.endsWith("_url")) {
+                suggestions.push({
+                  label: r,
+                  kind: monaco.languages.CompletionItemKind.Reference,
+                  detail: "Rails route helper",
+                  insertText: r,
+                  range,
+                });
+              }
+            }
+          }
+        }
+
+        return { suggestions };
+      },
+    });
+  }
+}
+
 const registeredMonacos = new WeakSet<object>();
 
 function mapKind(monaco: Monaco, kind?: SnippetSpec["kind"]) {
@@ -366,5 +525,6 @@ export function registerSldAutocomplete(monaco: Monaco) {
   registerSpecProvider(monaco, ["ini"], ENV_INI_SUGGESTIONS);
   registerSpecProvider(monaco, ["dockerfile"], DOCKERFILE_SUGGESTIONS);
   registerTailwindProvider(monaco);
+  registerDynamicProjectProviders(monaco);
 }
 
