@@ -9,7 +9,6 @@ package server
 // ports like :8888/:8443) to the public HTTPS host.
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -31,7 +30,6 @@ import (
 	"unicode"
 
 	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/pkg/stdcopy"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/orchestrate"
@@ -86,6 +84,11 @@ type tunnelView struct {
 	PublicURL string    `json:"public_url"`
 	Mode      string    `json:"mode"`
 	StartedAt time.Time `json:"started_at"`
+	// Connected reports a registered connection to Cloudflare; while it is
+	// false, DisconnectedSince says since when (or since the start, for a
+	// tunnel still connecting). SLD restarts a tunnel down for long.
+	Connected         bool       `json:"connected"`
+	DisconnectedSince *time.Time `json:"disconnected_since,omitempty"`
 }
 
 // shareTunnelConfig holds a project's saved Share configuration in
@@ -893,8 +896,8 @@ func shareProxyConfigFull(domain string, httpPort, httpsPort int, cfg shareTunne
 func (s *Server) tunnelURLOf(ctx context.Context, id string, wait time.Duration) string {
 	deadline := time.Now().Add(wait)
 	for {
-		if u := s.scanLogsFor(ctx, id); u != "" {
-			return u
+		if h, err := s.tunnelHealthOf(ctx, id); err == nil && h.URL != "" {
+			return h.URL
 		}
 		if time.Now().After(deadline) {
 			return ""
@@ -958,27 +961,7 @@ func (s *Server) readLogLines(ctx context.Context, id string) []string {
 		return nil
 	}
 	defer rc.Close()
-	pr, pw := io.Pipe()
-	go func() {
-		_, err := stdcopy.StdCopy(pw, pw, rc)
-		pw.CloseWithError(err)
-	}()
-	defer pr.Close()
-	var lines []string
-	sc := bufio.NewScanner(pr)
-	for sc.Scan() {
-		lines = append(lines, sc.Text())
-	}
-	return lines
-}
-
-func (s *Server) scanLogsFor(ctx context.Context, id string) string {
-	for _, line := range s.readLogLines(ctx, id) {
-		if u := tunnelURL.FindString(line); u != "" {
-			return u
-		}
-	}
-	return ""
+	return demuxLines(rc)
 }
 
 func (s *Server) handleShareStop(w http.ResponseWriter, r *http.Request) {
@@ -1021,18 +1004,22 @@ func (s *Server) handleShareStatus(w http.ResponseWriter, r *http.Request) {
 		if mode == "" {
 			mode = shareModeQuick
 		}
+		h, _ := s.tunnelHealthOf(r.Context(), c.ID)
 		pubURL := c.Labels[shareURLLabel]
 		if mode != shareModeNamed || pubURL == "" {
-			pubURL = s.scanLogsFor(r.Context(), c.ID)
+			pubURL = h.URL
 		}
 		v := tunnelView{
 			SiteName:  c.Labels[shareLabel],
 			Domain:    c.Labels[shareDomainLabel],
 			PublicURL: pubURL,
 			Mode:      mode,
+			StartedAt: h.StartedAt,
+			Connected: h.Connected,
 		}
-		if info, err := s.opts.Engine.InspectContainer(r.Context(), c.ID); err == nil && info.State != nil {
-			v.StartedAt, _ = time.Parse(time.RFC3339Nano, info.State.StartedAt)
+		if !h.Connected && !h.DownSince.IsZero() {
+			since := h.DownSince
+			v.DisconnectedSince = &since
 		}
 		tunnels = append(tunnels, v)
 	}
