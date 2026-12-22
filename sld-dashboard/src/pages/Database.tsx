@@ -123,6 +123,12 @@ export default function Database() {
   const [loadingTriggers, setLoadingTriggers] = useState(false);
   const [triggersError, setTriggersError] = useState<string | null>(null);
   const triggersReqRef = useRef(0);
+  const [showCreateTriggerModal, setShowCreateTriggerModal] = useState(false);
+  const [newTriggerName, setNewTriggerName] = useState("");
+  const [newTriggerTiming, setNewTriggerTiming] = useState<"BEFORE" | "AFTER">("BEFORE");
+  const [newTriggerEvent, setNewTriggerEvent] = useState<"INSERT" | "UPDATE" | "DELETE">("INSERT");
+  const [newTriggerBody, setNewTriggerBody] = useState("");
+  const [creatingTrigger, setCreatingTrigger] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [navHistory, setNavHistory] = useState<string[]>([]);
 
@@ -312,6 +318,8 @@ export default function Database() {
   const { data: tableSchema } = useTableColumns(selectedDB, selectedTable);
   const { data: snapshots } = useSnapshots();
 
+  const { mutate: mutateTarget, mutateAsync: mutateTargetAsync } = setTargetMutation;
+
   const ensureSourceActive = useCallback(
     async (sourceId?: string): Promise<boolean> => {
       if (!sourceId || sourceId === activeSourceId) {
@@ -320,7 +328,7 @@ export default function Database() {
       const matchedSource = sources.find((s) => s.id === sourceId);
       if (matchedSource) {
         try {
-          await setTargetMutation.mutateAsync({
+          await mutateTargetAsync({
             id: matchedSource.id,
             driver: matchedSource.driver,
             host: matchedSource.host,
@@ -336,7 +344,7 @@ export default function Database() {
       const matchedCatalog = catalogDatabases.find((c) => c.source_id === sourceId);
       if (matchedCatalog) {
         try {
-          await setTargetMutation.mutateAsync({
+          await mutateTargetAsync({
             id: matchedCatalog.source_id,
             driver: matchedCatalog.driver,
             host: matchedCatalog.host,
@@ -349,12 +357,12 @@ export default function Database() {
       }
       return true;
     },
-    [activeSourceId, sources, catalogDatabases, setTargetMutation],
+    [activeSourceId, sources, catalogDatabases, mutateTargetAsync],
   );
 
   const handleSelectTarget = useCallback(
     (source: (typeof sources)[number]) => {
-      setTargetMutation.mutate(
+      mutateTarget(
         {
           id: source.id,
           driver: source.driver,
@@ -371,7 +379,7 @@ export default function Database() {
         },
       );
     },
-    [setTargetMutation],
+    [mutateTarget],
   );
 
   // If the default DB is unreachable on initial open, auto-connect to the first running Docker DB
@@ -1066,6 +1074,53 @@ export default function Database() {
         },
       },
     );
+  };
+
+  const buildCreateTriggerSQL = useCallback(() => {
+    const cleanName = newTriggerName.trim().replace(/[^A-Za-z0-9_]/g, "_");
+    const tbl = selectedTable || "table_name";
+    const body = newTriggerBody.trim();
+    if (activeDriver === "postgres") {
+      if (/^EXECUTE\s+(FUNCTION|PROCEDURE)\s+/i.test(body)) {
+        return `CREATE TRIGGER ${qi(cleanName || "my_trigger")}\n${newTriggerTiming} ${newTriggerEvent} ON ${qi(tbl)}\nFOR EACH ROW\n${body.replace(/;+$/, "")};`;
+      }
+      const fnName = `${cleanName || "my_trigger"}_fn`;
+      const plBody = body || "RETURN NEW;";
+      return `CREATE OR REPLACE FUNCTION ${qi(fnName)}() RETURNS trigger AS $$\nBEGIN\n  ${plBody}\nEND;\n$$ LANGUAGE plpgsql;\n\nCREATE TRIGGER ${qi(cleanName || "my_trigger")}\n${newTriggerTiming} ${newTriggerEvent} ON ${qi(tbl)}\nFOR EACH ROW\nEXECUTE FUNCTION ${qi(fnName)}();`;
+    }
+    const mysqlBody = body || "SET NEW.updated_at = NOW();";
+    return `CREATE TRIGGER ${qi(cleanName || "my_trigger")}\n${newTriggerTiming} ${newTriggerEvent} ON ${qi(tbl)}\nFOR EACH ROW\nBEGIN\n  ${mysqlBody}\nEND`;
+  }, [activeDriver, newTriggerName, newTriggerTiming, newTriggerEvent, newTriggerBody, selectedTable, qi]);
+
+  const handleCreateTrigger = async () => {
+    if (!selectedDB || !selectedTable) return;
+    const cleanName = newTriggerName.trim();
+    if (!cleanName) {
+      addToast({ type: "error", title: "Trigger name is required" });
+      return;
+    }
+    setCreatingTrigger(true);
+    try {
+      const sql = buildCreateTriggerSQL();
+      const res = await api.executeQuery(selectedDB, sql);
+      if (res.error) {
+        addToast({ type: "error", title: "Could not create trigger", description: res.error });
+        return;
+      }
+      addToast({ type: "success", title: `Trigger "${cleanName}" created` });
+      setShowCreateTriggerModal(false);
+      setNewTriggerName("");
+      setNewTriggerBody("");
+      await loadTriggers();
+    } catch (err) {
+      addToast({
+        type: "error",
+        title: "Could not create trigger",
+        description: err instanceof Error ? err.message : "Failed to execute CREATE TRIGGER",
+      });
+    } finally {
+      setCreatingTrigger(false);
+    }
   };
 
   // Auto-load triggers when triggers tab is active
@@ -2048,8 +2103,8 @@ $mysqli->close();
                                         startInlineEdit(i, colName, val, row);
                                       }
                                     }}
-                                    onClick={() => {
-                                      if (!isEditing && isFK && val && schemaCol) {
+                                    onClick={async () => {
+                                      if (!isEditing && isFK && val !== null && val !== undefined && schemaCol) {
                                         const fkTable = schemaCol.foreign_key!.table;
                                         const fkColumn = schemaCol.foreign_key!.column;
                                         const fkValue = String(val);
@@ -2064,28 +2119,34 @@ $mysqli->close();
                                         setPage(1);
                                         setSortCol("");
                                         setFilterText("");
-                                        
+
                                         const query = `SELECT * FROM ${qi(fkTable)} WHERE ${qi(fkColumn)} = ${escapeValue(fkValue)}`;
                                         setIsSearching(true);
-                                        executeQueryMutation.mutate(
-                                          { database: selectedDB!, query },
-                                          {
-                                            onSuccess: (data) => {
-                                              setSearchResults(data);
-                                              setActiveTab("browse");
-                                              setIsSearching(false);
-                                            },
-                                            onError: () => {
-                                              setIsSearching(false);
-                                            },
+                                        try {
+                                          const data = await api.executeQuery(selectedDB!, query);
+                                          if (data.error) {
+                                            addToast({ type: "error", title: "Foreign-key jump failed", description: data.error });
+                                          } else {
+                                            setSearchResults(data);
+                                            setActiveTab("browse");
                                           }
-                                        );
+                                        } catch (err) {
+                                          addToast({
+                                            type: "error",
+                                            title: "Foreign-key jump failed",
+                                            description: err instanceof Error ? err.message : "Query failed",
+                                          });
+                                        } finally {
+                                          setIsSearching(false);
+                                        }
                                       }
                                     }}
                                     title={
-                                      pkCol
-                                        ? "Double-click to edit"
-                                        : "No primary key - cannot edit"
+                                      isFK && val !== null && val !== undefined && schemaCol?.foreign_key
+                                        ? `Click to jump to ${schemaCol.foreign_key.table}.${schemaCol.foreign_key.column} = ${val}${pkCol ? " • Double-click to edit" : ""}`
+                                        : pkCol
+                                          ? "Double-click to edit"
+                                          : "No primary key - cannot edit"
                                     }
                                   >
                                     {isEditing ? (
@@ -3503,18 +3564,38 @@ $mysqli->close();
                       Triggers for table <strong>{selectedTable}</strong>
                     </CardDescription>
                   </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={loadTriggers}
-                    disabled={loadingTriggers}
-                  >
-                    <RefreshCw
-                      size={14}
-                      className={loadingTriggers ? "animate-spin" : ""}
-                    />
-                    Refresh
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        setNewTriggerName(`${selectedTable}_before_insert`);
+                        setNewTriggerTiming("BEFORE");
+                        setNewTriggerEvent("INSERT");
+                        setNewTriggerBody(
+                          activeDriver === "postgres"
+                            ? "RETURN NEW;"
+                            : "SET NEW.updated_at = NOW();",
+                        );
+                        setShowCreateTriggerModal(true);
+                      }}
+                    >
+                      <Plus size={14} />
+                      New Trigger
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={loadTriggers}
+                      disabled={loadingTriggers}
+                    >
+                      <RefreshCw
+                        size={14}
+                        className={loadingTriggers ? "animate-spin" : ""}
+                      />
+                      Refresh
+                    </Button>
+                  </div>
                 </CardHeader>
                 <CardContent>
                   {loadingTriggers ? (
@@ -3574,17 +3655,33 @@ $mysqli->close();
                                 {String(trigger.Statement)}
                               </td>
                               <td className="px-4 py-3">
-                                <Button
-                                  variant="danger"
-                                  size="sm"
-                                  onClick={() =>
-                                    handleDropTrigger(String(trigger.Trigger))
-                                  }
-                                  disabled={executeQueryMutation.isPending}
-                                >
-                                  <Trash2 size={14} />
-                                  Drop
-                                </Button>
+                                <div className="flex items-center gap-1.5">
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    title="View full statement"
+                                    onClick={() =>
+                                      setResultModal({
+                                        isOpen: true,
+                                        title: `Trigger: ${String(trigger.Trigger)}`,
+                                        content: String(trigger.Statement || ""),
+                                      })
+                                    }
+                                  >
+                                    <Eye size={14} />
+                                  </Button>
+                                  <Button
+                                    variant="danger"
+                                    size="sm"
+                                    onClick={() =>
+                                      handleDropTrigger(String(trigger.Trigger))
+                                    }
+                                    disabled={executeQueryMutation.isPending}
+                                  >
+                                    <Trash2 size={14} />
+                                    Drop
+                                  </Button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -3598,6 +3695,100 @@ $mysqli->close();
           )}
         </div>
       </div>
+
+      {/* Create Trigger Modal */}
+      <Modal
+        isOpen={showCreateTriggerModal}
+        onClose={() => !creatingTrigger && setShowCreateTriggerModal(false)}
+        title={`Create Trigger on ${selectedTable || ""}`}
+        size="lg"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-3 space-y-1">
+              <Label>Trigger Name</Label>
+              <Input
+                value={newTriggerName}
+                onChange={(e) => setNewTriggerName(e.target.value)}
+                placeholder={`${selectedTable || "table"}_before_insert`}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label>Timing</Label>
+              <select
+                value={newTriggerTiming}
+                onChange={(e) => setNewTriggerTiming(e.target.value as "BEFORE" | "AFTER")}
+                className="w-full rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-2 text-sm text-[var(--foreground)]"
+              >
+                <option value="BEFORE">BEFORE</option>
+                <option value="AFTER">AFTER</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label>Event</Label>
+              <select
+                value={newTriggerEvent}
+                onChange={(e) => setNewTriggerEvent(e.target.value as "INSERT" | "UPDATE" | "DELETE")}
+                className="w-full rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-2 text-sm text-[var(--foreground)]"
+              >
+                <option value="INSERT">INSERT</option>
+                <option value="UPDATE">UPDATE</option>
+                <option value="DELETE">DELETE</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label>Engine</Label>
+              <div className="rounded-md border border-[var(--border)] bg-[var(--muted)]/40 px-2.5 py-2 text-sm text-[var(--muted-foreground)] font-mono">
+                {activeDriver === "postgres" ? "PostgreSQL" : "MySQL / MariaDB"}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <Label>
+              {activeDriver === "postgres"
+                ? "PL/pgSQL Body (or EXECUTE FUNCTION existing_fn())"
+                : "SQL Body (inside BEGIN … END)"}
+            </Label>
+            <textarea
+              rows={4}
+              value={newTriggerBody}
+              onChange={(e) => setNewTriggerBody(e.target.value)}
+              placeholder={
+                activeDriver === "postgres"
+                  ? "NEW.updated_at := NOW();\nRETURN NEW;"
+                  : "SET NEW.updated_at = NOW();"
+              }
+              className="w-full rounded-md border border-[var(--border)] bg-[var(--card)] p-2.5 font-mono text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <Label>Generated SQL Preview</Label>
+            <pre className="max-h-40 overflow-auto rounded-md border border-[var(--border)] bg-[var(--muted)]/30 p-2.5 font-mono text-xs text-[var(--foreground)] whitespace-pre-wrap">
+              {buildCreateTriggerSQL()}
+            </pre>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="ghost"
+              disabled={creatingTrigger}
+              onClick={() => setShowCreateTriggerModal(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              loading={creatingTrigger}
+              onClick={() => void handleCreateTrigger()}
+            >
+              <Zap size={14} />
+              Create Trigger
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Explain SQL Modal */}
       {showExplainModal && (

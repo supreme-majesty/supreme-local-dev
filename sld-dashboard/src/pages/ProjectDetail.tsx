@@ -13,7 +13,6 @@ import {
   Mail,
   Play,
   Plus,
-  RefreshCw,
   RotateCw,
   Save,
   Settings2,

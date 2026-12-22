@@ -742,16 +742,20 @@ func (s *Server) handleFilesGitStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "-c", "safe.directory=*", "-C", root, "status", "--porcelain=v1", "-uall", "-z")
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "-c", "safe.directory=*", "-C", root, "status", "--porcelain=v1", "-b", "-uall", "-z")
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"is_git":   true,
-			"branch":   branch,
-			"files":    map[string]string{},
-			"staged":   map[string]string{},
-			"unstaged": map[string]string{},
+			"is_git":     true,
+			"branch":     branch,
+			"upstream":   "",
+			"ahead":      0,
+			"behind":     0,
+			"has_remote": false,
+			"files":      map[string]string{},
+			"staged":     map[string]string{},
+			"unstaged":   map[string]string{},
 		})
 		return
 	}
@@ -759,9 +763,19 @@ func (s *Server) handleFilesGitStatus(w http.ResponseWriter, r *http.Request) {
 	files := map[string]string{}
 	staged := map[string]string{}
 	unstaged := map[string]string{}
+	upstream := ""
+	ahead, behind := 0, 0
 	parts := bytes.Split(out, []byte{0})
 	for i := 0; i < len(parts); i++ {
 		entry := string(parts[i])
+		if strings.HasPrefix(entry, "## ") {
+			var parsedBranch string
+			parsedBranch, upstream, ahead, behind = parseGitBranchHeader(entry)
+			if parsedBranch != "" {
+				branch = parsedBranch
+			}
+			continue
+		}
 		if len(entry) < 4 {
 			continue
 		}
@@ -796,12 +810,22 @@ func (s *Server) handleFilesGitStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		files[p] = status
 	}
+	hasRemote := upstream != ""
+	if !hasRemote {
+		if cfg, err := os.ReadFile(filepath.Join(root, ".git", "config")); err == nil && bytes.Contains(cfg, []byte("[remote ")) {
+			hasRemote = true
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"is_git":   true,
-		"branch":   branch,
-		"files":    files,
-		"staged":   staged,
-		"unstaged": unstaged,
+		"is_git":     true,
+		"branch":     branch,
+		"upstream":   upstream,
+		"ahead":      ahead,
+		"behind":     behind,
+		"has_remote": hasRemote,
+		"files":      files,
+		"staged":     staged,
+		"unstaged":   unstaged,
 	})
 }
 

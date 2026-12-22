@@ -32,6 +32,7 @@ import {
   Replace,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Terminal as TerminalIcon,
   Trash2,
@@ -44,11 +45,18 @@ import {
   ApiError,
   v2,
   type FileContentMatch,
+  type FileDiagnostic,
   type FileEntry,
   type FileNameMatch,
   type FileWatchDelta,
   type ProjectView,
 } from "@/api/v2";
+import {
+  extractFileSymbols,
+  loadEditorPrefs,
+  saveEditorPrefs,
+  type EditorPrefs,
+} from "@/components/projects/editorSymbols";
 import { MarkdownPreview } from "@/components/projects/MarkdownPreview";
 import { MaterialFileIcon, MaterialFolderIcon } from "@/components/projects/MaterialFileIcons";
 import { ProjectFilesGitPanel } from "@/components/projects/ProjectFilesGitPanel";
@@ -396,10 +404,65 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
   const [activePath, setActivePath] = useState<string | null>(null);
   const [savingPath, setSavingPath] = useState<string | null>(null);
   const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 });
-  const [wordWrap, setWordWrap] = useState(true);
-  const [minimap, setMinimap] = useState(false);
-  const [rainbowBrackets, setRainbowBrackets] = useState(true);
-  const [fontSize, setFontSize] = useState(13);
+  const [editorPrefs, setEditorPrefs] = useState<EditorPrefs>(loadEditorPrefs);
+  const { wordWrap, minimap, rainbowBrackets, fontSize, tabSize, lineNumbers, renderWhitespace } = editorPrefs;
+  const updateEditorPrefs = useCallback((patch: Partial<EditorPrefs>) => {
+    setEditorPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveEditorPrefs(next);
+      return next;
+    });
+  }, []);
+  const setWordWrap = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) =>
+      setEditorPrefs((prev) => {
+        const next = { ...prev, wordWrap: typeof v === "function" ? v(prev.wordWrap) : v };
+        saveEditorPrefs(next);
+        return next;
+      }),
+    [],
+  );
+  const setMinimap = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) =>
+      setEditorPrefs((prev) => {
+        const next = { ...prev, minimap: typeof v === "function" ? v(prev.minimap) : v };
+        saveEditorPrefs(next);
+        return next;
+      }),
+    [],
+  );
+  const setRainbowBrackets = useCallback(
+    (v: boolean | ((prev: boolean) => boolean)) =>
+      setEditorPrefs((prev) => {
+        const next = { ...prev, rainbowBrackets: typeof v === "function" ? v(prev.rainbowBrackets) : v };
+        saveEditorPrefs(next);
+        return next;
+      }),
+    [],
+  );
+  const setFontSize = useCallback(
+    (v: number | ((prev: number) => number)) =>
+      setEditorPrefs((prev) => {
+        const next = { ...prev, fontSize: typeof v === "function" ? v(prev.fontSize) : v };
+        saveEditorPrefs(next);
+        return next;
+      }),
+    [],
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsRef = useRef<HTMLDivElement | null>(null);
+
+  // Go-to-Symbol palette (Ctrl+Shift+O)
+  const [symbolPaletteOpen, setSymbolPaletteOpen] = useState(false);
+  const [symbolQuery, setSymbolQuery] = useState("");
+  const [symbolIdx, setSymbolIdx] = useState(0);
+  const symbolInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Live Diagnostics (Monaco markers + Problems badge)
+  const [diagnostics, setDiagnostics] = useState<FileDiagnostic[]>([]);
+  const [diagnosticsChecker, setDiagnosticsChecker] = useState("");
+  const [diagIdx, setDiagIdx] = useState(0);
+  const diagTimerRef = useRef<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [imageZoom, setImageZoom] = useState<"fit" | 100 | 150 | 200>("fit");
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
@@ -1428,6 +1491,14 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
         setQuickQuery("");
         setQuickIdx(0);
         setTimeout(() => quickInputRef.current?.focus(), 0);
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === "o") {
+        if (activeTab && activeTab.kind === "text") {
+          e.preventDefault();
+          setSymbolPaletteOpen(true);
+          setSymbolQuery("");
+          setSymbolIdx(0);
+          setTimeout(() => symbolInputRef.current?.focus(), 0);
+        }
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         setSidebarMode("search");
@@ -1447,12 +1518,130 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
         }
       } else if (e.key === "Escape") {
         if (quickOpenVisible) setQuickOpenVisible(false);
+        if (symbolPaletteOpen) setSymbolPaletteOpen(false);
+        if (settingsOpen) setSettingsOpen(false);
         if (contextMenu) setContextMenu(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, saveTab, formatActiveTab, project, quickOpenVisible, contextMenu]);
+  }, [activeTab, saveTab, formatActiveTab, project, quickOpenVisible, symbolPaletteOpen, settingsOpen, contextMenu]);
+
+  // Dismiss editor settings popover on outside click
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [settingsOpen]);
+
+  // Extract outline symbols for active text file & compute symbol at current cursor line
+  const activeSymbols = useMemo(() => {
+    if (!activeTab || activeTab.kind !== "text") return [];
+    return extractFileSymbols(activeTab.content, languageFor(baseName(activeTab.path)));
+  }, [activeTab]);
+
+  const activeSymbolAtCursor = useMemo(() => {
+    let found = null as (typeof activeSymbols)[number] | null;
+    for (const sym of activeSymbols) {
+      if (sym.line <= cursorPos.line) found = sym;
+      else break;
+    }
+    return found;
+  }, [activeSymbols, cursorPos.line]);
+
+  const filteredSymbols = useMemo(() => {
+    const q = symbolQuery.trim().toLowerCase();
+    if (!q) return activeSymbols;
+    return activeSymbols.filter(
+      (s) => s.name.toLowerCase().includes(q) || (s.detail?.toLowerCase().includes(q) ?? false),
+    );
+  }, [activeSymbols, symbolQuery]);
+
+  const jumpToLine = useCallback((line: number, column = 1) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.revealLineInCenter(line);
+    editor.setPosition({ lineNumber: line, column });
+    editor.focus();
+  }, []);
+
+  // Debounced syntax diagnostics -> Monaco editor markers
+  useEffect(() => {
+    if (diagTimerRef.current !== null) {
+      window.clearTimeout(diagTimerRef.current);
+      diagTimerRef.current = null;
+    }
+    if (!activeTab || activeTab.kind !== "text" || activeTab.loading) {
+      setDiagnostics([]);
+      setDiagnosticsChecker("");
+      return;
+    }
+    const targetPath = activeTab.path;
+    const targetContent = activeTab.content;
+    let cancelled = false;
+    diagTimerRef.current = window.setTimeout(async () => {
+      try {
+        const res = await v2.fileDiagnostics(projectId, targetPath, targetContent);
+        if (cancelled) return;
+        const list = res.diagnostics ?? [];
+        setDiagnostics(list);
+        setDiagnosticsChecker(res.checker ?? "");
+        const monaco = monacoRef.current;
+        const model = editorRef.current?.getModel();
+        if (monaco && model) {
+          monaco.editor.setModelMarkers(
+            model,
+            "sld-diagnostics",
+            list.map((d) => ({
+              startLineNumber: Math.max(1, d.line),
+              startColumn: Math.max(1, d.column),
+              endLineNumber: Math.max(1, d.end_line || d.line),
+              endColumn: Math.max(2, d.end_column || d.column + 1),
+              message: d.message,
+              source: d.source || res.checker || "sld",
+              severity:
+                d.severity === "warning"
+                  ? monaco.MarkerSeverity.Warning
+                  : monaco.MarkerSeverity.Error,
+            })),
+          );
+        }
+      } catch {
+        // Ignore transient lint errors
+      }
+    }, 650);
+    return () => {
+      cancelled = true;
+      if (diagTimerRef.current !== null) {
+        window.clearTimeout(diagTimerRef.current);
+        diagTimerRef.current = null;
+      }
+    };
+  }, [projectId, activeTab?.path, activeTab?.content, activeTab?.loading, activeTab?.kind]);
+
+  const revealDirInExplorer = useCallback(
+    async (dirPath: string) => {
+      setSidebarCollapsed(false);
+      setSidebarMode("explorer");
+      const parts = dirPath.split("/").filter(Boolean);
+      const nextExpanded = new Set(expanded);
+      let acc = "";
+      for (const part of parts) {
+        acc = acc ? `${acc}/${part}` : part;
+        nextExpanded.add(acc);
+        if (!dirCache[acc]) {
+          await loadDir(acc);
+        }
+      }
+      setExpanded(nextExpanded);
+    },
+    [expanded, dirCache, loadDir],
+  );
 
   // Dismiss context menu on outside click
   useEffect(() => {
@@ -2472,6 +2661,82 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
                   >
                     Map
                   </button>
+                  <div ref={settingsRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setSettingsOpen((v) => !v)}
+                      title="Editor Settings (saved locally)"
+                      className={cn(
+                        "p-1.5 rounded-md border transition-colors",
+                        settingsOpen
+                          ? "border-[var(--primary)]/50 bg-[var(--primary)]/15 text-[var(--primary)]"
+                          : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                      )}
+                    >
+                      <SlidersHorizontal size={12} />
+                    </button>
+                    {settingsOpen && (
+                      <div className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-lg border border-[var(--border)] bg-[var(--popover)] p-3 shadow-xl space-y-2.5 text-xs">
+                        <div className="font-semibold text-[var(--foreground)]">Editor Settings</div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[var(--muted-foreground)]">Tab Size</span>
+                          <div className="inline-flex rounded border border-[var(--border)] overflow-hidden">
+                            {([2, 4] as const).map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() => updateEditorPrefs({ tabSize: sz })}
+                                className={cn(
+                                  "px-2 py-0.5 font-mono text-[11px]",
+                                  tabSize === sz
+                                    ? "bg-[var(--primary)] text-white"
+                                    : "bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                                )}
+                              >
+                                {sz}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[var(--muted-foreground)]">Line Numbers</span>
+                          <select
+                            value={lineNumbers}
+                            onChange={(e) =>
+                              updateEditorPrefs({
+                                lineNumbers: e.target.value as EditorPrefs["lineNumbers"],
+                              })
+                            }
+                            className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
+                          >
+                            <option value="on">On</option>
+                            <option value="relative">Relative</option>
+                            <option value="off">Off</option>
+                          </select>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[var(--muted-foreground)]">Whitespace</span>
+                          <select
+                            value={renderWhitespace}
+                            onChange={(e) =>
+                              updateEditorPrefs({
+                                renderWhitespace: e.target.value as EditorPrefs["renderWhitespace"],
+                              })
+                            }
+                            className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
+                          >
+                            <option value="none">None</option>
+                            <option value="boundary">Boundary</option>
+                            <option value="all">All</option>
+                          </select>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[var(--muted-foreground)]">Font Size</span>
+                          <span className="font-mono text-[11px] text-[var(--foreground)]">{fontSize}px</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
 
@@ -2604,31 +2869,90 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
           {activeTab && (
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 bg-[var(--background)]/20 px-3 py-1 text-[11px]">
               <div className="flex min-w-0 items-center gap-1 font-mono text-[var(--muted-foreground)] overflow-x-auto">
-                <span className="text-[var(--foreground)]/70">{projectName || "project"}</span>
+                <button
+                  type="button"
+                  onClick={() => void revealDirInExplorer("")}
+                  title="Show project root in explorer"
+                  className="text-[var(--foreground)]/70 hover:text-[var(--foreground)] shrink-0"
+                >
+                  {projectName || "project"}
+                </button>
                 {activeTab.path.split("/").map((seg, i, arr) => {
                   const isLast = i === arr.length - 1;
+                  const partial = arr.slice(0, i + 1).join("/");
                   return (
-                    <span key={i} className="inline-flex items-center gap-1 shrink-0">
+                    <span key={partial} className="inline-flex items-center gap-1 shrink-0">
                       <ChevronRight size={11} className="opacity-50" />
-                      <span className={cn(isLast && "text-[var(--foreground)] font-medium")}>{seg}</span>
+                      {isLast ? (
+                        <span className="text-[var(--foreground)] font-medium">{seg}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void revealDirInExplorer(partial)}
+                          title={`Reveal ${partial} in Explorer`}
+                          className="hover:text-[var(--foreground)] hover:underline"
+                        >
+                          {seg}
+                        </button>
+                      )}
                     </span>
                   );
                 })}
+                {activeTab.kind === "text" && activeSymbols.length > 0 && (
+                  <span className="inline-flex items-center gap-1 shrink-0">
+                    <ChevronRight size={11} className="opacity-50" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSymbolPaletteOpen(true);
+                        setSymbolQuery("");
+                        setSymbolIdx(0);
+                        setTimeout(() => symbolInputRef.current?.focus(), 0);
+                      }}
+                      title="Go to Symbol in File (Ctrl+Shift+O)"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] bg-[var(--card)] border border-[var(--border)]/70 text-[var(--primary)] hover:bg-[var(--card-hover)]"
+                    >
+                      <span>{activeSymbolAtCursor?.name ?? `${activeSymbols.length} symbols`}</span>
+                    </button>
+                  </span>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={async () => {
-                  if (await copyText(activeTab.path)) {
-                    setCopiedPath(true);
-                    setTimeout(() => setCopiedPath(false), 1500);
-                  }
-                }}
-                title="Copy relative path"
-                className="inline-flex items-center gap-1 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
-              >
-                {copiedPath ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
-                {copiedPath ? "Copied" : "Copy path"}
-              </button>
+              <div className="flex items-center gap-2.5 shrink-0">
+                {activeTab.kind === "text" && diagnostics.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const d = diagnostics[diagIdx % diagnostics.length];
+                      if (d) {
+                        jumpToLine(d.line, d.column);
+                        setDiagIdx((i) => (i + 1) % diagnostics.length);
+                      }
+                    }}
+                    title={diagnostics.map((d) => `L${d.line}: ${d.message}`).join("\n")}
+                    className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[10px] font-medium text-red-400 hover:bg-red-500/20"
+                  >
+                    <AlertTriangle size={10} />
+                    <span>
+                      {diagnostics.length} {diagnostics.length === 1 ? "problem" : "problems"}
+                      {diagnosticsChecker ? ` (${diagnosticsChecker})` : ""}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (await copyText(activeTab.path)) {
+                      setCopiedPath(true);
+                      setTimeout(() => setCopiedPath(false), 1500);
+                    }
+                  }}
+                  title="Copy relative path"
+                  className="inline-flex items-center gap-1 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] shrink-0"
+                >
+                  {copiedPath ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                  {copiedPath ? "Copied" : "Copy path"}
+                </button>
+              </div>
             </div>
           )}
 
@@ -2936,7 +3260,9 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
                       wordWrap: wordWrap ? "on" : "off",
                       scrollBeyondLastLine: false,
                       smoothScrolling: true,
-                      tabSize: 2,
+                      tabSize,
+                      lineNumbers,
+                      renderWhitespace,
                       automaticLayout: true,
                       matchBrackets: "always",
                       quickSuggestions: { other: "on", comments: false, strings: "on" },
@@ -3247,6 +3573,7 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
           <span>Ctrl+` Terminal</span>
           <span>Shift+Alt+F Format</span>
           <span>Ctrl+P Quick Open</span>
+          <span>Ctrl+Shift+O Symbols</span>
           <span>Ctrl+Shift+F Find/Replace</span>
           <span>Ctrl+S Save</span>
         </div>
@@ -3494,6 +3821,91 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
               {!quickLoading && quickFiles.length === 0 && (
                 <p className="p-6 text-center text-xs text-[var(--muted-foreground)]">
                   No matching files.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Go-to-Symbol Modal (Ctrl+Shift+O) */}
+      {symbolPaletteOpen && activeTab && (
+        <div
+          onClick={() => setSymbolPaletteOpen(false)}
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-24 px-4 backdrop-blur-[2px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--popover)] shadow-2xl"
+          >
+            <div className="flex items-center gap-2 border-b border-[var(--border)] px-3 py-2">
+              <Braces size={14} className="text-[var(--primary)] shrink-0" />
+              <input
+                ref={symbolInputRef}
+                value={symbolQuery}
+                onChange={(e) => {
+                  setSymbolQuery(e.target.value);
+                  setSymbolIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSymbolIdx((i) => Math.min(Math.max(0, filteredSymbols.length - 1), i + 1));
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setSymbolIdx((i) => Math.max(0, i - 1));
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    const picked = filteredSymbols[symbolIdx];
+                    if (picked) {
+                      setSymbolPaletteOpen(false);
+                      jumpToLine(picked.line, 1);
+                    }
+                  } else if (e.key === "Escape") {
+                    setSymbolPaletteOpen(false);
+                  }
+                }}
+                placeholder={`Go to symbol in ${baseName(activeTab.path)}…`}
+                className="flex-1 bg-transparent text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:outline-none"
+              />
+              <kbd className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                Esc
+              </kbd>
+            </div>
+            <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border)]/40">
+              {filteredSymbols.map((sym, idx) => (
+                <button
+                  key={`${sym.kind}:${sym.name}:${sym.line}`}
+                  type="button"
+                  onMouseEnter={() => setSymbolIdx(idx)}
+                  onClick={() => {
+                    setSymbolPaletteOpen(false);
+                    jumpToLine(sym.line, 1);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 px-3 py-2 text-left transition-colors",
+                    idx === symbolIdx ? "bg-[var(--primary)]/14" : "hover:bg-[var(--card-hover)]",
+                  )}
+                >
+                  <span className="rounded bg-[var(--muted)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--primary)] shrink-0">
+                    {sym.kind}
+                  </span>
+                  <span className="font-mono text-xs font-medium text-[var(--foreground)] truncate">
+                    {sym.name}
+                  </span>
+                  {sym.detail && (
+                    <span className="truncate font-mono text-[10px] text-[var(--muted-foreground)]">
+                      {sym.detail}
+                    </span>
+                  )}
+                  <span className="ml-auto font-mono text-[10px] text-[var(--muted-foreground)] shrink-0">
+                    :{sym.line}
+                  </span>
+                </button>
+              ))}
+              {filteredSymbols.length === 0 && (
+                <p className="p-6 text-center text-xs text-[var(--muted-foreground)]">
+                  No matching symbols in this file.
                 </p>
               )}
             </div>

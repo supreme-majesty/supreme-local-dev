@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useSqlDriver, quoteIdent } from "@/lib/sql";
 import { useMutation } from "@tanstack/react-query";
 import { useTables, useSnippets, useSaveSnippetMutation } from "@/hooks/use-database";
-import Editor from "@monaco-editor/react";
+import Editor, { type OnMount } from "@monaco-editor/react";
 import {
   Play,
   Eraser,
@@ -25,6 +25,7 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
+import { useTheme } from "@/hooks/useTheme";
 import { QueryBuilder } from "./QueryBuilder";
 import { ChartBuilder } from "./ChartBuilder";
 
@@ -216,6 +217,7 @@ function convertToCSV(columns: string[], rows: any[]): string {
 }
 
 export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
+  const { isDark } = useTheme();
   const driver = useSqlDriver();
   const qi = (name: string) => quoteIdent(driver, name);
   const storageKey = database ? `sld_sql_tabs_${sourceId || "default"}_${database}` : null;
@@ -282,6 +284,7 @@ export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
     return [];
   });
   const [showHistory, setShowHistory] = useState(false);
+  const [historyThisDbOnly, setHistoryThisDbOnly] = useState(true);
   const [showTemplates, setShowTemplates] = useState(false);
   const [showBuilder, setShowBuilder] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
@@ -298,7 +301,7 @@ export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
   const templatesRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<{
     getSelection?: () => { isEmpty: () => boolean } | null;
-    getModel?: () => { getValueInRange: (range: unknown) => string } | null;
+    getModel?: () => { getValueInRange: (range: any) => string } | null;
   } | null>(null);
 
   const { data: tables } = useTables(database || "");
@@ -545,12 +548,12 @@ export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
     }
   };
 
-  const handleEditorMount = (editor: { addCommand: (key: number, cb: () => void) => void; getSelection?: () => { isEmpty: () => boolean } | null; getModel?: () => { getValueInRange: (range: unknown) => string } | null }, monaco: { languages: { registerCompletionItemProvider: (lang: string, provider: unknown) => { dispose: () => void }; CompletionItemKind: Record<string, number> }; KeyMod: { CtrlCmd: number }; KeyCode: { Enter: number } }) => {
+  const handleEditorMount: OnMount = (editor, monaco) => {
     editorRef.current = editor;
     completionDisposableRef.current?.dispose();
     // Register SQL keywords and live schema autocomplete (disposed on unmount)
     completionDisposableRef.current = monaco.languages.registerCompletionItemProvider("sql", {
-      provideCompletionItems: (model: { getWordUntilPosition: (pos: { lineNumber: number; column: number }) => { startColumn: number } }, position: { lineNumber: number; column: number }) => {
+      provideCompletionItems: (model: any, position: any) => {
         const suggestions: { label: string; kind: number; insertText: string; range: { startLineNumber: number; endLineNumber: number; startColumn: number; endColumn: number }; detail?: string }[] = [];
         
         // Keywords
@@ -827,18 +830,32 @@ export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
           </Button>
           {showHistory && history.length > 0 && (
             <div className="absolute z-50 top-full left-0 mt-1 bg-[var(--card)] border border-[var(--border)] rounded-lg shadow-xl min-w-[350px] max-h-[400px] overflow-auto">
-              <div className="sticky top-0 bg-[var(--muted)]/80 backdrop-blur px-3 py-2 border-b border-[var(--border)] flex justify-between items-center">
+              <div className="sticky top-0 bg-[var(--muted)]/90 backdrop-blur px-3 py-2 border-b border-[var(--border)] flex justify-between items-center gap-2">
                 <span className="text-xs font-medium text-[var(--muted-foreground)]">
                   Query History
                 </span>
-                <button
-                  onClick={clearHistory}
-                  className="text-xs text-red-500 hover:underline"
-                >
-                  Clear All
-                </button>
+                <div className="flex items-center gap-2">
+                  {database && (
+                    <button
+                      type="button"
+                      onClick={() => setHistoryThisDbOnly((v) => !v)}
+                      className="text-[11px] text-[var(--primary)] hover:underline"
+                    >
+                      {historyThisDbOnly ? `Only ${database}` : "All DBs"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={clearHistory}
+                    className="text-xs text-red-500 hover:underline"
+                  >
+                    Clear All
+                  </button>
+                </div>
               </div>
-              {history.map((h, i) => (
+              {history
+                .filter((h) => !historyThisDbOnly || !database || h.database === database)
+                .map((h, i) => (
                 <button
                   key={i}
                   onClick={() => insertFromHistory(h)}
@@ -1016,11 +1033,11 @@ export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
         <div className={showExplanation ? "lg:col-span-3" : "lg:col-span-4"}>
-          <div className="border border-[var(--border)] terminal rounded-lg overflow-hidden bg-[#1e1e1e]">
+          <div className="border border-[var(--border)] terminal rounded-lg overflow-hidden bg-[var(--card)]">
             <Editor
               height="300px"
               defaultLanguage="sql"
-              theme="vs-dark"
+              theme={isDark ? "vs-dark" : "vs"}
               value={activeTab.query}
               onChange={(val) => updateActiveTab({ query: val || "" })}
               options={{

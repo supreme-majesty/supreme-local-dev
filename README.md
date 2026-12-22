@@ -60,6 +60,8 @@ If another project already uses 3306 or 6379, set `MYSQL_PORT` / `REDIS_PORT` in
   - **Start / Stop / Restart** run in the background; their output streams into a console.
   - **Logs** follows any container of the project.
   - **Tasks** runs one-off commands inside the project's containers: the ones in its `tasks:` block, suggestions SLD finds (Artisan migrations, `package.json` scripts, Django and Rails commands), or any command you type. The output streams live.
+  - **Files IDE** — built-in Monaco editor with Material file icons, Rainbow Brackets, live disk sync (auto-updates when edited from your host IDE), debounced Auto Save, live syntax diagnostics markers (JSON/YAML/Go + container PHP/Ruby/Python), clickable breadcrumbs, Go-to-Symbol (`Ctrl+Shift+O`), Quick Open (`Ctrl+P`), Search & Replace across files, Split Editor, Markdown preview, Live Reload & Hot CSS swap, integrated bottom PTY terminal (`Ctrl+\``), and full Git sidebar (stage/unstage/discard, ✨ one-click Conventional Commit message generator, branch switcher, fetch/pull/push with ahead/behind counts, commit history diff viewer, and stashes).
+  - **Interactive Shell** — full-color PTY terminal tabs inside project containers with Git-aware prompt, IntelliSense command bar (`Ctrl+/`), copy/paste (`Ctrl+C`/`Ctrl+V` + context menu), drag-scroll selection, and clickable `file:line` jumps into the Files tab.
   - **Containers** (on the project's Overview) start, stop or restart one container without touching the rest.
   - **Remove** deletes containers but keeps data unless you explicitly choose to delete the data volumes.
 - **Setup** — Docker and router status, ports, workspace, the HTTPS certificate download, and automation (set up new projects, restart what was running, autostart).
@@ -68,7 +70,7 @@ If another project already uses 3306 or 6379, set `MYSQL_PORT` / `REDIS_PORT` in
 - **Plugins** — shared Redis, Mailpit and PostgreSQL containers, reachable from every project.
 - **Share** — a public HTTPS URL for a project: either a temporary `trycloudflare.com` quick tunnel or a permanent custom domain via a Cloudflare Tunnel token (great for payment callbacks and webhooks like Paystack/Stripe).
 - **New project** — Laravel, WordPress, React, Vue, Next.js, Node, static or a Git clone, created in your workspace (the tools run in containers). **Ghost Mode** clones a project, and optionally its database, to experiment.
-- **Database**, **Logs**, **X-Ray**, **Settings** — database manager, log viewer, request inspector and preferences.
+- **Database**, **Logs**, **X-Ray**, **Settings** — full MySQL/MariaDB/PostgreSQL/SQLite Database Studio (table browser with inline editing & one-click foreign-key row jumps, multi-tab SQL Console with query history, visual schema/triggers creator, staged diff commits, schema diff, snapshots, and staging-to-local anonymized pull), structured app log viewer, X-Ray HTTP/SQL/Dumps/Mocks/OTel profiler, and cross-platform IDE selector.
 
 ### Domains and ports
 
@@ -139,9 +141,9 @@ tasks:
 
 Add a `.sldignore` file to a folder to keep SLD from treating it as a project.
 
-### Databases
+### Databases & Testing Isolation
 
-- **Per project:** `services.database: { type: mysql | mariadb | postgres }` gives the project its own database container. Credentials are generated into `.sld/secrets.json` (keep it out of git) and passed to the app as `DB_HOST`, `DB_DATABASE`, `DATABASE_URL`, … The data lives in a Docker volume that survives stop, restart and remove; only *Remove* with *Also delete data volumes* ticked (`sld destroy --volumes`) deletes it.
+- **Per project:** `services.database: { type: mysql | mariadb | postgres }` gives the project its own database container (`<project>_db` plus an isolated `testing` database automatically provisioned for PHPUnit/Pest). Credentials are generated into `.sld/secrets.json` (keep it out of git) and passed to the app as `DB_HOST`, `DB_DATABASE`, `DATABASE_URL`, … Running `sld artisan test`, `sld phpunit`, or `sld pest` automatically isolates `DB_DATABASE=testing` and clears `DATABASE_URL` so `RefreshDatabase` never wipes your primary development database. The data lives in a Docker volume that survives stop, restart and remove; only *Remove* with *Also delete data volumes* ticked (`sld destroy --volumes`) deletes it.
 - **Shared:** the compose setup includes MariaDB (and PostgreSQL with `--profile postgres`). The PostgreSQL plugin adds one more shared server. Point a project at one in its own `.env` and manage it from **Database**.
 - **Compose projects** keep their own database services and volumes.
 

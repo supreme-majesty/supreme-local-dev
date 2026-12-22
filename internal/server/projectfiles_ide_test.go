@@ -160,6 +160,51 @@ func TestProjectFilesGitActions(t *testing.T) {
 	if rec = call("POST", base+"/files/git/commit", `{"message":"update heading","stage_all":true}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"committed":true`) {
 		t.Fatalf("commit after transient index.lock: %d %s", rec.Code, rec.Body)
 	}
+
+	// History log & commit-detail
+	rec = call("GET", base+"/files/git/log?limit=10", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"update heading"`) {
+		t.Fatalf("git log: %d %s", rec.Code, rec.Body)
+	}
+	var logResp struct {
+		Commits []struct {
+			Hash string `json:"hash"`
+		} `json:"commits"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &logResp)
+	if len(logResp.Commits) == 0 {
+		t.Fatalf("expected commits in log")
+	}
+	rec = call("GET", base+"/files/git/commit-detail?hash="+logResp.Commits[0].Hash, "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"index.html"`) {
+		t.Fatalf("commit detail: %d %s", rec.Code, rec.Body)
+	}
+
+	// Stash push, list, pop
+	_ = os.WriteFile(filepath.Join(projDir, "index.html"), []byte("<h1>Stashed</h1>\n"), 0o644)
+	if rec = call("POST", base+"/files/git/stash", `{"action":"push","message":"wip test"}`); rec.Code != 200 {
+		t.Fatalf("stash push: %d %s", rec.Code, rec.Body)
+	}
+	if rec = call("GET", base+"/files/git/stashes", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `wip test`) {
+		t.Fatalf("stash list: %d %s", rec.Code, rec.Body)
+	}
+	if rec = call("POST", base+"/files/git/stash", `{"action":"pop","ref":"stash@{0}"}`); rec.Code != 200 {
+		t.Fatalf("stash pop: %d %s", rec.Code, rec.Body)
+	}
+
+	// File diagnostics (JSON + Go syntax error detection)
+	rec = call("POST", base+"/file/diagnostics", `{"path":"bad.json","content":"{\"a\": }"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"severity":"error"`) {
+		t.Fatalf("json diagnostics: %d %s", rec.Code, rec.Body)
+	}
+	rec = call("POST", base+"/file/diagnostics", `{"path":"good.json","content":"{\"a\": 1}"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"diagnostics":[]`) {
+		t.Fatalf("clean json diagnostics: %d %s", rec.Code, rec.Body)
+	}
+	rec = call("POST", base+"/file/diagnostics", `{"path":"bad.go","content":"package main\nfunc broken( {\n"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"source":"go"`) {
+		t.Fatalf("go diagnostics: %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestLiveReloadClientEventsAndPreview(t *testing.T) {

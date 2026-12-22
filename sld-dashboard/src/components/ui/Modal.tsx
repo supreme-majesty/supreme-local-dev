@@ -10,7 +10,15 @@ interface ModalProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   className?: string;
+  size?: "sm" | "md" | "lg" | "xl";
 }
+
+const SIZE_CLASS: Record<NonNullable<ModalProps["size"]>, string> = {
+  sm: "max-w-sm",
+  md: "max-w-md",
+  lg: "max-w-2xl",
+  xl: "max-w-4xl",
+};
 
 export function Modal({
   isOpen,
@@ -19,6 +27,7 @@ export function Modal({
   children,
   footer,
   className,
+  size = "md",
 }: ModalProps) {
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
@@ -49,7 +58,8 @@ export function Modal({
       {/* Content */}
       <div
         className={cn(
-          "relative bg-[var(--card)] border border-[var(--border)] rounded-xl w-full max-w-md shadow-2xl",
+          "relative bg-[var(--card)] border border-[var(--border)] rounded-xl w-full shadow-2xl",
+          SIZE_CLASS[size],
           "transform transition-all duration-200 animate-in fade-in zoom-in-95",
           className
         )}

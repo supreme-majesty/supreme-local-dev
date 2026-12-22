@@ -476,9 +476,35 @@ export interface FileContentMatch {
 export interface FileGitStatusResponse {
   is_git: boolean;
   branch?: string;
+  upstream?: string;
+  ahead?: number;
+  behind?: number;
+  has_remote?: boolean;
   files: Record<string, string>;
   staged?: Record<string, string>;
   unstaged?: Record<string, string>;
+}
+
+export interface GitCommitSummary {
+  hash: string;
+  short_hash: string;
+  subject: string;
+  author: string;
+  relative_date: string;
+  date: string;
+}
+
+export interface GitCommitDetail extends GitCommitSummary {
+  body?: string;
+  files: { status: string; path: string }[];
+  diff: string;
+  truncated?: boolean;
+}
+
+export interface GitStashItem {
+  ref: string;
+  message: string;
+  relative_date: string;
 }
 
 export interface FileReplaceResponse {
@@ -486,6 +512,21 @@ export interface FileReplaceResponse {
   files_changed: number;
   total_replacements: number;
   results: { path: string; count: number }[];
+}
+
+export interface FileDiagnostic {
+  line: number;
+  column: number;
+  end_line: number;
+  end_column: number;
+  severity: "error" | "warning";
+  message: string;
+  source: string;
+}
+
+export interface FileDiagnosticsResponse {
+  diagnostics: FileDiagnostic[];
+  checker: string;
 }
 
 export interface FileFormatResponse {
@@ -1129,7 +1170,7 @@ export const v2 = {
       } catch {
         // Ignore parse error
       }
-      throw new ApiError(res.status, msg);
+      throw new ApiError(msg, res.status);
     }
     return (await res.json()) as { uploaded: string[] };
   },
@@ -1178,6 +1219,11 @@ export const v2 = {
       method: "POST",
       body: JSON.stringify({ path, content }),
     }),
+  fileDiagnostics: (id: string, path: string, content: string) =>
+    request<FileDiagnosticsResponse>(`/projects/${encodeURIComponent(id)}/file/diagnostics`, {
+      method: "POST",
+      body: JSON.stringify({ path, content }),
+    }),
   filesAutocomplete: (id: string) =>
     request<FileAutocompleteResponse>(`/projects/${encodeURIComponent(id)}/files/autocomplete`),
   filesGitStatus: (id: string) =>
@@ -1214,6 +1260,39 @@ export const v2 = {
       method: "POST",
       body: JSON.stringify({}),
     }),
+  gitFetch: (id: string) =>
+    request<{ fetched: boolean; output?: string }>(`/projects/${encodeURIComponent(id)}/files/git/fetch`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  gitPull: (id: string, rebase = false) =>
+    request<{ pulled: boolean; output?: string }>(`/projects/${encodeURIComponent(id)}/files/git/pull`, {
+      method: "POST",
+      body: JSON.stringify({ rebase }),
+    }),
+  gitPush: (id: string) =>
+    request<{ pushed: boolean; set_upstream?: boolean; output?: string }>(
+      `/projects/${encodeURIComponent(id)}/files/git/push`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  gitLog: (id: string, limit = 30) =>
+    request<{ commits: GitCommitSummary[] }>(
+      `/projects/${encodeURIComponent(id)}/files/git/log?limit=${limit}`,
+    ),
+  gitCommitDetail: (id: string, hash: string) =>
+    request<GitCommitDetail>(
+      `/projects/${encodeURIComponent(id)}/files/git/commit-detail?hash=${encodeURIComponent(hash)}`,
+    ),
+  gitStashes: (id: string) =>
+    request<{ stashes: GitStashItem[] }>(`/projects/${encodeURIComponent(id)}/files/git/stashes`),
+  gitStashAction: (
+    id: string,
+    body: { action: "push" | "pop" | "apply" | "drop"; ref?: string; message?: string; include_untracked?: boolean },
+  ) =>
+    request<{ ok: boolean; action: string; output?: string }>(
+      `/projects/${encodeURIComponent(id)}/files/git/stash`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   livePreviewUrl: (id: string, path = "/") =>
     `/__sld/preview/${encodeURIComponent(id)}${path.startsWith("/") ? path : `/${path}`}`,
   liveReloadScriptTag: (id: string) =>

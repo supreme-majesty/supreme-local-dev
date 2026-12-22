@@ -52,7 +52,7 @@ function registerDynamicProjectProviders(monaco: Monaco) {
   for (const lang of codeLangs) {
     monaco.languages.registerCompletionItemProvider(lang, {
       triggerCharacters: ["'", '"', ".", "/", "@"],
-      provideCompletionItems(model, position) {
+      provideCompletionItems(model: any, position: any) {
         const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
         const suggestions: {
           label: string;
@@ -406,7 +406,7 @@ function registerSpecProvider(
   for (const lang of languages) {
     monaco.languages.registerCompletionItemProvider(lang, {
       triggerCharacters,
-      provideCompletionItems(model, position) {
+      provideCompletionItems(model: any, position: any) {
         const word = model.getWordUntilPosition(position);
         const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
         // Include leading @ / $ / < for Blade/PHP/ERB directive triggers
@@ -444,7 +444,7 @@ function registerTailwindProvider(monaco: Monaco) {
   for (const lang of langs) {
     monaco.languages.registerCompletionItemProvider(lang, {
       triggerCharacters: ['"', "'", " ", ":", "-"],
-      provideCompletionItems(model, position) {
+      provideCompletionItems(model: any, position: any) {
         const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
         // Only activate inside class="..." or className="..."
         if (!/(?:class|className)\s*=\s*["'][^"']*$/.test(linePrefix)) {

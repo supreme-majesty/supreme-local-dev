@@ -274,13 +274,13 @@ export default function Topology() {
               nodeTypes={nodeTypes}
               fitView
               fitViewOptions={{ padding: 0.2 }}
-              onNodeClick={(_, node) => setSelected(node.data as TopologyNode)}
+              onNodeClick={(_, node) => setSelected(node.data as unknown as TopologyNode)}
               proOptions={{ hideAttribution: true }}
             >
               <Background color="#1e293b" gap={20} />
               <Controls />
               <MiniMap
-                nodeColor={(n) => ((n.data as TopologyNode)?.status === "running" ? "#34d399" : "#475569")}
+                nodeColor={(n) => ((n.data as unknown as TopologyNode)?.status === "running" ? "#34d399" : "#475569")}
                 maskColor="rgba(9, 13, 22, 0.7)"
                 style={{ background: "#0f172a" }}
               />
