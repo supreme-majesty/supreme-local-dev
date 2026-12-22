@@ -10,6 +10,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   History,
+  KeyRound,
   Loader2,
   Minus,
   Play,
@@ -20,6 +21,7 @@ import {
   Undo2,
 } from "lucide-react";
 import {
+  ApiError,
   v2,
   type FileGitStatusResponse,
   type GitCommitDetail,
@@ -83,6 +85,12 @@ export function ProjectFilesGitPanel({
     detail?: GitCommitDetail;
     error?: string;
   } | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authHost, setAuthHost] = useState("github.com");
+  const [authUsername, setAuthUsername] = useState("");
+  const [authToken, setAuthToken] = useState("");
+  const [authSaving, setAuthSaving] = useState(false);
+  const [pendingSyncAfterAuth, setPendingSyncAfterAuth] = useState<"fetch" | "pull" | "push" | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const branchMenuRef = useRef<HTMLDivElement | null>(null);
@@ -116,6 +124,13 @@ export function ProjectFilesGitPanel({
     queryKey: ["project-git-stashes", projectId],
     queryFn: () => v2.gitStashes(projectId),
     enabled: Boolean(gitStatus?.is_git && subTab === "stashes"),
+    staleTime: 5_000,
+  });
+
+  const credsQuery = useQuery({
+    queryKey: ["sld-git-credentials"],
+    queryFn: () => v2.gitCredentials(),
+    enabled: authModalOpen,
     staleTime: 5_000,
   });
 
@@ -202,9 +217,45 @@ export function ProjectFilesGitPanel({
       }
       invalidateGit();
     } catch (e) {
+      if (e instanceof ApiError && e.authRequired) {
+        setAuthHost(e.host || "github.com");
+        setAuthToken("");
+        setPendingSyncAfterAuth(kind);
+        setAuthModalOpen(true);
+        return;
+      }
       toastError(`Git ${kind} failed`, (e as Error).message);
     } finally {
       setSyncing(null);
+    }
+  };
+
+  const handleSaveGitAuth = async () => {
+    const tok = authToken.trim();
+    if (!tok) {
+      toastError("Token required", "Enter a Personal Access Token for this Git host.");
+      return;
+    }
+    setAuthSaving(true);
+    try {
+      const saved = await v2.saveGitCredential({
+        host: authHost.trim() || "github.com",
+        username: authUsername.trim() || undefined,
+        token: tok,
+      });
+      setAuthToken("");
+      void queryClient.invalidateQueries({ queryKey: ["sld-git-credentials"] });
+      success("Git credentials saved", `Connected ${saved.host} as ${saved.username}`);
+      const retryKind = pendingSyncAfterAuth;
+      setPendingSyncAfterAuth(null);
+      setAuthModalOpen(false);
+      if (retryKind) {
+        void handleSync(retryKind);
+      }
+    } catch (e) {
+      toastError("Could not save Git credentials", (e as Error).message);
+    } finally {
+      setAuthSaving(false);
     }
   };
 
@@ -275,7 +326,7 @@ export function ProjectFilesGitPanel({
           </button>
 
           {branchMenuOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1 w-60 rounded-lg border border-[var(--border)] bg-[var(--popover)] p-2 shadow-xl space-y-2">
+            <div className="absolute left-0 top-full z-50 mt-1 w-60 rounded-lg border border-[var(--border)] bg-[var(--card)] p-2 shadow-2xl space-y-2">
               <div className="flex gap-1">
                 <input
                   value={newBranchName}
@@ -399,6 +450,18 @@ export function ProjectFilesGitPanel({
                   <ArrowUp size={12} />
                 )}
                 {ahead > 0 && <span className="text-[10px] font-mono">{ahead}</span>}
+              </button>
+              <button
+                type="button"
+                disabled={isDisabled}
+                onClick={() => {
+                  setPendingSyncAfterAuth(null);
+                  setAuthModalOpen(true);
+                }}
+                title="Git Remote Credentials (Personal Access Token)"
+                className="p-1 rounded hover:bg-[var(--card-hover)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-40"
+              >
+                <KeyRound size={12} />
               </button>
             </>
           )}
@@ -786,6 +849,132 @@ export function ProjectFilesGitPanel({
           </div>
         </div>
       )}
+
+      {/* Git Remote Credentials Modal */}
+      <Modal
+        isOpen={authModalOpen}
+        onClose={() => {
+          if (!authSaving) {
+            setAuthModalOpen(false);
+            setPendingSyncAfterAuth(null);
+          }
+        }}
+        title="Git Remote Authentication"
+        size="md"
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-[var(--muted-foreground)] leading-relaxed">
+            SLD runs inside Docker and needs an HTTPS Personal Access Token to fetch, pull, or push
+            private repositories. Tokens are stored locally in SLD&apos;s state volume (mode{" "}
+            <code className="font-mono">0600</code>) and never sent back to the browser.
+          </p>
+          <div className="space-y-2">
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[var(--foreground)]">Git Host</span>
+              <input
+                value={authHost}
+                onChange={(e) => setAuthHost(e.target.value)}
+                placeholder="github.com"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-[11px] font-medium text-[var(--foreground)]">
+                Username <span className="text-[var(--muted-foreground)]">(optional for GitHub PAT)</span>
+              </span>
+              <input
+                value={authUsername}
+                onChange={(e) => setAuthUsername(e.target.value)}
+                placeholder="x-access-token"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="flex items-center justify-between text-[11px] font-medium text-[var(--foreground)]">
+                <span>Personal Access Token</span>
+                <a
+                  href="https://github.com/settings/tokens?type=beta"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[10px] font-normal text-[var(--primary)] hover:underline"
+                >
+                  Create GitHub token ↗
+                </a>
+              </span>
+              <input
+                type="password"
+                value={authToken}
+                onChange={(e) => setAuthToken(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && authToken.trim()) {
+                    e.preventDefault();
+                    void handleSaveGitAuth();
+                  }
+                }}
+                placeholder="ghp_… / github_pat_…"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 font-mono text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+              />
+            </label>
+          </div>
+
+          {(credsQuery.data?.credentials ?? []).length > 0 && (
+            <div className="space-y-1 pt-1 border-t border-[var(--border)]/60">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                Saved Hosts
+              </div>
+              <div className="divide-y divide-[var(--border)]/40 rounded-lg border border-[var(--border)] bg-[var(--background)]/50">
+                {(credsQuery.data?.credentials ?? []).map((c) => (
+                  <div key={c.host} className="flex items-center justify-between px-2.5 py-1.5">
+                    <span className="font-mono text-[11px] text-[var(--foreground)]">
+                      {c.host} <span className="text-[var(--muted-foreground)]">({c.username})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await v2.deleteGitCredential(c.host);
+                          void queryClient.invalidateQueries({ queryKey: ["sld-git-credentials"] });
+                          success("Removed credentials", c.host);
+                        } catch (e) {
+                          toastError("Could not remove credentials", (e as Error).message);
+                        }
+                      }}
+                      title="Remove saved credentials"
+                      className="p-1 rounded text-[var(--muted-foreground)] hover:bg-red-500/15 hover:text-red-400"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={authSaving}
+              onClick={() => {
+                setAuthModalOpen(false);
+                setPendingSyncAfterAuth(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={authSaving}
+              disabled={!authToken.trim()}
+              onClick={() => void handleSaveGitAuth()}
+            >
+              <KeyRound size={12} />
+              {pendingSyncAfterAuth ? `Save & ${pendingSyncAfterAuth}` : "Save Token"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Commit Detail Modal */}
       <Modal

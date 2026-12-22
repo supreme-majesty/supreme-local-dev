@@ -205,6 +205,18 @@ func TestProjectFilesGitActions(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"source":"go"`) {
 		t.Fatalf("go diagnostics: %d %s", rec.Code, rec.Body)
 	}
+
+	// Git remote credentials store (save, list without leaking token, delete)
+	if rec = call("POST", "/api/v2/git/credentials", `{"host":"https://github.com/org/repo","username":"octo","token":"ghp_secret_123"}`); rec.Code != 200 {
+		t.Fatalf("save git cred: %d %s", rec.Code, rec.Body)
+	}
+	rec = call("GET", "/api/v2/git/credentials", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"github.com"`) || strings.Contains(rec.Body.String(), "ghp_secret_123") {
+		t.Fatalf("list git creds leaked or missing: %d %s", rec.Code, rec.Body)
+	}
+	if rec = call("DELETE", "/api/v2/git/credentials?host=github.com", ""); rec.Code != 200 {
+		t.Fatalf("delete git cred: %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestLiveReloadClientEventsAndPreview(t *testing.T) {

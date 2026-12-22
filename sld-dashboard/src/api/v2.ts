@@ -960,10 +960,19 @@ export interface ContainerTopResponse {
 export class ApiError extends Error {
   status: number;
   jobId?: string;
-  constructor(message: string, status: number, jobId?: string) {
+  authRequired?: boolean;
+  host?: string;
+  constructor(
+    message: string,
+    status: number,
+    jobId?: string,
+    extra?: { authRequired?: boolean; host?: string },
+  ) {
     super(message);
     this.status = status;
     this.jobId = jobId;
+    this.authRequired = extra?.authRequired;
+    this.host = extra?.host;
   }
 }
 
@@ -975,14 +984,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let message = res.statusText;
     let jobId: string | undefined;
+    let authRequired: boolean | undefined;
+    let host: string | undefined;
     try {
       const body = await res.json();
       message = body.error || message;
       jobId = body.job_id;
+      authRequired = Boolean(body.auth_required);
+      host = typeof body.host === "string" ? body.host : undefined;
     } catch {
       /* not JSON */
     }
-    throw new ApiError(message, res.status, jobId);
+    throw new ApiError(message, res.status, jobId, { authRequired, host });
   }
   return res.json();
 }
@@ -1293,6 +1306,17 @@ export const v2 = {
       `/projects/${encodeURIComponent(id)}/files/git/stash`,
       { method: "POST", body: JSON.stringify(body) },
     ),
+  gitCredentials: () =>
+    request<{ credentials: { host: string; username: string }[] }>("/git/credentials"),
+  saveGitCredential: (body: { host: string; username?: string; token: string }) =>
+    request<{ saved: boolean; host: string; username: string }>("/git/credentials", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteGitCredential: (host: string) =>
+    request<{ deleted: boolean; host: string }>(`/git/credentials?host=${encodeURIComponent(host)}`, {
+      method: "DELETE",
+    }),
   livePreviewUrl: (id: string, path = "/") =>
     `/__sld/preview/${encodeURIComponent(id)}${path.startsWith("/") ? path : `/${path}`}`,
   liveReloadScriptTag: (id: string) =>

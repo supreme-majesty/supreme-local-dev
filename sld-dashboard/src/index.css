@@ -44,6 +44,8 @@
   --card: hsl(var(--hsl-slate-900));
   --card-foreground: hsl(var(--hsl-slate-100));
   --card-hover: hsl(var(--hsl-slate-800));
+  --popover: hsl(var(--hsl-slate-900));
+  --popover-foreground: hsl(var(--hsl-slate-100));
   --border: hsl(var(--hsl-slate-700));
   --input: hsl(var(--hsl-slate-800));
   --ring: hsl(var(--hsl-blue-500));
@@ -90,6 +92,8 @@
   --card: hsl(210 40% 100%); /* white */
   --card-foreground: hsl(var(--hsl-slate-900));
   --card-hover: hsl(var(--hsl-slate-100));
+  --popover: hsl(210 40% 100%);
+  --popover-foreground: hsl(var(--hsl-slate-900));
   --border: hsl(var(--hsl-slate-300));
   --input: hsl(var(--hsl-slate-100));
   --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
