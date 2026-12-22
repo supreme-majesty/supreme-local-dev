@@ -529,6 +529,23 @@ export interface FileDiagnosticsResponse {
   checker: string;
 }
 
+export interface FileBlameLine {
+  line: number;
+  hash: string;
+  short_hash: string;
+  author: string;
+  timestamp: number;
+  relative_date: string;
+  summary: string;
+  uncommitted?: boolean;
+}
+
+export interface FileBlameResponse {
+  supported: boolean;
+  path?: string;
+  lines: FileBlameLine[];
+}
+
 export interface FileFormatResponse {
   formatted: string;
   formatter: string;
@@ -962,17 +979,19 @@ export class ApiError extends Error {
   jobId?: string;
   authRequired?: boolean;
   host?: string;
+  protocol?: string;
   constructor(
     message: string,
     status: number,
     jobId?: string,
-    extra?: { authRequired?: boolean; host?: string },
+    extra?: { authRequired?: boolean; host?: string; protocol?: string },
   ) {
     super(message);
     this.status = status;
     this.jobId = jobId;
     this.authRequired = extra?.authRequired;
     this.host = extra?.host;
+    this.protocol = extra?.protocol;
   }
 }
 
@@ -986,16 +1005,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     let jobId: string | undefined;
     let authRequired: boolean | undefined;
     let host: string | undefined;
+    let protocol: string | undefined;
     try {
       const body = await res.json();
       message = body.error || message;
       jobId = body.job_id;
       authRequired = Boolean(body.auth_required);
       host = typeof body.host === "string" ? body.host : undefined;
+      protocol = typeof body.protocol === "string" ? body.protocol : undefined;
     } catch {
       /* not JSON */
     }
-    throw new ApiError(message, res.status, jobId, { authRequired, host });
+    throw new ApiError(message, res.status, jobId, { authRequired, host, protocol });
   }
   return res.json();
 }
@@ -1317,12 +1338,23 @@ export const v2 = {
     request<{ deleted: boolean; host: string }>(`/git/credentials?host=${encodeURIComponent(host)}`, {
       method: "DELETE",
     }),
+  gitSSHKey: () =>
+    request<{ exists: boolean; public_key?: string; fingerprint?: string; type?: string }>("/git/ssh-key"),
+  saveGitSSHKey: (body: { action: "generate" | "import"; comment?: string; private_key?: string; public_key?: string }) =>
+    request<{ exists: boolean; public_key?: string; fingerprint?: string; type?: string }>("/git/ssh-key", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteGitSSHKey: () =>
+    request<{ deleted: boolean }>("/git/ssh-key", { method: "DELETE" }),
   livePreviewUrl: (id: string, path = "/") =>
     `/__sld/preview/${encodeURIComponent(id)}${path.startsWith("/") ? path : `/${path}`}`,
   liveReloadScriptTag: (id: string) =>
     `<script src="${window.location.origin}/__sld/livereload/${encodeURIComponent(id)}/client.js"></script>`,
   fileDiff: (id: string, path: string) =>
     request<FileDiffResponse>(`/projects/${encodeURIComponent(id)}/file/diff?path=${encodeURIComponent(path)}`),
+  fileBlame: (id: string, path: string) =>
+    request<FileBlameResponse>(`/projects/${encodeURIComponent(id)}/file/blame?path=${encodeURIComponent(path)}`),
   watchFilesUrl: (id: string, dirs: string[], files: string[]) => {
     const params = new URLSearchParams();
     for (const d of dirs) params.append("dir", d);

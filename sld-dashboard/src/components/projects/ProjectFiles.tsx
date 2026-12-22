@@ -22,6 +22,7 @@ import {
   GitBranch,
   GitCompare,
   Globe,
+  History,
   Maximize2,
   Minimize2,
   Minus,
@@ -44,11 +45,13 @@ import {
 import {
   ApiError,
   v2,
+  type FileBlameLine,
   type FileContentMatch,
   type FileDiagnostic,
   type FileEntry,
   type FileNameMatch,
   type FileWatchDelta,
+  type GitCommitDetail,
   type ProjectView,
 } from "@/api/v2";
 import {
@@ -463,6 +466,23 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
   const [diagnosticsChecker, setDiagnosticsChecker] = useState("");
   const [diagIdx, setDiagIdx] = useState(0);
   const diagTimerRef = useRef<number | null>(null);
+
+  // Git Blame inline annotations + commit diff modal
+  const [blameEnabled, setBlameEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("sld_files_git_blame");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+  const [blameLines, setBlameLines] = useState<Map<number, FileBlameLine>>(new Map());
+  const blameDecoRef = useRef<string[]>([]);
+  const [blameCommitModal, setBlameCommitModal] = useState<{
+    loading: boolean;
+    detail?: GitCommitDetail;
+    error?: string;
+  } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [imageZoom, setImageZoom] = useState<"fit" | 100 | 150 | 200>("fit");
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null);
@@ -1624,6 +1644,100 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
     };
   }, [projectId, activeTab?.path, activeTab?.content, activeTab?.loading, activeTab?.kind]);
 
+  const toggleBlame = useCallback(() => {
+    setBlameEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("sld_files_git_blame", String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  // Fetch Git Blame for active tracked file
+  useEffect(() => {
+    if (!blameEnabled || !isGitRepo || !activeTab || activeTab.kind !== "text" || activeTab.loading) {
+      setBlameLines(new Map());
+      return;
+    }
+    let cancelled = false;
+    v2.fileBlame(projectId, activeTab.path)
+      .then((res) => {
+        if (cancelled) return;
+        const map = new Map<number, FileBlameLine>();
+        if (res.supported && res.lines) {
+          for (const ln of res.lines) {
+            map.set(ln.line, ln);
+          }
+        }
+        setBlameLines(map);
+      })
+      .catch(() => {
+        if (!cancelled) setBlameLines(new Map());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, blameEnabled, isGitRepo, activeTab?.path, activeTab?.modTime, activeTab?.loading, activeTab?.kind]);
+
+  const activeBlameLine = blameLines.get(cursorPos.line) ?? null;
+
+  // Apply GitLens-style inline blame ghost annotation on active cursor line
+  useEffect(() => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+    if (!blameEnabled || !activeBlameLine || !activeTab || activeTab.diffMode || activeTab.kind !== "text") {
+      if (blameDecoRef.current.length > 0) {
+        blameDecoRef.current = editor.deltaDecorations(blameDecoRef.current, []);
+      }
+      return;
+    }
+    const model = editor.getModel();
+    if (!model || cursorPos.line > model.getLineCount()) return;
+    const maxCol = model.getLineMaxColumn(cursorPos.line);
+    const shortSummary =
+      activeBlameLine.summary.length > 56
+        ? `${activeBlameLine.summary.slice(0, 53)}…`
+        : activeBlameLine.summary;
+    const label = activeBlameLine.uncommitted
+      ? "Not Committed Yet"
+      : `${activeBlameLine.author}, ${activeBlameLine.relative_date}${shortSummary ? ` • ${shortSummary}` : ""}`;
+    const hoverMd = activeBlameLine.uncommitted
+      ? `**Uncommitted change** (working tree)`
+      : `**${activeBlameLine.author}** (${activeBlameLine.relative_date})\n\n\`${activeBlameLine.short_hash}\` — ${activeBlameLine.summary}`;
+    blameDecoRef.current = editor.deltaDecorations(blameDecoRef.current, [
+      {
+        range: new monaco.Range(cursorPos.line, 1, cursorPos.line, maxCol),
+        options: {
+          isWholeLine: false,
+          linesDecorationsClassName: "sld-blame-gutter",
+          hoverMessage: { value: hoverMd },
+          after: {
+            content: `   ${label}`,
+            inlineClassName: "sld-blame-inline",
+          },
+        },
+      },
+    ]);
+  }, [blameEnabled, activeBlameLine, cursorPos.line, activeTab?.path, activeTab?.diffMode, activeTab?.kind]);
+
+  const openBlameCommit = useCallback(
+    async (hash: string) => {
+      if (!hash || /^0+$/.test(hash)) return;
+      setBlameCommitModal({ loading: true });
+      try {
+        const detail = await v2.gitCommitDetail(projectId, hash);
+        setBlameCommitModal({ loading: false, detail });
+      } catch (e) {
+        setBlameCommitModal({ loading: false, error: (e as Error).message });
+      }
+    },
+    [projectId],
+  );
+
   const revealDirInExplorer = useCallback(
     async (dirPath: string) => {
       setSidebarCollapsed(false);
@@ -2545,20 +2659,36 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
               {activeTab && activeTab.kind === "text" && (
                 <>
                   {isGitRepo && (
-                    <button
-                      type="button"
-                      onClick={() => void toggleDiffForActive()}
-                      title={activeTab.diffMode ? "Exit Git diff view" : "Compare with Git HEAD"}
-                      className={cn(
-                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
-                        activeTab.diffMode
-                          ? "border-blue-500/50 bg-blue-500/15 text-blue-300"
-                          : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
-                      )}
-                    >
-                      <GitCompare size={12} />
-                      <span className="hidden xl:inline">Diff</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void toggleDiffForActive()}
+                        title={activeTab.diffMode ? "Exit Git diff view" : "Compare with Git HEAD"}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                          activeTab.diffMode
+                            ? "border-blue-500/50 bg-blue-500/15 text-blue-300"
+                            : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                        )}
+                      >
+                        <GitCompare size={12} />
+                        <span className="hidden xl:inline">Diff</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={toggleBlame}
+                        title={blameEnabled ? "Hide inline Git Blame annotations" : "Show inline Git Blame annotations"}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                          blameEnabled
+                            ? "border-purple-500/40 bg-purple-500/10 text-purple-300"
+                            : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card-hover)]",
+                        )}
+                      >
+                        <History size={12} />
+                        <span className="hidden 2xl:inline">Blame</span>
+                      </button>
+                    </>
                   )}
                   {(extOf(activeTab.path) === "md" || extOf(activeTab.path) === "mdx") && (
                     <button
@@ -3559,6 +3689,19 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
                   Git: {GIT_STATUS_STYLE[activeGitCode].title}
                 </span>
               )}
+              {blameEnabled && activeBlameLine && !activeBlameLine.uncommitted && (
+                <button
+                  type="button"
+                  onClick={() => void openBlameCommit(activeBlameLine.hash)}
+                  title={`Inspect commit ${activeBlameLine.short_hash}: ${activeBlameLine.summary}`}
+                  className="hidden lg:inline-flex items-center gap-1 font-mono text-[10px] text-purple-400 hover:underline max-w-[260px] truncate"
+                >
+                  <History size={10} className="shrink-0" />
+                  <span className="truncate">
+                    {activeBlameLine.short_hash} · {activeBlameLine.author}, {activeBlameLine.relative_date}
+                  </span>
+                </button>
+              )}
               {savingPath === activeTab.path ? (
                 <span className="font-mono text-amber-300">Saving…</span>
               ) : autoSavedFlash ? (
@@ -3912,6 +4055,56 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
           </div>
         </div>
       )}
+
+      {/* Blame Commit Diff Modal */}
+      <Modal
+        isOpen={blameCommitModal !== null}
+        onClose={() => setBlameCommitModal(null)}
+        title={
+          blameCommitModal?.detail
+            ? `${blameCommitModal.detail.short_hash} — ${blameCommitModal.detail.subject}`
+            : "Commit Details"
+        }
+        size="xl"
+      >
+        {blameCommitModal?.loading ? (
+          <div className="flex justify-center py-8 text-xs text-[var(--muted-foreground)]">
+            Loading commit diff…
+          </div>
+        ) : blameCommitModal?.error ? (
+          <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-400">
+            {blameCommitModal.error}
+          </div>
+        ) : blameCommitModal?.detail ? (
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[var(--muted-foreground)]">
+              <span>
+                Author: <strong className="text-[var(--foreground)]">{blameCommitModal.detail.author}</strong>
+              </span>
+              <span>{blameCommitModal.detail.relative_date}</span>
+              <span className="font-mono">{blameCommitModal.detail.hash}</span>
+            </div>
+            <pre className="max-h-96 overflow-auto rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 font-mono text-[11px] leading-relaxed">
+              {blameCommitModal.detail.diff.split("\n").map((line, i) => (
+                <div
+                  key={i}
+                  className={cn(
+                    line.startsWith("+") && !line.startsWith("+++")
+                      ? "bg-emerald-500/10 text-emerald-400"
+                      : line.startsWith("-") && !line.startsWith("---")
+                        ? "bg-red-500/10 text-red-400"
+                        : line.startsWith("@@")
+                          ? "text-sky-400"
+                          : "text-[var(--foreground)]",
+                  )}
+                >
+                  {line || " "}
+                </div>
+              ))}
+            </pre>
+          </div>
+        ) : null}
+      </Modal>
 
       {/* Delete Confirmation Modal */}
       <Modal

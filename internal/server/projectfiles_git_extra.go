@@ -202,7 +202,22 @@ func isGitAuthError(out string) bool {
 		strings.Contains(low, "authentication failed") ||
 		strings.Contains(low, "invalid username or password") ||
 		strings.Contains(low, "terminal prompts disabled") ||
-		strings.Contains(low, "permission denied (publickey)")
+		strings.Contains(low, "permission denied (publickey)") ||
+		strings.Contains(low, "host key verification failed")
+}
+
+func detectGitRemoteProtocol(ctx context.Context, root, errText string) string {
+	low := strings.ToLower(errText)
+	if strings.Contains(low, "publickey") || strings.Contains(low, "host key verification") {
+		return "ssh"
+	}
+	if out, err := runFilesGitReadOnly(ctx, root, "remote", "get-url", "origin"); err == nil {
+		u := strings.TrimSpace(string(out))
+		if strings.HasPrefix(u, "git@") || strings.HasPrefix(u, "ssh://") {
+			return "ssh"
+		}
+	}
+	return "https"
 }
 
 func detectGitRemoteHost(ctx context.Context, root, errText string) string {
@@ -210,7 +225,14 @@ func detectGitRemoteHost(ctx context.Context, root, errText string) string {
 		return normalizeGitHost(m[1])
 	}
 	if out, err := runFilesGitReadOnly(ctx, root, "remote", "get-url", "origin"); err == nil {
-		if h := normalizeGitHost(string(out)); h != "" {
+		raw := strings.TrimSpace(string(out))
+		if strings.HasPrefix(raw, "git@") {
+			rest := strings.TrimPrefix(raw, "git@")
+			if colon := strings.Index(rest, ":"); colon > 0 {
+				return strings.ToLower(rest[:colon])
+			}
+		}
+		if h := normalizeGitHost(raw); h != "" {
 			return h
 		}
 	}
@@ -227,6 +249,7 @@ func (s *Server) writeGitNetworkError(w http.ResponseWriter, r *http.Request, ro
 			"error":         msg,
 			"auth_required": true,
 			"host":          detectGitRemoteHost(r.Context(), root, msg),
+			"protocol":      detectGitRemoteProtocol(r.Context(), root, msg),
 		})
 		return
 	}
@@ -234,7 +257,7 @@ func (s *Server) writeGitNetworkError(w http.ResponseWriter, r *http.Request, ro
 }
 
 // runFilesGitNetwork runs network-bound git operations (fetch/pull/push) with
-// non-interactive prompts disabled, SLD's stored credentials (if configured),
+// non-interactive prompts disabled, SLD's stored HTTPS credentials & SSH key (if configured),
 // and a longer timeout.
 func (s *Server) runFilesGitNetwork(ctx context.Context, root string, args ...string) ([]byte, error) {
 	mu := filesGitRepoMutex(root)
@@ -253,7 +276,11 @@ func (s *Server) runFilesGitNetwork(ctx context.Context, root string, args ...st
 	prefix = append(prefix, "-C", root)
 	fullArgs := append(prefix, args...)
 	cmd := exec.CommandContext(gctx, "git", fullArgs...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
+	if sshCmd := s.gitSSHCommand(); sshCmd != "" {
+		env = append(env, "GIT_SSH_COMMAND="+sshCmd)
+	}
+	cmd.Env = env
 	return cmd.CombinedOutput()
 }
 

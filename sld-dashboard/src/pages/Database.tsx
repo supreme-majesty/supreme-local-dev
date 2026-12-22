@@ -2758,7 +2758,10 @@ $mysqli->close();
           {activeTab === "architect" && selectedDB && (
             <div className="h-full min-h-[700px]">
               <Suspense fallback={LazyFallback}>
-                <SchemaCanvas database={selectedDB} />
+                <SchemaCanvas
+                  database={selectedDB}
+                  onCreateTable={() => setActiveTab("create-table")}
+                />
               </Suspense>
             </div>
           )}

@@ -217,6 +217,31 @@ func TestProjectFilesGitActions(t *testing.T) {
 	if rec = call("DELETE", "/api/v2/git/credentials?host=github.com", ""); rec.Code != 200 {
 		t.Fatalf("delete git cred: %d %s", rec.Code, rec.Body)
 	}
+
+	// Git SSH key generation, metadata read (never returns private key), delete
+	if rec = call("POST", "/api/v2/git/ssh-key", `{"action":"generate","comment":"test@sld"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ssh-ed25519 `) || strings.Contains(rec.Body.String(), "PRIVATE KEY") {
+		t.Fatalf("generate ssh key: %d %s", rec.Code, rec.Body)
+	}
+	if rec = call("GET", "/api/v2/git/ssh-key", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"exists":true`) || strings.Contains(rec.Body.String(), "PRIVATE KEY") {
+		t.Fatalf("get ssh key: %d %s", rec.Code, rec.Body)
+	}
+	if rec = call("DELETE", "/api/v2/git/ssh-key", ""); rec.Code != 200 {
+		t.Fatalf("delete ssh key: %d %s", rec.Code, rec.Body)
+	}
+
+	// Git Blame on tracked file (after stash pop, line 1 is uncommitted working-tree edit)
+	rec = call("GET", base+"/file/blame?path=index.html", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"supported":true`) || !strings.Contains(rec.Body.String(), `"uncommitted":true`) {
+		t.Fatalf("git blame (uncommitted): %d %s", rec.Code, rec.Body)
+	}
+	// Discard working-tree edit and verify committed blame metadata
+	if rec = call("POST", base+"/files/git/discard", `{"path":"index.html"}`); rec.Code != 200 {
+		t.Fatalf("discard: %d %s", rec.Code, rec.Body)
+	}
+	rec = call("GET", base+"/file/blame?path=index.html", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"supported":true`) || !strings.Contains(rec.Body.String(), `"update heading"`) {
+		t.Fatalf("git blame (committed): %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestLiveReloadClientEventsAndPreview(t *testing.T) {

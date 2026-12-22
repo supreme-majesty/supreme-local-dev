@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   CloudDownload,
+  Copy,
   GitBranch,
   GitCommitHorizontal,
   History,
@@ -86,10 +87,14 @@ export function ProjectFilesGitPanel({
     error?: string;
   } | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"https" | "ssh">("https");
   const [authHost, setAuthHost] = useState("github.com");
   const [authUsername, setAuthUsername] = useState("");
   const [authToken, setAuthToken] = useState("");
   const [authSaving, setAuthSaving] = useState(false);
+  const [sshImportKey, setSshImportKey] = useState("");
+  const [sshShowImport, setSshShowImport] = useState(false);
+  const [sshCopied, setSshCopied] = useState(false);
   const [pendingSyncAfterAuth, setPendingSyncAfterAuth] = useState<"fetch" | "pull" | "push" | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -130,6 +135,13 @@ export function ProjectFilesGitPanel({
   const credsQuery = useQuery({
     queryKey: ["sld-git-credentials"],
     queryFn: () => v2.gitCredentials(),
+    enabled: authModalOpen,
+    staleTime: 5_000,
+  });
+
+  const sshKeyQuery = useQuery({
+    queryKey: ["sld-git-ssh-key"],
+    queryFn: () => v2.gitSSHKey(),
     enabled: authModalOpen,
     staleTime: 5_000,
   });
@@ -218,6 +230,7 @@ export function ProjectFilesGitPanel({
       invalidateGit();
     } catch (e) {
       if (e instanceof ApiError && e.authRequired) {
+        setAuthMode(e.protocol === "ssh" ? "ssh" : "https");
         setAuthHost(e.host || "github.com");
         setAuthToken("");
         setPendingSyncAfterAuth(kind);
@@ -863,116 +876,316 @@ export function ProjectFilesGitPanel({
         size="md"
       >
         <div className="space-y-3 text-xs">
-          <p className="text-[var(--muted-foreground)] leading-relaxed">
-            SLD runs inside Docker and needs an HTTPS Personal Access Token to fetch, pull, or push
-            private repositories. Tokens are stored locally in SLD&apos;s state volume (mode{" "}
-            <code className="font-mono">0600</code>) and never sent back to the browser.
-          </p>
-          <div className="space-y-2">
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-[var(--foreground)]">Git Host</span>
-              <input
-                value={authHost}
-                onChange={(e) => setAuthHost(e.target.value)}
-                placeholder="github.com"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-[11px] font-medium text-[var(--foreground)]">
-                Username <span className="text-[var(--muted-foreground)]">(optional for GitHub PAT)</span>
-              </span>
-              <input
-                value={authUsername}
-                onChange={(e) => setAuthUsername(e.target.value)}
-                placeholder="x-access-token"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="flex items-center justify-between text-[11px] font-medium text-[var(--foreground)]">
-                <span>Personal Access Token</span>
-                <a
-                  href="https://github.com/settings/tokens?type=beta"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[10px] font-normal text-[var(--primary)] hover:underline"
-                >
-                  Create GitHub token ↗
-                </a>
-              </span>
-              <input
-                type="password"
-                value={authToken}
-                onChange={(e) => setAuthToken(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && authToken.trim()) {
-                    e.preventDefault();
-                    void handleSaveGitAuth();
-                  }
-                }}
-                placeholder="ghp_… / github_pat_…"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 font-mono text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
-              />
-            </label>
+          <div className="grid grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setAuthMode("https")}
+              className={cn(
+                "rounded-md py-1.5 text-xs font-medium transition-colors",
+                authMode === "https"
+                  ? "bg-[var(--primary)] text-white"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+              )}
+            >
+              HTTPS Token (PAT)
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthMode("ssh")}
+              className={cn(
+                "rounded-md py-1.5 text-xs font-medium transition-colors",
+                authMode === "ssh"
+                  ? "bg-[var(--primary)] text-white"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+              )}
+            >
+              SSH Key (git@…)
+            </button>
           </div>
 
-          {(credsQuery.data?.credentials ?? []).length > 0 && (
-            <div className="space-y-1 pt-1 border-t border-[var(--border)]/60">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
-                Saved Hosts
+          {authMode === "https" ? (
+            <>
+              <p className="text-[var(--muted-foreground)] leading-relaxed">
+                For <code className="font-mono">https://</code> remotes, save a Personal Access Token with{" "}
+                <strong className="text-[var(--foreground)]">Contents: Read &amp; write</strong>. Stored in
+                SLD&apos;s state volume (mode <code className="font-mono">0600</code>) and never sent back.
+              </p>
+              <div className="space-y-2">
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--foreground)]">Git Host</span>
+                  <input
+                    value={authHost}
+                    onChange={(e) => setAuthHost(e.target.value)}
+                    placeholder="github.com"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium text-[var(--foreground)]">
+                    Username <span className="text-[var(--muted-foreground)]">(optional for GitHub PAT)</span>
+                  </span>
+                  <input
+                    value={authUsername}
+                    onChange={(e) => setAuthUsername(e.target.value)}
+                    placeholder="x-access-token"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="flex items-center justify-between text-[11px] font-medium text-[var(--foreground)]">
+                    <span>Personal Access Token</span>
+                    <a
+                      href="https://github.com/settings/tokens?type=beta"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[10px] font-normal text-[var(--primary)] hover:underline"
+                    >
+                      Create GitHub token ↗
+                    </a>
+                  </span>
+                  <input
+                    type="password"
+                    value={authToken}
+                    onChange={(e) => setAuthToken(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && authToken.trim()) {
+                        e.preventDefault();
+                        void handleSaveGitAuth();
+                      }
+                    }}
+                    placeholder="ghp_… / github_pat_…"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 font-mono text-xs text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+                  />
+                </label>
               </div>
-              <div className="divide-y divide-[var(--border)]/40 rounded-lg border border-[var(--border)] bg-[var(--background)]/50">
-                {(credsQuery.data?.credentials ?? []).map((c) => (
-                  <div key={c.host} className="flex items-center justify-between px-2.5 py-1.5">
-                    <span className="font-mono text-[11px] text-[var(--foreground)]">
-                      {c.host} <span className="text-[var(--muted-foreground)]">({c.username})</span>
-                    </span>
-                    <button
-                      type="button"
+
+              {(credsQuery.data?.credentials ?? []).length > 0 && (
+                <div className="space-y-1 pt-1 border-t border-[var(--border)]/60">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">
+                    Saved Hosts
+                  </div>
+                  <div className="divide-y divide-[var(--border)]/40 rounded-lg border border-[var(--border)] bg-[var(--background)]/50">
+                    {(credsQuery.data?.credentials ?? []).map((c) => (
+                      <div key={c.host} className="flex items-center justify-between px-2.5 py-1.5">
+                        <span className="font-mono text-[11px] text-[var(--foreground)]">
+                          {c.host} <span className="text-[var(--muted-foreground)]">({c.username})</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await v2.deleteGitCredential(c.host);
+                              void queryClient.invalidateQueries({ queryKey: ["sld-git-credentials"] });
+                              success("Removed credentials", c.host);
+                            } catch (e) {
+                              toastError("Could not remove credentials", (e as Error).message);
+                            }
+                          }}
+                          title="Remove saved credentials"
+                          className="p-1 rounded text-[var(--muted-foreground)] hover:bg-red-500/15 hover:text-red-400"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={authSaving}
+                  onClick={() => {
+                    setAuthModalOpen(false);
+                    setPendingSyncAfterAuth(null);
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={authSaving}
+                  disabled={!authToken.trim()}
+                  onClick={() => void handleSaveGitAuth()}
+                >
+                  <KeyRound size={12} />
+                  {pendingSyncAfterAuth ? `Save & ${pendingSyncAfterAuth}` : "Save Token"}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-[var(--muted-foreground)] leading-relaxed">
+                For <code className="font-mono">git@github.com:…</code> remotes, generate an Ed25519 SSH
+                keypair inside SLD and add the public key to your Git provider (or import an existing
+                private key).
+              </p>
+
+              {sshKeyQuery.data?.exists ? (
+                <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-emerald-400">Managed SSH Key Active</span>
+                    <a
+                      href="https://github.com/settings/ssh/new"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[10px] text-[var(--primary)] hover:underline"
+                    >
+                      Add to GitHub ↗
+                    </a>
+                  </div>
+                  {sshKeyQuery.data.fingerprint && (
+                    <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
+                      {sshKeyQuery.data.fingerprint}
+                    </div>
+                  )}
+                  {sshKeyQuery.data.public_key && (
+                    <div className="space-y-1.5">
+                      <textarea
+                        readOnly
+                        rows={3}
+                        value={sshKeyQuery.data.public_key}
+                        className="w-full resize-none rounded border border-[var(--border)] bg-[var(--card)] p-2 font-mono text-[10px] text-[var(--foreground)]"
+                      />
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(sshKeyQuery.data?.public_key || "");
+                              setSshCopied(true);
+                              setTimeout(() => setSshCopied(false), 1800);
+                            } catch {
+                              toastError("Copy failed", "Select and copy the public key manually.");
+                            }
+                          }}
+                        >
+                          {sshCopied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                          {sshCopied ? "Copied!" : "Copy Public Key"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={authSaving}
+                          onClick={async () => {
+                            if (!window.confirm("Delete SLD's managed SSH key?")) return;
+                            setAuthSaving(true);
+                            try {
+                              await v2.deleteGitSSHKey();
+                              void queryClient.invalidateQueries({ queryKey: ["sld-git-ssh-key"] });
+                              success("SSH key deleted");
+                            } catch (e) {
+                              toastError("Could not delete SSH key", (e as Error).message);
+                            } finally {
+                              setAuthSaving(false);
+                            }
+                          }}
+                        >
+                          <Trash2 size={12} className="text-red-400" />
+                          Delete
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={authSaving}
                       onClick={async () => {
+                        setAuthSaving(true);
                         try {
-                          await v2.deleteGitCredential(c.host);
-                          void queryClient.invalidateQueries({ queryKey: ["sld-git-credentials"] });
-                          success("Removed credentials", c.host);
+                          await v2.saveGitSSHKey({ action: "generate", comment: "sld@local" });
+                          void queryClient.invalidateQueries({ queryKey: ["sld-git-ssh-key"] });
+                          success("SSH key generated", "Copy the public key and add it to GitHub/GitLab.");
                         } catch (e) {
-                          toastError("Could not remove credentials", (e as Error).message);
+                          toastError("Could not generate SSH key", (e as Error).message);
+                        } finally {
+                          setAuthSaving(false);
                         }
                       }}
-                      title="Remove saved credentials"
-                      className="p-1 rounded text-[var(--muted-foreground)] hover:bg-red-500/15 hover:text-red-400"
                     >
-                      <Trash2 size={12} />
-                    </button>
+                      <KeyRound size={12} /> Generate Ed25519 Key
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setSshShowImport((v) => !v)}
+                    >
+                      {sshShowImport ? "Hide Import" : "Import Private Key"}
+                    </Button>
                   </div>
-                ))}
+                  {sshShowImport && (
+                    <div className="space-y-2 pt-1">
+                      <textarea
+                        rows={4}
+                        value={sshImportKey}
+                        onChange={(e) => setSshImportKey(e.target.value)}
+                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;…"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 font-mono text-[10px] text-[var(--foreground)] focus:border-[var(--primary)]/60 focus:outline-none"
+                      />
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        loading={authSaving}
+                        disabled={!sshImportKey.trim()}
+                        onClick={async () => {
+                          setAuthSaving(true);
+                          try {
+                            await v2.saveGitSSHKey({ action: "import", private_key: sshImportKey });
+                            setSshImportKey("");
+                            setSshShowImport(false);
+                            void queryClient.invalidateQueries({ queryKey: ["sld-git-ssh-key"] });
+                            success("SSH key imported");
+                          } catch (e) {
+                            toastError("Could not import SSH key", (e as Error).message);
+                          } finally {
+                            setAuthSaving(false);
+                          }
+                        }}
+                      >
+                        Save Private Key
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setAuthModalOpen(false);
+                    setPendingSyncAfterAuth(null);
+                  }}
+                >
+                  Close
+                </Button>
+                {pendingSyncAfterAuth && sshKeyQuery.data?.exists && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      const retry = pendingSyncAfterAuth;
+                      setPendingSyncAfterAuth(null);
+                      setAuthModalOpen(false);
+                      void handleSync(retry);
+                    }}
+                  >
+                    Retry {pendingSyncAfterAuth}
+                  </Button>
+                )}
               </div>
             </div>
           )}
-
-          <div className="flex justify-end gap-2 pt-1">
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={authSaving}
-              onClick={() => {
-                setAuthModalOpen(false);
-                setPendingSyncAfterAuth(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={authSaving}
-              disabled={!authToken.trim()}
-              onClick={() => void handleSaveGitAuth()}
-            >
-              <KeyRound size={12} />
-              {pendingSyncAfterAuth ? `Save & ${pendingSyncAfterAuth}` : "Save Token"}
-            </Button>
-          </div>
         </div>
       </Modal>
 
