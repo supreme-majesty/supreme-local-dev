@@ -13,6 +13,9 @@
     ]
   },
   "permissions": [
-    "core:default"
+    "core:default",
+    "allow-desktop-docker-status",
+    "allow-desktop-fetch-token",
+    "allow-desktop-start-sld"
   ]
 }
