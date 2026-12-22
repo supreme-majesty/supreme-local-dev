@@ -19,8 +19,11 @@ type PostgresDriver struct {
 	dsn string
 	cfg ConnectionConfig
 
-	mu        sync.Mutex // guards activeTxs
+	mu        sync.Mutex // guards activeTxs and perDB
 	activeTxs map[string]*pgTx
+	// perDB caches one bounded pool per database so concurrent ExecuteQuery
+	// calls reuse connections instead of exhausting PostgreSQL's max_connections.
+	perDB map[string]*sql.DB
 }
 
 // pgTx is an open transaction plus the pool it runs on. PostgreSQL cannot
@@ -34,6 +37,54 @@ type pgTx struct {
 func NewPostgresDriver() *PostgresDriver {
 	return &PostgresDriver{
 		activeTxs: make(map[string]*pgTx),
+		perDB:     make(map[string]*sql.DB),
+	}
+}
+
+func (d *PostgresDriver) dbFor(database string) (*sql.DB, error) {
+	if d.db == nil {
+		return nil, fmt.Errorf("database not connected")
+	}
+	if database == "" {
+		return d.db, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if db, ok := d.perDB[database]; ok {
+		return db, nil
+	}
+	targetDSN := replacePostgresDB(d.dsn, database)
+	db, err := sql.Open("postgres", targetDSN)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	db.SetConnMaxLifetime(5 * time.Minute)
+	db.SetConnMaxIdleTime(2 * time.Minute)
+	d.perDB[database] = db
+	return db, nil
+}
+
+func (d *PostgresDriver) closeDB(database string) {
+	d.mu.Lock()
+	db, ok := d.perDB[database]
+	delete(d.perDB, database)
+	d.mu.Unlock()
+	if ok && db != nil {
+		_ = db.Close()
+	}
+}
+
+func (d *PostgresDriver) closePerDB() {
+	d.mu.Lock()
+	pools := d.perDB
+	d.perDB = make(map[string]*sql.DB)
+	d.mu.Unlock()
+	for _, db := range pools {
+		if db != nil {
+			_ = db.Close()
+		}
 	}
 }
 
@@ -149,6 +200,7 @@ func (d *PostgresDriver) Connect(config ConnectionConfig) error {
 	}
 
 	d.closeActiveTxs()
+	d.closePerDB()
 	d.mu.Lock()
 	oldDB := d.db
 	d.db = db
@@ -175,6 +227,7 @@ func (d *PostgresDriver) closeActiveTxs() {
 
 func (d *PostgresDriver) Close() error {
 	d.closeActiveTxs()
+	d.closePerDB()
 	d.mu.Lock()
 	db := d.db
 	d.db = nil
@@ -253,6 +306,8 @@ func (d *PostgresDriver) DeleteDatabase(name string) error {
 	if d.db == nil {
 		return fmt.Errorf("database not connected")
 	}
+	d.closeDB(name)
+	_, _ = d.db.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
 	_, err := d.db.Exec("DROP DATABASE " + quotePG(name))
 	return err
 }
@@ -261,6 +316,7 @@ func (d *PostgresDriver) RenameDatabase(oldName, newName string) error {
 	if d.db == nil {
 		return fmt.Errorf("database not connected")
 	}
+	d.closeDB(oldName)
 	// Terminate other connections to the database before renaming
 	d.db.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, oldName)
 	_, err := d.db.Exec("ALTER DATABASE " + quotePG(oldName) + " RENAME TO " + quotePG(newName))
@@ -516,14 +572,10 @@ func (d *PostgresDriver) ExecuteQuery(database, query string, txId string) (*Que
 		return executeSQLScriptFor(ctx, tx, query, "postgres", false)
 	}
 
-	targetDSN := replacePostgresDB(d.dsn, database)
-	targetDB, err := sql.Open("postgres", targetDSN)
+	targetDB, err := d.dbFor(database)
 	if err != nil {
 		return nil, err
 	}
-	targetDB.SetMaxOpenConns(1)
-	targetDB.SetMaxIdleConns(0)
-	defer targetDB.Close()
 
 	conn, err := targetDB.Conn(ctx)
 	if err != nil {

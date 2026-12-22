@@ -288,7 +288,7 @@ func TestBuildDesiredContainers_FullStack(t *testing.T) {
 		Identity:    identity,
 		Config:      cfg,
 		ConfigHash:  "fullhash",
-		ProjectRoot: "/home/dev/laravel-app",
+		ProjectRoot: t.TempDir(),
 	}
 
 	containers, err := orch.buildDesiredContainers(spec)
