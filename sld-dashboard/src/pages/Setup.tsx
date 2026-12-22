@@ -215,7 +215,17 @@ export default function Setup() {
             Check that SLD can reach Docker, serve your domains and see your projects.
           </p>
         </div>
-        <Button variant="ghost" onClick={() => v2.logout().finally(() => window.location.reload())}>
+        <Button
+          variant="ghost"
+          onClick={() => {
+            try {
+              sessionStorage.setItem("sld_manual_signout", "1");
+            } catch {
+              // Ignore storage errors
+            }
+            v2.logout().finally(() => window.location.reload());
+          }}
+        >
           <LogOut size={16} /> Sign out
         </Button>
       </div>

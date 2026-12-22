@@ -1,18 +1,37 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Check, Copy, KeyRound, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Check, Copy, FolderOpen, KeyRound, Loader2, Play, Sparkles } from "lucide-react";
 import { v2 } from "@/api/v2";
 import { UNAUTHORIZED_EVENT } from "@/lib/fetch-interceptor";
 import { queryClient } from "@/lib/react-query";
 import { Button } from "@/components/ui/Button";
 
-type State = "checking" | "signed-out" | "signed-in" | "unreachable";
+type State = "checking" | "auto-signing-in" | "signed-out" | "signed-in" | "unreachable";
+
+interface DesktopDockerStatus {
+  docker_installed: boolean;
+  docker_running: boolean;
+  container_name: string | null;
+  container_running: boolean;
+  default_workspace: string;
+  error: string | null;
+}
 
 const DEFAULT_CONTROL_PLANE_URL = "http://127.0.0.1:2025";
 const CONTROL_PLANE_URL_KEY = "sld_control_plane_url";
+export const MANUAL_SIGNOUT_KEY = "sld_manual_signout";
 
 function isTauriBundledOrigin(): boolean {
   const { hostname, protocol } = window.location;
   return hostname === "tauri.localhost" || protocol === "tauri:";
+}
+
+function hasTauriIpc(): boolean {
+  try {
+    return isTauri();
+  } catch {
+    return false;
+  }
 }
 
 function loadControlPlaneUrl(): string {
@@ -25,58 +44,178 @@ function loadControlPlaneUrl(): string {
   return DEFAULT_CONTROL_PLANE_URL;
 }
 
+function extractContainerName(tokenCommand: string): string | null {
+  const match = tokenCommand.match(/^docker\s+exec\s+([a-zA-Z0-9][a-zA-Z0-9_.-]*)\s+sld\s+token\b/);
+  return match ? match[1] : null;
+}
+
+async function pingHealth(baseUrl: string, timeoutMs = 3000): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    // no-cors resolves whenever the local control plane accepts TCP+HTTP
+    // (works with both current and older SLD containers), and rejects on
+    // connection refused / timeout when the container is stopped.
+    await fetch(`${baseUrl}/api/health`, {
+      mode: "no-cors",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 /**
  * Shows the sign-in screen until the browser has a session, and again
  * whenever an API call answers 401 (expired session, server restarted).
- * When launched from the bundled Tauri desktop shell (tauri.localhost), probes
- * the local SLD control plane and hands off to it so same-origin cookies,
- * WebSockets, SSE, and previews all work natively.
+ *
+ * Inside the native Tauri desktop app:
+ * - On the bundled origin (tauri.localhost), probes the local SLD control
+ *   plane and hands off to it — or offers 1-click container startup if SLD
+ *   is not running yet.
+ * - On the local control plane origin, offers automatic 1-click Docker
+ *   sign-in via Tauri IPC so desktop users never need to paste a token.
  */
 export function AuthGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>("checking");
   const [tokenCommand, setTokenCommand] = useState("");
   const [serverUrl, setServerUrl] = useState<string>(loadControlPlaneUrl);
-  const tauriOrigin = isTauriBundledOrigin();
+  const [dockerStatus, setDockerStatus] = useState<DesktopDockerStatus | null>(null);
+  const [workspacePath, setWorkspacePath] = useState("");
+  const [startingSld, setStartingSld] = useState(false);
+  const [startError, setStartError] = useState("");
+  const [showCustomUrl, setShowCustomUrl] = useState(false);
+  const [autoSignInError, setAutoSignInError] = useState("");
+  const autoAttemptedRef = useRef(false);
 
-  const probeAndConnectTauri = useCallback(async (rawUrl: string) => {
-    const clean = rawUrl.trim().replace(/\/+$/, "") || DEFAULT_CONTROL_PLANE_URL;
-    if (!/^https?:\/\//i.test(clean)) {
-      setState("unreachable");
-      return;
-    }
+  const tauriOrigin = isTauriBundledOrigin();
+  const desktopIpc = hasTauriIpc();
+
+  const refreshDockerStatus = useCallback(async () => {
+    if (!desktopIpc) return;
     try {
-      localStorage.setItem(CONTROL_PLANE_URL_KEY, clean);
+      const status = await invoke<DesktopDockerStatus>("desktop_docker_status");
+      setDockerStatus(status);
+      setWorkspacePath((prev) => prev || status.default_workspace || "");
     } catch {
-      // Ignore storage errors
+      // Ignore if Tauri command is unavailable
     }
-    setState("checking");
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3000);
+  }, [desktopIpc]);
+
+  const probeAndConnectTauri = useCallback(
+    async (rawUrl: string) => {
+      const clean = rawUrl.trim().replace(/\/+$/, "") || DEFAULT_CONTROL_PLANE_URL;
+      if (!/^https?:\/\//i.test(clean)) {
+        setState("unreachable");
+        return;
+      }
+      try {
+        localStorage.setItem(CONTROL_PLANE_URL_KEY, clean);
+      } catch {
+        // Ignore storage errors
+      }
+      setState("checking");
+      setStartError("");
+      const reachable = await pingHealth(clean, 3000);
+      if (reachable) {
+        window.location.replace(clean);
+        return;
+      }
+      await refreshDockerStatus();
+      setState("unreachable");
+    },
+    [refreshDockerStatus],
+  );
+
+  const handleStartSldContainer = async () => {
+    setStartingSld(true);
+    setStartError("");
     try {
-      // no-cors resolves whenever the local control plane accepts TCP+HTTP
-      // (works with both current and older SLD containers), and rejects on
-      // connection refused / timeout when the container is stopped.
-      await fetch(`${clean}/api/health`, {
-        mode: "no-cors",
-        cache: "no-store",
-        signal: controller.signal,
+      await invoke<string>("desktop_start_sld", {
+        workspacePath: workspacePath.trim() || null,
       });
-      window.location.replace(clean);
-    } catch {
-      setState("unreachable");
+      const target = serverUrl.trim().replace(/\/+$/, "") || DEFAULT_CONTROL_PLANE_URL;
+      // Wait up to 45s for the freshly started container to listen on /api/health
+      for (let i = 0; i < 45; i++) {
+        if (await pingHealth(target, 1500)) {
+          window.location.replace(target);
+          return;
+        }
+        await new Promise((r) => window.setTimeout(r, 1000));
+      }
+      setStartError("SLD container started, but did not respond on /api/health yet. Click Retry in a moment.");
+      await refreshDockerStatus();
+    } catch (err) {
+      setStartError(typeof err === "string" ? err : err instanceof Error ? err.message : "Failed to start SLD.");
+      await refreshDockerStatus();
     } finally {
-      window.clearTimeout(timer);
+      setStartingSld(false);
     }
-  }, []);
+  };
+
+  const signInWithDesktopDocker = useCallback(
+    async (cmdHint?: string) => {
+      setAutoSignInError("");
+      setState("auto-signing-in");
+      try {
+        const containerName = extractContainerName(cmdHint ?? tokenCommand);
+        const token = await invoke<string>("desktop_fetch_token", { containerName });
+        await v2.login(token.trim());
+        try {
+          sessionStorage.removeItem(MANUAL_SIGNOUT_KEY);
+        } catch {
+          // Ignore storage errors
+        }
+        queryClient.invalidateQueries();
+        setState("signed-in");
+      } catch (err) {
+        const msg =
+          typeof err === "string"
+            ? err
+            : err instanceof Error
+              ? err.message
+              : "Automatic sign-in failed.";
+        setAutoSignInError(msg);
+        setState("signed-out");
+      }
+    },
+    [tokenCommand],
+  );
 
   const check = useCallback(() => {
     v2.authStatus()
       .then((s) => {
         if (s.token_command) setTokenCommand(s.token_command);
-        setState(s.authenticated ? "signed-in" : "signed-out");
+        if (s.authenticated) {
+          try {
+            sessionStorage.removeItem(MANUAL_SIGNOUT_KEY);
+          } catch {
+            // Ignore storage errors
+          }
+          setState("signed-in");
+          return;
+        }
+
+        let manualSignOut = false;
+        try {
+          manualSignOut = sessionStorage.getItem(MANUAL_SIGNOUT_KEY) === "1";
+        } catch {
+          // Ignore storage errors
+        }
+
+        if (desktopIpc && !manualSignOut && !autoAttemptedRef.current) {
+          autoAttemptedRef.current = true;
+          void signInWithDesktopDocker(s.token_command);
+          return;
+        }
+        setState("signed-out");
       })
       .catch(() => setState("unreachable"));
-  }, []);
+  }, [desktopIpc, signInWithDesktopDocker]);
 
   const handleRetry = () => {
     if (tauriOrigin) {
@@ -125,47 +264,163 @@ export function AuthGate({ children }: { children: ReactNode }) {
             <p className="text-xs text-[var(--muted-foreground)]">Sign in to manage your projects</p>
           </div>
         </div>
-        {state === "checking" && (
+        {(state === "checking" || state === "auto-signing-in") && (
           <div className="flex items-center gap-2 text-sm text-[var(--muted-foreground)]">
             <Loader2 className="animate-spin" size={16} />
-            {tauriOrigin ? `Connecting to ${serverUrl}…` : "Connecting…"}
+            {state === "auto-signing-in"
+              ? "Signing in via Docker…"
+              : tauriOrigin
+                ? `Connecting to ${serverUrl}…`
+                : "Connecting…"}
           </div>
         )}
         {state === "unreachable" && (
-          <div className="space-y-3 text-sm">
-            <p className="text-red-400">Cannot reach the SLD control plane.</p>
-            <p className="text-[var(--muted-foreground)]">Check that the SLD container is running, then retry.</p>
-            {tauriOrigin && (
-              <div className="space-y-1">
-                <label className="block text-xs text-[var(--muted-foreground)]" htmlFor="sld-server-url">
-                  Control plane URL
-                </label>
-                <input
-                  id="sld-server-url"
-                  type="url"
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      void probeAndConnectTauri(serverUrl);
-                    }
-                  }}
-                  placeholder={DEFAULT_CONTROL_PLANE_URL}
-                  className="w-full h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] font-mono text-xs text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
-                />
+          <div className="space-y-4 text-sm">
+            {tauriOrigin && desktopIpc && dockerStatus ? (
+              !dockerStatus.docker_installed ? (
+                <div className="space-y-2">
+                  <p className="font-medium text-[var(--foreground)]">Docker is required</p>
+                  <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                    Install and start Docker Desktop (or OrbStack / Docker Engine), then click Retry.
+                  </p>
+                </div>
+              ) : !dockerStatus.docker_running ? (
+                <div className="space-y-2">
+                  <p className="font-medium text-amber-400">Docker isn&apos;t running yet</p>
+                  <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                    Start Docker Desktop on your machine, then click Retry.
+                  </p>
+                </div>
+              ) : dockerStatus.container_name && !dockerStatus.container_running ? (
+                <div className="space-y-3">
+                  <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                    Your SLD container (<code className="text-[var(--foreground)]">{dockerStatus.container_name}</code>) is stopped.
+                  </p>
+                  <Button
+                    className="w-full"
+                    loading={startingSld}
+                    onClick={() => void handleStartSldContainer()}
+                  >
+                    <Play size={15} />
+                    Start SLD ({dockerStatus.container_name})
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                    Start the SLD control plane container in Docker to manage your local projects.
+                  </p>
+                  <div className="space-y-1.5">
+                    <label
+                      className="flex items-center gap-1.5 text-xs font-medium text-[var(--foreground)]"
+                      htmlFor="sld-workspace-path"
+                    >
+                      <FolderOpen size={13} className="text-[var(--muted-foreground)]" />
+                      Projects folder
+                    </label>
+                    <input
+                      id="sld-workspace-path"
+                      type="text"
+                      value={workspacePath}
+                      onChange={(e) => setWorkspacePath(e.target.value)}
+                      placeholder={dockerStatus.default_workspace || "~/Projects"}
+                      className="w-full h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] font-mono text-xs text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+                    />
+                  </div>
+                  <Button
+                    className="w-full"
+                    loading={startingSld}
+                    onClick={() => void handleStartSldContainer()}
+                  >
+                    <Play size={15} />
+                    {startingSld ? "Starting SLD container…" : "Start SLD Container"}
+                  </Button>
+                </div>
+              )
+            ) : (
+              <div className="space-y-2">
+                <p className="text-red-400">Cannot reach the SLD control plane.</p>
+                <p className="text-[var(--muted-foreground)]">
+                  Check that the SLD container is running, then retry.
+                </p>
               </div>
             )}
-            <Button variant="secondary" onClick={handleRetry}>Retry</Button>
+
+            {startError && <p className="text-xs text-red-400 leading-relaxed">{startError}</p>}
+
+            {tauriOrigin && (
+              <div className="pt-1 border-t border-[var(--border)] space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCustomUrl((v) => !v)}
+                  className="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+                >
+                  {showCustomUrl ? "Hide custom server URL" : "Use a custom server URL…"}
+                </button>
+                {showCustomUrl && (
+                  <div className="space-y-1">
+                    <label className="block text-xs text-[var(--muted-foreground)]" htmlFor="sld-server-url">
+                      Control plane URL
+                    </label>
+                    <input
+                      id="sld-server-url"
+                      type="url"
+                      value={serverUrl}
+                      onChange={(e) => setServerUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void probeAndConnectTauri(serverUrl);
+                        }
+                      }}
+                      placeholder={DEFAULT_CONTROL_PLANE_URL}
+                      className="w-full h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] font-mono text-xs text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <Button variant="secondary" className="w-full" disabled={startingSld} onClick={handleRetry}>
+              Retry
+            </Button>
           </div>
         )}
-        {state === "signed-out" && <SignInForm tokenCommand={tokenCommand} onSignedIn={() => { queryClient.invalidateQueries(); setState("signed-in"); }} />}
+        {state === "signed-out" && (
+          <SignInForm
+            tokenCommand={tokenCommand}
+            desktopIpc={desktopIpc}
+            autoSignInError={autoSignInError}
+            onDesktopSignIn={() => void signInWithDesktopDocker()}
+            onSignedIn={() => {
+              try {
+                sessionStorage.removeItem(MANUAL_SIGNOUT_KEY);
+              } catch {
+                // Ignore storage errors
+              }
+              queryClient.invalidateQueries();
+              setState("signed-in");
+            }}
+          />
+        )}
       </div>
     </div>
   );
 }
 
-function SignInForm({ tokenCommand, onSignedIn }: { tokenCommand: string; onSignedIn: () => void }) {
+function SignInForm({
+  tokenCommand,
+  desktopIpc,
+  autoSignInError,
+  onDesktopSignIn,
+  onSignedIn,
+}: {
+  tokenCommand: string;
+  desktopIpc: boolean;
+  autoSignInError: string;
+  onDesktopSignIn: () => void;
+  onSignedIn: () => void;
+}) {
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -195,6 +450,28 @@ function SignInForm({ tokenCommand, onSignedIn }: { tokenCommand: string; onSign
 
   return (
     <form onSubmit={submit} className="space-y-4">
+      {desktopIpc && (
+        <div className="space-y-2">
+          <Button type="button" className="w-full" onClick={onDesktopSignIn}>
+            <Sparkles size={15} />
+            Sign in automatically
+          </Button>
+          {autoSignInError && (
+            <p className="text-xs text-amber-400 leading-relaxed">{autoSignInError}</p>
+          )}
+          <div className="relative py-1">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-[var(--border)]" />
+            </div>
+            <div className="relative flex justify-center text-[11px] uppercase">
+              <span className="bg-[var(--card)] px-2 text-[var(--muted-foreground)]">
+                or paste admin token
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       <label className="block text-sm font-medium text-[var(--foreground)]" htmlFor="sld-token">
         Admin token
       </label>
@@ -204,7 +481,7 @@ function SignInForm({ tokenCommand, onSignedIn }: { tokenCommand: string; onSign
           id="sld-token"
           type="password"
           autoComplete="current-password"
-          autoFocus
+          autoFocus={!desktopIpc}
           value={token}
           onChange={(e) => setToken(e.target.value)}
           className="w-full h-10 pl-9 pr-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-sm text-[var(--foreground)] focus:outline-none focus:ring-2 focus:ring-[var(--ring)]"
@@ -212,7 +489,13 @@ function SignInForm({ tokenCommand, onSignedIn }: { tokenCommand: string; onSign
         />
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
-      <Button type="submit" className="w-full" loading={busy} disabled={!token.trim()}>
+      <Button
+        type="submit"
+        variant={desktopIpc ? "secondary" : "primary"}
+        className="w-full"
+        loading={busy}
+        disabled={!token.trim()}
+      >
         Sign in
       </Button>
       <div className="space-y-1.5 text-xs text-[var(--muted-foreground)] leading-relaxed">

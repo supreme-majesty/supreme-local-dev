@@ -143,7 +143,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: "macos-latest"
+          - platform: "macos-15-intel"
             args: "--target universal-apple-darwin"
           - platform: "ubuntu-22.04"
             args: ""
@@ -183,7 +183,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           # Those targets are typically added automatically by tauri-action but explicit is safe
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ startsWith(matrix.platform, 'macos-') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install dependencies (Ubuntu only)
         if: matrix.platform == 'ubuntu-22.04'
@@ -214,7 +214,7 @@ jobs:
 
   publish-release:
     name: Publish Release
-    needs: [build-daemon, build-ui]
+    needs: [build-daemon]
     runs-on: ubuntu-latest
     permissions:
       contents: write
