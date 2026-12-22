@@ -164,19 +164,20 @@ jobs:
           cache-dependency-path: sld-dashboard/package-lock.json
 
       - name: Sync version from tag
+        shell: bash
         run: |
-          VERSION=${{ github.ref_name }}
-          VERSION_CLEAN=${VERSION#v}
+          VERSION="${{ github.ref_name }}"
+          export VERSION_CLEAN="${VERSION#v}"
           echo "Syncing version to $VERSION_CLEAN"
-          
+
           # Update package.json version
-          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json')); p.version='$VERSION_CLEAN'; fs.writeFileSync('package.json', JSON.stringify(p, null, 2))"
-          
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json')); p.version=process.env.VERSION_CLEAN; fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n')"
+
           # Update tauri.conf.json version
-          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json')); p.version='$VERSION_CLEAN'; fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(p, null, 2))"
-          
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json')); p.version=process.env.VERSION_CLEAN; fs.writeFileSync('src-tauri/tauri.conf.json', JSON.stringify(p, null, 2) + '\n')"
+
           # Update Cargo.toml version
-          node -e "const fs=require('fs'); const c=fs.readFileSync('src-tauri/Cargo.toml', 'utf8'); fs.writeFileSync('src-tauri/Cargo.toml', c.replace(/^version = \".*\"/m, 'version = \"$VERSION_CLEAN\"'))"
+          node -e "const fs=require('fs'); const c=fs.readFileSync('src-tauri/Cargo.toml', 'utf8'); fs.writeFileSync('src-tauri/Cargo.toml', c.replace(/^version = \".*\"/m, 'version = \"' + process.env.VERSION_CLEAN + '\"'))"
 
       - name: Install Rust (Stable)
         uses: dtolnay/rust-toolchain@stable
