@@ -181,4 +181,3 @@ func (s *Server) ensureProjectEnvDB(ctx context.Context, root, projectName strin
 	fmt.Printf("[SLD] Normalized %s .env DB_DATABASE: %q -> %q\n", projectName, oldVal, newVal)
 	return true, oldVal, newVal, nil
 }
-

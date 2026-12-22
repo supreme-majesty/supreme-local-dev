@@ -487,7 +487,9 @@ func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 func (s *Server) doctor(ctx context.Context) []healthCheck {
 	env := s.opts.Env
 	var checks []healthCheck
-	add := func(name, status, msg string) { checks = append(checks, healthCheck{Name: name, Status: status, Message: msg}) }
+	add := func(name, status, msg string) {
+		checks = append(checks, healthCheck{Name: name, Status: status, Message: msg})
+	}
 	addFix := func(name, status, msg, action string) {
 		checks = append(checks, healthCheck{Name: name, Status: status, Message: msg, Fixable: true, FixAction: action})
 	}

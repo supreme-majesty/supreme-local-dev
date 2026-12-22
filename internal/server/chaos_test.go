@@ -108,7 +108,6 @@ func TestChaosSimulatorRouteFaultsAndProxy(t *testing.T) {
 	}
 }
 
-
 func TestChaosInitClearsStaleFileAndMatchesRouterPorts(t *testing.T) {
 	dataDir := t.TempDir()
 	stalePath := filepath.Join(dataDir, "traefik", chaosFileName)
@@ -126,14 +125,14 @@ func TestChaosInitClearsStaleFileAndMatchesRouterPorts(t *testing.T) {
 				Name:  "shop-web",
 				State: "running",
 				Labels: map[string]string{
-					"com.supreme.sld.project":                             "proj1",
-					"traefik.enable":                                      "true",
-					"traefik.http.routers.web.rule":                       "Host(`web.test`)",
-					"traefik.http.routers.web.service":                    "web-svc",
+					"com.supreme.sld.project":                                "proj1",
+					"traefik.enable":                                         "true",
+					"traefik.http.routers.web.rule":                          "Host(`web.test`)",
+					"traefik.http.routers.web.service":                       "web-svc",
 					"traefik.http.services.web-svc.loadbalancer.server.port": "8080",
-					"traefik.http.routers.ws.rule":                        "Host(`ws.test`)",
-					"traefik.http.routers.ws.service":                     "ws-svc",
-					"traefik.http.services.ws-svc.loadbalancer.server.port": "6001",
+					"traefik.http.routers.ws.rule":                           "Host(`ws.test`)",
+					"traefik.http.routers.ws.service":                        "ws-svc",
+					"traefik.http.services.ws-svc.loadbalancer.server.port":  "6001",
 				},
 			},
 		},

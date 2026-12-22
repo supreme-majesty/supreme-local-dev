@@ -56,4 +56,3 @@ func TestReadGitBranch(t *testing.T) {
 		t.Errorf("non-git got (%q, %v), want ('', false)", branch, detached)
 	}
 }
-

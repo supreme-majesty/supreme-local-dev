@@ -177,4 +177,3 @@ func TestRouterPortsAPI(t *testing.T) {
 		t.Errorf("rollback failed; ports = %d/%d, want 80/443", srv.opts.Env.HTTPPort(), srv.opts.Env.HTTPSPort())
 	}
 }
-

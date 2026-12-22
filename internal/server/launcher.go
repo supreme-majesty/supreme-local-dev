@@ -90,4 +90,3 @@ func (s *Server) handleLauncher(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 }
-

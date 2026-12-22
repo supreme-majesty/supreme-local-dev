@@ -185,4 +185,3 @@ func TestS3BrowserAPI(t *testing.T) {
 		t.Fatalf("delete object: %d %s", delRec.Code, delRec.Body.String())
 	}
 }
-

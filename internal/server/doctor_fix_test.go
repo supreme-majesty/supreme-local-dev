@@ -83,4 +83,3 @@ func TestDoctorFixTLSAndDiagnosticsBundle(t *testing.T) {
 		t.Fatalf("expected redacted=true, got %v", bundle["redacted"])
 	}
 }
-

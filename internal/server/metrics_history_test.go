@@ -99,4 +99,3 @@ func TestMetricsHistoryRingBufferAndAPI(t *testing.T) {
 		t.Fatalf("expected ring buffer capped at %d, got %d", metricsHistoryCap, len(snap.Samples))
 	}
 }
-

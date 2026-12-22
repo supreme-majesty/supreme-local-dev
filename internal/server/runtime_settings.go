@@ -644,4 +644,3 @@ func (s *Server) handlePutRuntime(w http.ResponseWriter, r *http.Request) {
 	jv, _ := job.Snapshot(0)
 	writeJSON(w, http.StatusAccepted, map[string]any{"apps": views, "job": jv})
 }
-

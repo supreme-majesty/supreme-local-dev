@@ -103,4 +103,3 @@ func TestEnvDiffSyncAndPluginInjection(t *testing.T) {
 		t.Errorf("unexpected .env after plugin injection:\n%s", rawEnv)
 	}
 }
-

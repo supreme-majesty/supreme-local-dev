@@ -69,4 +69,3 @@ func isHexSHA(s string) bool {
 	}
 	return true
 }
-

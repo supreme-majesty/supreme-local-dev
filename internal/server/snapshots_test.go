@@ -148,4 +148,3 @@ func TestTimeTravelSnapshotCaptureRestoreAndDelete(t *testing.T) {
 		t.Fatalf("delete snapshot status=%d body=%s", recDel.Code, recDel.Body.String())
 	}
 }
-

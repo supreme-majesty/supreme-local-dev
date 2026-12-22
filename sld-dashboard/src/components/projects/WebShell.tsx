@@ -873,29 +873,36 @@ export function WebShell({ project, compact = false, onOpenFileInDashboard }: Pr
   // Sync tabs when containers start/stop.
   useEffect(() => {
     if (runningContainers.length === 0) return;
-    setTabs((prev) => {
-      if (prev.length === 0 && defaultContainer) {
-        const initial: ShellTab = {
-          id: "tab-1",
-          label: serviceNameFor(defaultContainer),
-          container: defaultContainer,
-          sessionKey: 0,
-          connState: "connecting",
-        };
-        setActiveTabId(initial.id);
-        return [initial];
-      }
-      return prev.map((t) =>
-        runningContainers.some((c) => c.name === t.container)
-          ? t
-          : {
-              ...t,
-              container: defaultContainer,
-              label: serviceNameFor(defaultContainer),
-              sessionKey: t.sessionKey + 1,
-            },
-      );
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setTabs((prev) => {
+        if (prev.length === 0 && defaultContainer) {
+          const initial: ShellTab = {
+            id: "tab-1",
+            label: serviceNameFor(defaultContainer),
+            container: defaultContainer,
+            sessionKey: 0,
+            connState: "connecting",
+          };
+          setActiveTabId(initial.id);
+          return [initial];
+        }
+        return prev.map((t) =>
+          runningContainers.some((c) => c.name === t.container)
+            ? t
+            : {
+                ...t,
+                container: defaultContainer,
+                label: serviceNameFor(defaultContainer),
+                sessionKey: t.sessionKey + 1,
+              },
+        );
+      });
     });
+    return () => {
+      cancelled = true;
+    };
   }, [defaultContainer, runningContainers, serviceNameFor]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
@@ -996,17 +1003,24 @@ export function WebShell({ project, compact = false, onOpenFileInDashboard }: Pr
 
   // Re-run buffer search when searchQuery changes.
   useEffect(() => {
-    if (!searchOpen || !activeTab) {
-      setMatches([]);
-      setMatchIdx(0);
-      return;
-    }
-    const found = termRefs.current[activeTab.id]?.findMatches(searchQuery) ?? [];
-    setMatches(found);
-    setMatchIdx(found.length > 0 ? found.length - 1 : 0);
-    if (found.length > 0) {
-      termRefs.current[activeTab.id]?.highlightMatch(found[found.length - 1]);
-    }
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      if (!searchOpen || !activeTab) {
+        setMatches([]);
+        setMatchIdx(0);
+        return;
+      }
+      const found = termRefs.current[activeTab.id]?.findMatches(searchQuery) ?? [];
+      setMatches(found);
+      setMatchIdx(found.length > 0 ? found.length - 1 : 0);
+      if (found.length > 0) {
+        termRefs.current[activeTab.id]?.highlightMatch(found[found.length - 1]);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [searchQuery, searchOpen, activeTab]);
 
   const jumpMatch = (delta: number) => {

@@ -35,9 +35,9 @@ var (
 
 // FailedJobSource describes one discovered failed-job backend for a project.
 type FailedJobSource struct {
-	Kind      string `json:"kind"`      // sql | redis | rabbitmq
-	Ref       string `json:"ref"`       // container:db | container:key | vhost:queue
-	Label     string `json:"label"`     // human-friendly label
+	Kind      string `json:"kind"`  // sql | redis | rabbitmq
+	Ref       string `json:"ref"`   // container:db | container:key | vhost:queue
+	Label     string `json:"label"` // human-friendly label
 	Count     int    `json:"count"`
 	CanRetry  bool   `json:"can_retry"`
 	CanForget bool   `json:"can_forget"`
@@ -1065,4 +1065,3 @@ func (s *Server) execArtisanInContainer(ctx context.Context, root, containerName
 
 // Compile-time check that reconcile.ActualContainer stays imported if used in tests.
 var _ *reconcile.ActualContainer
-

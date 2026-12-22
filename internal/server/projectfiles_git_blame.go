@@ -138,4 +138,3 @@ func (s *Server) handleFileGitBlame(w http.ResponseWriter, r *http.Request) {
 		"lines":     lines,
 	})
 }
-

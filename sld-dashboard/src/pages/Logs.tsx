@@ -70,7 +70,8 @@ function levelOf(line: string): LogLevel {
   return "unknown";
 }
 
-const ANSI_RE = new RegExp("\\u001b\\[[0-9;]*[a-zA-Z]", "g");
+const ESC_CHAR = String.fromCharCode(27);
+const ANSI_RE = new RegExp(`${ESC_CHAR}\\[[0-9;]*[a-zA-Z]`, "g");
 
 function stripAnsi(s: string): string {
   return s.replace(ANSI_RE, "");

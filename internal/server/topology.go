@@ -22,7 +22,7 @@ import (
 // TopologyNode is one vertex in the live service dependency graph.
 type TopologyNode struct {
 	ID          string  `json:"id"`
-	Kind        string  `json:"kind"` // edge | app | worker | database | cache | mail | storage | plugin
+	Kind        string  `json:"kind"`  // edge | app | worker | database | cache | mail | storage | plugin
 	Layer       int     `json:"layer"` // 0=edge, 1=apps/workers, 2=data/infra
 	Label       string  `json:"label"`
 	Subtitle    string  `json:"subtitle,omitempty"`
@@ -643,4 +643,3 @@ func (s *Server) buildTopology(ctx context.Context) topologyResponse {
 		},
 	}
 }
-

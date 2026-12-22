@@ -41,10 +41,10 @@ paths:
                   format: email
 `
 	writeTree(t, ws, map[string]string{
-		"shop/.git/HEAD":        "x",
-		"shop/Dockerfile":       "FROM nginx:alpine\n",
-		"shop/index.html":       "ok",
-		"shop/.sld/config.yaml": "version: 2\nname: shop\napps:\n  web:\n    runtime: static\n    domain: shop.test\n",
+		"shop/.git/HEAD":         "x",
+		"shop/Dockerfile":        "FROM nginx:alpine\n",
+		"shop/index.html":        "ok",
+		"shop/.sld/config.yaml":  "version: 2\nname: shop\napps:\n  web:\n    runtime: static\n    domain: shop.test\n",
 		"shop/docs/openapi.yaml": specYAML,
 	})
 
@@ -106,7 +106,6 @@ paths:
 		t.Fatalf("expected live fallback discovery, got %+v", disc2)
 	}
 }
-
 
 func TestOpenAPIRefResolutionAndSwagger2Body(t *testing.T) {
 	// 1. OpenAPI 3 $ref to #/components/schemas/CreateItem

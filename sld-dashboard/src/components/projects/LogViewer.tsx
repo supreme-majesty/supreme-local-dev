@@ -47,8 +47,11 @@ export function LogViewer({ project, onClose }: Props) {
 
   useEffect(() => {
     const abort = new AbortController();
-    setText("");
-    setError("");
+    queueMicrotask(() => {
+      if (abort.signal.aborted) return;
+      setText("");
+      setError("");
+    });
     v2.logs(
       project.id,
       { target, tail: 300, follow, signal: abort.signal },

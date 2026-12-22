@@ -632,4 +632,3 @@ var wakePageTmpl = htmltmpl.Must(htmltmpl.New("wake").Parse(`<!doctype html>
 </body>
 </html>
 `))
-

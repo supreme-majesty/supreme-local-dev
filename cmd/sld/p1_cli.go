@@ -276,4 +276,3 @@ func init() {
 
 	rootCmd.AddCommand(mcpCmd, tracesCmd, sqlProfileCmd)
 }
-

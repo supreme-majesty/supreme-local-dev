@@ -40,14 +40,14 @@ type Options struct {
 
 // Server is the V2 control-plane API.
 type Server struct {
-	opts          Options
-	jobs          *Jobs
-	settings      *settingsStore
-	shareTunnels  *shareTunnelStore
-	usage         *usageCache // recent container stats samples
-	xrayReplayURL string      // optional test override for X-Ray replay target
-	mailpitURL    string      // optional test override for Mailpit API base URL
-	s3EndpointURL string      // optional test override for S3/MinIO endpoint URL
+	opts             Options
+	jobs             *Jobs
+	settings         *settingsStore
+	shareTunnels     *shareTunnelStore
+	usage            *usageCache        // recent container stats samples
+	xrayReplayURL    string             // optional test override for X-Ray replay target
+	mailpitURL       string             // optional test override for Mailpit API base URL
+	s3EndpointURL    string             // optional test override for S3/MinIO endpoint URL
 	meiliURL         string             // optional test override for Meilisearch endpoint URL
 	rabbitURL        string             // optional test override for RabbitMQ Management URL
 	soketiURL        string             // optional test override for Soketi endpoint URL
@@ -59,12 +59,12 @@ type Server struct {
 	wake             *autoWakeState     // Traefik fallback auto-wake state
 	chaos            *chaosState        // Traefik chaos fault/latency simulator state
 	mocks            *mockStore         // local Mock API routes + hit log
-	savedReqs     *savedRequestStore // saved API Lab / webhook requests
-	schedules     *scheduleStore     // scheduled maintenance & project tasks
-	profiles      *profileStore      // saved multi-project workspace profiles
-	alerts        *alertStore        // proactive activity & health notifications
-	metrics       *metricsHistory    // 30-min resource + HTTP latency ring buffer
-	otel          *otelStore         // OpenTelemetry local trace collector ring buffer
+	savedReqs        *savedRequestStore // saved API Lab / webhook requests
+	schedules        *scheduleStore     // scheduled maintenance & project tasks
+	profiles         *profileStore      // saved multi-project workspace profiles
+	alerts           *alertStore        // proactive activity & health notifications
+	metrics          *metricsHistory    // 30-min resource + HTTP latency ring buffer
+	otel             *otelStore         // OpenTelemetry local trace collector ring buffer
 
 	savedQueriesOnce sync.Once
 	savedQueries     *savedQueryStore

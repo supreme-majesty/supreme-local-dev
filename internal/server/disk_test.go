@@ -103,4 +103,3 @@ func TestDiskUsageAndSafePruneAPI(t *testing.T) {
 		t.Errorf("unexpected prune response: %s", rec.Body)
 	}
 }
-

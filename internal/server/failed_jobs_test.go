@@ -234,4 +234,3 @@ func TestDecodeBase64BestEffortHandlesMySQLWrappedEscapes(t *testing.T) {
 		t.Fatalf("wrapped base64 did not decode cleanly: got %q", got)
 	}
 }
-

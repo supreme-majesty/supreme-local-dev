@@ -445,4 +445,3 @@ func TestShareAccessGatePolicyAndNginxRendering(t *testing.T) {
 		t.Fatalf("secret leaked or has_basic_auth missing: %s", rec.Body)
 	}
 }
-

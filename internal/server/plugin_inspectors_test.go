@@ -97,7 +97,6 @@ func TestMeilisearchAndRabbitMQInspectors(t *testing.T) {
 	}
 }
 
-
 func TestSoketiInspectorOverviewAndTrigger(t *testing.T) {
 	var triggeredEvent string
 	var triggeredChannel string

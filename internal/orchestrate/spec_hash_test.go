@@ -34,4 +34,3 @@ func TestSpecHashChangesOnResourceLimits(t *testing.T) {
 		t.Fatal("specHash for zero limits must match base hash")
 	}
 }
-

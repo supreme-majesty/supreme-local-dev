@@ -513,4 +513,3 @@ func (s *Server) reconcileWorkersResponse(w http.ResponseWriter, id, root, projN
 	jv, _ := job.Snapshot(0)
 	writeJSON(w, http.StatusAccepted, map[string]any{"success": true, "job": jv})
 }
-

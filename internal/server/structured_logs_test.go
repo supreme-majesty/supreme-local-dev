@@ -116,4 +116,3 @@ func TestStructuredLogsParsingAndTruncate(t *testing.T) {
 		t.Fatalf("expected truncated log, still has %d bytes", len(after))
 	}
 }
-

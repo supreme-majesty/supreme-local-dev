@@ -47,4 +47,3 @@ func TestWildcardGuidesCrossPlatform(t *testing.T) {
 		t.Errorf("Linux guide did not reflect custom port: %+v", customByOS["linux"])
 	}
 }
-

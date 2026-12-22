@@ -68,4 +68,3 @@ func (s *Server) handleContainerTop(w http.ResponseWriter, r *http.Request) {
 		"count":     len(res.Processes),
 	})
 }
-

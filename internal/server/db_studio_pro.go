@@ -851,4 +851,3 @@ func (s *Server) handleDBSQLiteQuery(w http.ResponseWriter, r *http.Request) {
 		"duration_ms": time.Since(start).Milliseconds(),
 	})
 }
-

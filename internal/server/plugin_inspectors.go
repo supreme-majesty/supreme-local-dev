@@ -284,13 +284,13 @@ func (s *Server) handleRabbitOverview(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(ovRaw, &ov)
 
 	type rabbitQueue struct {
-		Name        string `json:"name"`
-		VHost       string `json:"vhost"`
-		State       string `json:"state"`
-		Messages    int    `json:"messages"`
-		Ready       int    `json:"messages_ready"`
-		Unacked     int    `json:"messages_unacknowledged"`
-		Consumers   int    `json:"consumers"`
+		Name      string `json:"name"`
+		VHost     string `json:"vhost"`
+		State     string `json:"state"`
+		Messages  int    `json:"messages"`
+		Ready     int    `json:"messages_ready"`
+		Unacked   int    `json:"messages_unacknowledged"`
+		Consumers int    `json:"consumers"`
 	}
 	var queues []rabbitQueue
 	if qRaw, qCode, qErr := s.doRabbit(r.Context(), http.MethodGet, "/api/queues", nil); qErr == nil && qCode < 300 {
@@ -394,4 +394,3 @@ func (s *Server) handleRabbitPurge(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"purged": true, "name": req.Name})
 }
-

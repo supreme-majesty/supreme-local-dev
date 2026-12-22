@@ -328,7 +328,6 @@ func (s *Server) handleMailDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"success": true})
 }
 
-
 // attachmentDisposition turns Mailpit's Content-Disposition (which may be
 // "inline") into "attachment", keeping the original file name when it has one.
 func attachmentDisposition(upstream, partID string) string {

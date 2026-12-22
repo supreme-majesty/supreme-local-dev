@@ -130,4 +130,3 @@ func TestSQLProfilerMySQLLiveProfileAndExplain(t *testing.T) {
 		t.Fatalf("expected safe general_log toggle around TRUNCATE, status=%d sql=%q", recReset.Code, seenResetSQL)
 	}
 }
-

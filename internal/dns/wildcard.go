@@ -213,4 +213,3 @@ func normalizeTLD(tld string) string {
 	}
 	return tld
 }
-

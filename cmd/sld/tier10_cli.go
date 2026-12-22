@@ -15,13 +15,13 @@ import (
 // --- sld team <export|validate|apply> ---
 
 var (
-	teamOutFile      string
-	teamDryRun       bool
-	teamNoPlugins    bool
-	teamNoClone      bool
-	teamNoEnv        bool
-	teamNoAutostart  bool
-	teamVaultKey     string
+	teamOutFile     string
+	teamDryRun      bool
+	teamNoPlugins   bool
+	teamNoClone     bool
+	teamNoEnv       bool
+	teamNoAutostart bool
+	teamVaultKey    string
 )
 
 var teamCmd = &cobra.Command{
@@ -377,4 +377,3 @@ func init() {
 
 	rootCmd.AddCommand(teamCmd, failedJobsCmd)
 }
-

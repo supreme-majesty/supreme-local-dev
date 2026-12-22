@@ -222,4 +222,3 @@ func TestShellSuggestionsAPI(t *testing.T) {
 		t.Errorf("interactiveShellBootstrap must not use unreadable green background (;42) in LS_COLORS")
 	}
 }
-

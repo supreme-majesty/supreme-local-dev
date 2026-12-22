@@ -117,7 +117,9 @@ func (st *mockStore) saveLocked() error {
 	for _, r := range st.routes {
 		list = append(list, cloneMockRoute(r))
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path || (list[i].Path == list[j].Path && list[i].Method < list[j].Method) })
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].Path < list[j].Path || (list[i].Path == list[j].Path && list[i].Method < list[j].Method)
+	})
 	raw, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
@@ -603,4 +605,3 @@ func (s *Server) handleClearMockHits(w http.ResponseWriter, r *http.Request) {
 	s.mocks.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"cleared": true})
 }
-

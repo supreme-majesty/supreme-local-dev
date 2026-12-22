@@ -888,12 +888,12 @@ func (s *Server) handleFilesGitGenerateCommitMessage(w http.ResponseWriter, r *h
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"message":  msg,
-		"subject":  subject,
-		"staged":   useStaged,
-		"files":    len(items),
-		"type":     commitType,
-		"scope":    scope,
+		"message": msg,
+		"subject": subject,
+		"staged":  useStaged,
+		"files":   len(items),
+		"type":    commitType,
+		"scope":   scope,
 	})
 }
 

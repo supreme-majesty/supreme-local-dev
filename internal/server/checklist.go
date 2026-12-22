@@ -264,4 +264,3 @@ func buildTeamChecklistMarkdown(projectName string, cfg *config.Config, plugins 
 	}
 	return b.String()
 }
-

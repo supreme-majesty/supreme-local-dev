@@ -37,9 +37,9 @@ type watchFileSig struct {
 }
 
 type watchSnapshot struct {
-	dirs    map[string]map[string]watchEntrySig
-	files   map[string]watchFileSig
-	gitSig  string
+	dirs   map[string]map[string]watchEntrySig
+	files  map[string]watchFileSig
+	gitSig string
 }
 
 type fileWatchDelta struct {
@@ -365,4 +365,3 @@ func (s *Server) handleWatchFiles(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 }
-

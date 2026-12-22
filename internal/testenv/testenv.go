@@ -408,4 +408,3 @@ func firstNonEmpty(vals ...string) string {
 	}
 	return ""
 }
-

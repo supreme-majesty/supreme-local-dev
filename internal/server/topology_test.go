@@ -68,4 +68,3 @@ func TestTopologyBuildsCrossProjectAndOtelEdges(t *testing.T) {
 		}
 	}
 }
-

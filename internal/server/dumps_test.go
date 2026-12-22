@@ -236,4 +236,3 @@ func TestRayProtocolIngestColorLabelAndPauseLocks(t *testing.T) {
 		t.Fatalf("GET /locks/root-lock-1 = %d: %s", rootPollRec.Code, rootPollRec.Body)
 	}
 }
-

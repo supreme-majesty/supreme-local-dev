@@ -636,4 +636,3 @@ func (s *Server) handleSQLProfilerExplain(w http.ResponseWriter, r *http.Request
 		"plan":     strings.TrimSpace(out),
 	})
 }
-

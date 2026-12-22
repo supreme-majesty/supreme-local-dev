@@ -199,4 +199,3 @@ func (e *DockerEngine) PruneSafe(ctx context.Context, opts PruneOptions) (*Prune
 
 	return res, nil
 }
-

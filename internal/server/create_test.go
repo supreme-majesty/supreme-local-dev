@@ -223,4 +223,3 @@ func TestCreateProjectCleansUpPartialFolderOnFailure(t *testing.T) {
 		t.Errorf("incomplete scaffold directory %s was not cleaned up after failure", partial)
 	}
 }
-

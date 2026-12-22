@@ -83,4 +83,3 @@ func TestAlertsDedupReadClearAndHealthWatcher(t *testing.T) {
 		t.Fatalf("expected 0 alerts after clear, got %d", len(resp3.Alerts))
 	}
 }
-

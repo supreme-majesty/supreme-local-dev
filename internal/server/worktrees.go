@@ -119,10 +119,10 @@ func (s *Server) handleListWorktrees(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := os.Stat(filepath.Join(p.Root, ".git")); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"supported":  false,
-			"reason":     "Not a Git repository",
-			"branches":   []string{},
-			"worktrees":  []WorktreePreviewView{},
+			"supported": false,
+			"reason":    "Not a Git repository",
+			"branches":  []string{},
+			"worktrees": []WorktreePreviewView{},
 		})
 		return
 	}
@@ -473,4 +473,3 @@ func (s *Server) handleDeleteWorktree(w http.ResponseWriter, r *http.Request) {
 	v, _ := job.Snapshot(0)
 	writeJSON(w, http.StatusAccepted, v)
 }
-

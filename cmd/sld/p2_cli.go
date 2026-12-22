@@ -263,4 +263,3 @@ func init() {
 
 	rootCmd.AddCommand(debugCmd, snapshotCmd, bugReportCmd)
 }
-

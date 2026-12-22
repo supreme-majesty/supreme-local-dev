@@ -350,4 +350,3 @@ func (s *Server) handleShareCapture(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"site": site, "capture": req.Enabled, "proxy_restarted": restarted})
 }
-

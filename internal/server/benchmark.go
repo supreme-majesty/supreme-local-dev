@@ -348,4 +348,3 @@ func buildLatencyHistogram(sorted []float64) []LatencyBucket {
 	}
 	return buckets
 }
-

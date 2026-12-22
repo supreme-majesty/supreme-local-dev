@@ -103,7 +103,6 @@ func TestMockServerCRUDMatchingAndTraefikRoute(t *testing.T) {
 	}
 }
 
-
 func TestMockDeterministicTieBreakingAndTLDSync(t *testing.T) {
 	dataDir := t.TempDir()
 	env := hostenv.Host(dataDir)

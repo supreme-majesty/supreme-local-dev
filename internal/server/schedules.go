@@ -48,13 +48,13 @@ type Schedule struct {
 // --- Zero-dependency 5-field cron evaluator ---
 
 type cronExpr struct {
-	min        [60]bool
-	hour       [24]bool
-	dom        [32]bool // 1..31
-	month      [13]bool // 1..12
-	dow        [7]bool  // 0=Sun..6=Sat
-	domWild    bool
-	dowWild    bool
+	min     [60]bool
+	hour    [24]bool
+	dom     [32]bool // 1..31
+	month   [13]bool // 1..12
+	dow     [7]bool  // 0=Sun..6=Sat
+	domWild bool
+	dowWild bool
 }
 
 func parseCron(spec string) (*cronExpr, error) {
@@ -746,4 +746,3 @@ func (s *Server) executeSchedule(ctx context.Context, sc Schedule) (string, erro
 		return "", fmt.Errorf("unsupported schedule kind %q", sc.Kind)
 	}
 }
-

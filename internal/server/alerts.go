@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	maxAlerts           = 100
-	alertDedupCooldown  = 5 * time.Minute
-	alertWatchInterval  = 45 * time.Second
+	maxAlerts          = 100
+	alertDedupCooldown = 5 * time.Minute
+	alertWatchInterval = 45 * time.Second
 )
 
 // Alert is a proactive notification surfaced in the dashboard Topbar bell.

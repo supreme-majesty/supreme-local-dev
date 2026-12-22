@@ -18,7 +18,7 @@ func TestSummarizeDiskUsageDeduplicatesImagesAndScopesContainers(t *testing.T) {
 		},
 		Containers: []*types.Container{
 			{State: "running", SizeRw: 100, Labels: map[string]string{LabelSLD: "true"}},
-			{State: "exited", SizeRw: 250, Labels: map[string]string{LabelSLD: "true"}},  // SLD stopped: reclaimable
+			{State: "exited", SizeRw: 250, Labels: map[string]string{LabelSLD: "true"}},   // SLD stopped: reclaimable
 			{State: "exited", SizeRw: 400, Labels: map[string]string{"other": "project"}}, // non-SLD: NOT reclaimable
 		},
 		Volumes: []*volume.Volume{
@@ -53,4 +53,3 @@ func TestSummarizeDiskUsageDeduplicatesImagesAndScopesContainers(t *testing.T) {
 		t.Errorf("Reclaimable = %d, want 900", got.Reclaimable)
 	}
 }
-

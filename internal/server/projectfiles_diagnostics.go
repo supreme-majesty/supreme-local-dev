@@ -257,4 +257,3 @@ func (s *Server) runContainerLint(ctx context.Context, root string, cmd []string
 	}
 	return combined, true
 }
-

@@ -350,4 +350,3 @@ func TestLiveReloadClientEventsAndPreview(t *testing.T) {
 		t.Fatal("timed out waiting for css event")
 	}
 }
-

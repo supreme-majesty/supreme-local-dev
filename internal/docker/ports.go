@@ -12,12 +12,12 @@ import (
 // PublishedPort describes one host-to-container published port binding on a
 // running Docker container.
 type PublishedPort struct {
-	HostIP        string `json:"host_ip"`
-	HostPort      uint16 `json:"host_port"`
-	ContainerPort uint16 `json:"container_port"`
-	Protocol      string `json:"protocol"`
-	Container     string `json:"container"`
-	Image         string `json:"image"`
+	HostIP         string `json:"host_ip"`
+	HostPort       uint16 `json:"host_port"`
+	ContainerPort  uint16 `json:"container_port"`
+	Protocol       string `json:"protocol"`
+	Container      string `json:"container"`
+	Image          string `json:"image"`
 	ProjectID      string `json:"project_id,omitempty"`
 	Project        string `json:"project,omitempty"`
 	Service        string `json:"service,omitempty"`
@@ -96,4 +96,3 @@ func (e *DockerEngine) PublishedPorts(ctx context.Context) ([]PublishedPort, err
 	})
 	return out, nil
 }
-

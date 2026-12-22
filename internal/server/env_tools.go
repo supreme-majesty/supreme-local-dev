@@ -304,4 +304,3 @@ func (s *Server) handleEnvInjectPlugin(w http.ResponseWriter, r *http.Request) {
 		"keys":   keys,
 	})
 }
-

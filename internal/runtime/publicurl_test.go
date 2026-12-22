@@ -85,13 +85,13 @@ func TestPublicURLEnv_InContainer(t *testing.T) {
 
 func TestViteAllowedHost(t *testing.T) {
 	cases := map[string]string{
-		"":                                            "",
-		"localhost":                                   "",
-		"shop.localhost":                              "",
-		"frontend.shop.localhost":                     "",
-		"gifec-it-asset-tracking-system.test":         ".test",
+		"":                                    "",
+		"localhost":                           "",
+		"shop.localhost":                      "",
+		"frontend.shop.localhost":             "",
+		"gifec-it-asset-tracking-system.test": ".test",
 		"frontend.gifec-it-asset-tracking-system.test": ".test",
-		"SHOP.DEV.":                                   ".dev",
+		"SHOP.DEV.": ".dev",
 	}
 	for in, want := range cases {
 		if got := ViteAllowedHost(in); got != want {

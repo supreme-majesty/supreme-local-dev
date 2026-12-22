@@ -38,4 +38,3 @@ func (e *DockerEngine) ContainerTop(ctx context.Context, containerID string) (Co
 		Processes: procs,
 	}, nil
 }
-

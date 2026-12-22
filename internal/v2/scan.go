@@ -19,7 +19,7 @@ type ScanResult struct {
 	Name     string
 	Domains  []string
 	Hosts    []string // every host the router serves for it (app domains, aliases, mail.<domain>)
-	Apps     string // summary, e.g. "web (php 8.3), api (python 3.13)"
+	Apps     string   // summary, e.g. "web (php 8.3), api (python 3.13)"
 	AppList  []AppInfo
 	TLS      bool
 	Status   string // "configured", "new", "written", "undetected"

@@ -112,7 +112,6 @@ func TestGitWorktreePreviewLifecycle(t *testing.T) {
 	}
 }
 
-
 func TestRewriteWorktreeConfigYAMLInjectsImplicitDomain(t *testing.T) {
 	raw := []byte("version: 2\napps:\n  web:\n    runtime: static\n")
 	out := string(rewriteWorktreeConfigYAML(raw, nil, "shop.test", "shop-feat-x", "feat-x.shop.test"))

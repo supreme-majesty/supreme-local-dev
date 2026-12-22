@@ -155,4 +155,3 @@ func init() {
 
 	rootCmd.AddCommand(topologyCmd, securityScanCmd)
 }
-

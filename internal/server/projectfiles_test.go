@@ -361,12 +361,12 @@ func q(s string) string {
 func TestProjectFilesOpsAndSearch(t *testing.T) {
 	ws := t.TempDir()
 	writeTree(t, ws, map[string]string{
-		"blog/.git/HEAD":              "ref: refs/heads/main\n",
-		"blog/index.html":             "<h1>Hello Supreme</h1>\n",
-		"blog/src/app.ts":             "export const greeting = 'Supreme Local Dev';\n",
-		"blog/logo.png":               "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
-		"blog/node_modules/pkg/a.js":  "export const greeting = 'ignored';\n",
-		"blog/.sld/config.yaml":       "version: 2\napps:\n  web: {runtime: static}\n",
+		"blog/.git/HEAD":             "ref: refs/heads/main\n",
+		"blog/index.html":            "<h1>Hello Supreme</h1>\n",
+		"blog/src/app.ts":            "export const greeting = 'Supreme Local Dev';\n",
+		"blog/logo.png":              "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+		"blog/node_modules/pkg/a.js": "export const greeting = 'ignored';\n",
+		"blog/.sld/config.yaml":      "version: 2\napps:\n  web: {runtime: static}\n",
 	})
 	call := classicServer(t, ws, nil)
 	id := projectID(t, call, "blog")

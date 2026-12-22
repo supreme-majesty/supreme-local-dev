@@ -98,4 +98,3 @@ func TestEnsureProjectEnvDBNormalizesOldAndNewProjects(t *testing.T) {
 		t.Fatalf("expected sqlite project untouched, got changed=%v err=%v", changed, err)
 	}
 }
-

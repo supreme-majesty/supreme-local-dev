@@ -56,4 +56,3 @@ func (s *Server) handleSystemPorts(w http.ResponseWriter, r *http.Request) {
 		"ports":     ports,
 	})
 }
-

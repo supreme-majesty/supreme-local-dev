@@ -62,4 +62,3 @@ func TestReplSnippetsCRUD(t *testing.T) {
 		t.Fatalf("DELETE snippet = %d: %s", delRec.Code, delRec.Body)
 	}
 }
-

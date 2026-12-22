@@ -11,9 +11,9 @@ import (
 )
 
 var (
-	nonAlphaNumericRegex    = regexp.MustCompile(`[^a-z0-9]+`)
-	multipleHyphensRegex    = regexp.MustCompile(`-+`)
-	multipleUnderscoresRe   = regexp.MustCompile(`_+`)
+	nonAlphaNumericRegex  = regexp.MustCompile(`[^a-z0-9]+`)
+	multipleHyphensRegex  = regexp.MustCompile(`-+`)
+	multipleUnderscoresRe = regexp.MustCompile(`_+`)
 )
 
 // Identity represents the deterministic identity of an SLD project.

@@ -466,4 +466,3 @@ func (s *Server) handleActivateProfile(w http.ResponseWriter, r *http.Request) {
 	view, _ := job.Snapshot(0)
 	writeJSON(w, http.StatusAccepted, view)
 }
-

@@ -99,4 +99,3 @@ func TestOtelIngestJSONAndGzipAndList(t *testing.T) {
 		t.Fatalf("unexpected trace summary: %+v", tr)
 	}
 }
-

@@ -321,11 +321,11 @@ func (s *Server) registerOtel(mux *http.ServeMux) {
 // --- OTLP/HTTP JSON decoding ---
 
 type otlpAnyValue struct {
-	StringValue *string        `json:"stringValue,omitempty"`
-	IntValue    any            `json:"intValue,omitempty"`
-	DoubleValue *float64       `json:"doubleValue,omitempty"`
-	BoolValue   *bool          `json:"boolValue,omitempty"`
-	ArrayValue  *otlpArrayVal  `json:"arrayValue,omitempty"`
+	StringValue *string       `json:"stringValue,omitempty"`
+	IntValue    any           `json:"intValue,omitempty"`
+	DoubleValue *float64      `json:"doubleValue,omitempty"`
+	BoolValue   *bool         `json:"boolValue,omitempty"`
+	ArrayValue  *otlpArrayVal `json:"arrayValue,omitempty"`
 }
 
 type otlpArrayVal struct {
@@ -667,4 +667,3 @@ func (s *Server) handleSampleOtelTrace(w http.ResponseWriter, r *http.Request) {
 	s.otel.ingestSpans(spans)
 	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "trace_id": traceID})
 }
-

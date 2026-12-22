@@ -140,4 +140,3 @@ func TestSchedulesCRUDAndExecution(t *testing.T) {
 		t.Fatalf("expected 0 schedules, got %d", len(list))
 	}
 }
-

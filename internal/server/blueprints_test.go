@@ -91,4 +91,3 @@ func TestBlueprintsSaveListInstantiateAndDelete(t *testing.T) {
 		t.Fatalf("DELETE blueprint = %d: %s", rec.Code, rec.Body)
 	}
 }
-

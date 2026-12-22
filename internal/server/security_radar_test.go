@@ -84,4 +84,3 @@ func TestSecurityRadarImageEOLAndPackagistFiltering(t *testing.T) {
 		t.Fatalf("expected phpunit/phpunit parsed (and platform 'php' skipped), got %+v", deps)
 	}
 }
-

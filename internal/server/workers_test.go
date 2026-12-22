@@ -19,10 +19,10 @@ import (
 func TestWorkersSuggestionsCRUDAndPlanning(t *testing.T) {
 	ws := t.TempDir()
 	writeTree(t, ws, map[string]string{
-		"shop/.git/HEAD":      "x",
-		"shop/Dockerfile":     "FROM php:8.3-fpm\n",
-		"shop/artisan":        "#!/usr/bin/env php\n",
-		"shop/composer.json":  `{"require":{"laravel/horizon":"^5.0","laravel/reverb":"^1.0"}}`,
+		"shop/.git/HEAD":        "x",
+		"shop/Dockerfile":       "FROM php:8.3-fpm\n",
+		"shop/artisan":          "#!/usr/bin/env php\n",
+		"shop/composer.json":    `{"require":{"laravel/horizon":"^5.0","laravel/reverb":"^1.0"}}`,
 		"shop/.sld/config.yaml": "# Keep comment\nversion: 2\nname: shop\napps:\n  web:\n    runtime: php\n    version: \"8.3\"\n    web_root: public\n",
 	})
 	env := hostenv.Host(t.TempDir())
@@ -124,16 +124,15 @@ func TestWorkersSuggestionsCRUDAndPlanning(t *testing.T) {
 	}
 }
 
-
 func TestWorkersRejectedOnV1Config(t *testing.T) {
 	ws := t.TempDir()
 	v1 := "version: 1\nname: legacy\nruntime:\n  php: \"8.3\"\n  web_root: public\n"
 	writeTree(t, ws, map[string]string{
-		"legacy/.git/HEAD":          "x",
-		"legacy/Dockerfile":         "FROM php:8.3-fpm\n",
-		"legacy/artisan":            "#!/usr/bin/env php\n",
-		"legacy/composer.json":      `{"require":{"laravel/framework":"^11.0"}}`,
-		"legacy/.sld/config.yaml":   v1,
+		"legacy/.git/HEAD":        "x",
+		"legacy/Dockerfile":       "FROM php:8.3-fpm\n",
+		"legacy/artisan":          "#!/usr/bin/env php\n",
+		"legacy/composer.json":    `{"require":{"laravel/framework":"^11.0"}}`,
+		"legacy/.sld/config.yaml": v1,
 	})
 	env := hostenv.Host(t.TempDir())
 	projRoot := filepath.Join(ws, "legacy")

@@ -79,4 +79,3 @@ func TestWorkspaceProfilesCRUDAndCapture(t *testing.T) {
 		t.Fatalf("delete profile: %d %s", delRec.Code, delRec.Body.String())
 	}
 }
-

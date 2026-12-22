@@ -144,8 +144,8 @@ func TestPluginsComposeStackHostAndHTTPSSoketiEnv(t *testing.T) {
 			composeProjectLabel: "sld", composeServiceLabel: "redis",
 		}},
 		{ID: "s1", Name: "sld-plugin-soketi", Image: "quay.io/soketi/soketi:1.6-16-debian", State: "running", Labels: map[string]string{
-			pluginLabel:                                 "soketi",
-			"traefik.enable":                            "true",
+			pluginLabel:      "soketi",
+			"traefik.enable": "true",
 			"traefik.http.routers.sld-plugin-soketi-secure.tls": "true",
 		}},
 	}

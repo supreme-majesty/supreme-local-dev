@@ -285,7 +285,6 @@ func TestProjectBundleImportRejectsPathTraversal(t *testing.T) {
 	}
 }
 
-
 func TestProjectBundleImportValidatesSchedulesAndSynthesizesDBMeta(t *testing.T) {
 	srv, mux, projID, _ := setupBundleTestServer(t)
 

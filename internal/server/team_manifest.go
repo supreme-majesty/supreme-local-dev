@@ -1001,4 +1001,3 @@ func seedMissingEnvDefaults(root string, defaults map[string]string) (int, error
 	}
 	return added, nil
 }
-

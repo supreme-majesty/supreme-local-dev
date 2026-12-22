@@ -106,4 +106,3 @@ func TestEnvVaultSealUnsealAndDelete(t *testing.T) {
 		t.Fatalf("delete vault status=%d body=%s", recDel.Code, recDel.Body.String())
 	}
 }
-

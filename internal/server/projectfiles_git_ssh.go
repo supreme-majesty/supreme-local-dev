@@ -262,4 +262,3 @@ func (s *Server) gitSSHCommand() string {
 		strings.ReplaceAll(knownHosts, "'", "'\\''"),
 	)
 }
-

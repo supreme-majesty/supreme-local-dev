@@ -35,14 +35,14 @@ type MetricsSample struct {
 
 // MetricsSummary aggregates the current 30-minute window.
 type MetricsSummary struct {
-	AvgCPUPercent float64 `json:"avg_cpu_percent"`
+	AvgCPUPercent  float64 `json:"avg_cpu_percent"`
 	PeakCPUPercent float64 `json:"peak_cpu_percent"`
-	PeakMemBytes  uint64  `json:"peak_mem_bytes"`
-	TotalRequests int     `json:"total_requests"`
-	TotalErrors   int     `json:"total_errors"`
-	ErrorRate     float64 `json:"error_rate"`
-	P95Ms         float64 `json:"p95_ms"`
-	LatestRunning int     `json:"latest_running"`
+	PeakMemBytes   uint64  `json:"peak_mem_bytes"`
+	TotalRequests  int     `json:"total_requests"`
+	TotalErrors    int     `json:"total_errors"`
+	ErrorRate      float64 `json:"error_rate"`
+	P95Ms          float64 `json:"p95_ms"`
+	LatestRunning  int     `json:"latest_running"`
 }
 
 // MetricsHistoryResponse is returned by GET /api/v2/metrics/history.
@@ -296,4 +296,3 @@ func parseLatencyMs(secondsStr string) float64 {
 	}
 	return sec * 1000
 }
-

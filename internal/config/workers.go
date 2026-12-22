@@ -139,4 +139,3 @@ func validateWorkers(cfg *Config, fail func(string, ...any)) {
 		}
 	}
 }
-

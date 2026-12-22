@@ -56,13 +56,19 @@ export function JobConsole({ jobId, title, onClose, onFinished }: Props) {
   const [progress, setProgress] = useState<JobProgress | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const finished = useRef(onFinished);
-  finished.current = onFinished;
+  useEffect(() => {
+    finished.current = onFinished;
+  }, [onFinished]);
 
   useEffect(() => {
-    setOutput("");
-    setJob(null);
-    setProgress(null);
-    return v2.followJob(
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setOutput("");
+      setJob(null);
+      setProgress(null);
+    });
+    const stop = v2.followJob(
       jobId,
       (text) => setOutput((prev) => prev + text),
       (done) => {
@@ -72,6 +78,10 @@ export function JobConsole({ jobId, title, onClose, onFinished }: Props) {
       },
       setProgress,
     );
+    return () => {
+      cancelled = true;
+      stop();
+    };
   }, [jobId]);
 
   useEffect(() => {

@@ -189,4 +189,3 @@ func TestAPILabSavedRequestsAndSignedReplay(t *testing.T) {
 		t.Fatalf("expected 0 items after delete, got %d", len(items2))
 	}
 }
-

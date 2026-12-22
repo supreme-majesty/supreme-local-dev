@@ -72,4 +72,3 @@ func TestProjectChecklistAPI(t *testing.T) {
 		t.Errorf("unexpected markdown:\n%s", got.Markdown)
 	}
 }
-

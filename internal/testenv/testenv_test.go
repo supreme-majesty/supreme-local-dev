@@ -129,4 +129,3 @@ func TestWrapShellCommand(t *testing.T) {
 		t.Fatalf("non-test shell cmd modified: %q", cmd3)
 	}
 }
-

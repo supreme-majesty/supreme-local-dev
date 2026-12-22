@@ -112,4 +112,3 @@ func TestSwitchTLDRewritesConfigsAndRollsBack(t *testing.T) {
 		t.Fatalf("DefaultTLD = %q, want localhost", config.DefaultTLD())
 	}
 }
-

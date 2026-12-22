@@ -292,4 +292,3 @@ func (s *Server) handleDoctorDiagnostics(w http.ResponseWriter, r *http.Request)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(bundle)
 }
-

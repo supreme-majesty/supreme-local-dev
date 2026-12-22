@@ -65,4 +65,3 @@ func TestXRayBenchmarkSSRFGuardAndStats(t *testing.T) {
 		t.Fatalf("expected positive RPS and histogram, got %+v", res)
 	}
 }
-

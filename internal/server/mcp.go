@@ -824,4 +824,3 @@ func (s *Server) mcpSystemHealth(ctx context.Context) (map[string]any, error) {
 		"mock_routes":      mockCount,
 	}, nil
 }
-

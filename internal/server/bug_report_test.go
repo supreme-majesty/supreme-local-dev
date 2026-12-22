@@ -126,4 +126,3 @@ func TestRedactSecretsInText(t *testing.T) {
 		}
 	}
 }
-

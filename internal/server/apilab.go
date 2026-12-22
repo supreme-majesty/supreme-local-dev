@@ -360,4 +360,3 @@ func (s *Server) handleWebhookSign(w http.ResponseWriter, r *http.Request) {
 		"value":  val,
 	})
 }
-

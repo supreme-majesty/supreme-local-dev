@@ -133,4 +133,3 @@ func TestValidateReadOnlySQL(t *testing.T) {
 		}
 	}
 }
-

@@ -227,4 +227,3 @@ func rewriteConfigTLD(data []byte, oldTLD, newTLD string) ([]byte, bool, error) 
 	_ = enc.Close()
 	return buf.Bytes(), true, nil
 }
-

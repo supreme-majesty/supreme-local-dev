@@ -284,4 +284,3 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	case <-ctx.Done():
 	}
 }
-

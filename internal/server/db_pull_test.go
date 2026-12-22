@@ -134,4 +134,3 @@ func TestDBPullAPIValidation(t *testing.T) {
 		t.Fatalf("expected 400 for invalid strategy, got %d: %s", rec2.Code, rec2.Body.String())
 	}
 }
-

@@ -945,4 +945,3 @@ func fetchPostgresSchemaDDL(ctx context.Context, dsn *parsedStagingDSN, truncate
 	cmd.Env = env
 	return cmd.Output()
 }
-

@@ -647,4 +647,3 @@ func (s *Server) queryOSVBatch(ctx context.Context, deps []parsedDep) ([]Securit
 	}
 	return out, ""
 }
-

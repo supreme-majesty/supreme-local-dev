@@ -19,9 +19,10 @@ import (
 
 // TestEndToEndControlPlaneLifecycle exercises a live authenticated HTTP server
 // across core & Tier 7-10 endpoints in a single continuous user journey:
-//   auth gating → system & projects → env profiles → local mocks + live dispatch
-//   → chaos rules → portable backup bundle → team manifest export/validate/apply
-//   → failed jobs viewer.
+//
+//	auth gating → system & projects → env profiles → local mocks + live dispatch
+//	→ chaos rules → portable backup bundle → team manifest export/validate/apply
+//	→ failed jobs viewer.
 func TestEndToEndControlPlaneLifecycle(t *testing.T) {
 	srv, ws, fe := newTestServer(t)
 
@@ -57,9 +58,9 @@ func TestEndToEndControlPlaneLifecycle(t *testing.T) {
 				Image:   "nginx:alpine",
 				State:   "running",
 				Labels: map[string]string{
-					docker.LabelProject:                                ident.ID,
-					"traefik.enable":                                   "true",
-					"traefik.http.routers.e2e-web.rule":                "Host(`acme-api.localhost`)",
+					docker.LabelProject:                 ident.ID,
+					"traefik.enable":                    "true",
+					"traefik.http.routers.e2e-web.rule": "Host(`acme-api.localhost`)",
 					"traefik.http.services.e2e-web.loadbalancer.server.port": "80",
 				},
 			},
@@ -449,4 +450,3 @@ func TestEndToEndControlPlaneLifecycle(t *testing.T) {
 		t.Fatalf("share access gate status=%d body=%s", resp.StatusCode, raw)
 	}
 }
-

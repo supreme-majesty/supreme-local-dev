@@ -336,4 +336,3 @@ func init() {
 
 	rootCmd.AddCommand(vaultCmd, dbPullCmd)
 }
-

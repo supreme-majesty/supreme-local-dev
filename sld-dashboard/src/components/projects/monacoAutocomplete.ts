@@ -46,13 +46,28 @@ function stripScriptExt(p: string): string {
   return p.replace(/\.(?:ts|tsx|js|jsx|mjs|cjs)$/, "");
 }
 
+interface MonacoPosition {
+  lineNumber: number;
+  column: number;
+}
+
+interface MonacoTextModel {
+  uri: { path: string };
+  getLineContent(lineNumber: number): string;
+  getWordUntilPosition(position: MonacoPosition): {
+    word: string;
+    startColumn: number;
+    endColumn: number;
+  };
+}
+
 function registerDynamicProjectProviders(monaco: Monaco) {
   const codeLangs = ["javascript", "typescript", "php", "ruby", "python", "html", "ini"];
 
   for (const lang of codeLangs) {
     monaco.languages.registerCompletionItemProvider(lang, {
       triggerCharacters: ["'", '"', ".", "/", "@"],
-      provideCompletionItems(model: any, position: any) {
+      provideCompletionItems(model: MonacoTextModel, position: MonacoPosition) {
         const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
         const suggestions: {
           label: string;
@@ -406,7 +421,7 @@ function registerSpecProvider(
   for (const lang of languages) {
     monaco.languages.registerCompletionItemProvider(lang, {
       triggerCharacters,
-      provideCompletionItems(model: any, position: any) {
+      provideCompletionItems(model: MonacoTextModel, position: MonacoPosition) {
         const word = model.getWordUntilPosition(position);
         const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
         // Include leading @ / $ / < for Blade/PHP/ERB directive triggers
@@ -444,7 +459,7 @@ function registerTailwindProvider(monaco: Monaco) {
   for (const lang of langs) {
     monaco.languages.registerCompletionItemProvider(lang, {
       triggerCharacters: ['"', "'", " ", ":", "-"],
-      provideCompletionItems(model: any, position: any) {
+      provideCompletionItems(model: MonacoTextModel, position: MonacoPosition) {
         const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
         // Only activate inside class="..." or className="..."
         if (!/(?:class|className)\s*=\s*["'][^"']*$/.test(linePrefix)) {

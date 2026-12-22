@@ -9,12 +9,12 @@ import (
 
 func TestFormatHumanBytes(t *testing.T) {
 	cases := map[int64]string{
-		0:            "0 B",
-		512:          "512 B",
-		1536:         "1.5 KB",
-		50 << 20:     "50.0 MB",
-		2 << 30:      "2.0 GB",
-		250 << 20:    "250 MB",
+		0:         "0 B",
+		512:       "512 B",
+		1536:      "1.5 KB",
+		50 << 20:  "50.0 MB",
+		2 << 30:   "2.0 GB",
+		250 << 20: "250 MB",
 	}
 	for in, want := range cases {
 		if got := formatHumanBytes(in); got != want {
@@ -95,7 +95,6 @@ func TestTier6CLICommands(t *testing.T) {
 		t.Fatalf("expected all endpoints hit: wake=%t ports=%t sched=%t profile=%t", hitWake, hitPorts, hitSched, hitProfile)
 	}
 }
-
 
 func TestTier7CLICommands(t *testing.T) {
 	var hitUninstall, hitBench, hitChaosOn, hitChaosOff, hitExport, hitImport bool

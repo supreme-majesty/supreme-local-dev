@@ -153,4 +153,3 @@ func TestMailProxyEndpoints(t *testing.T) {
 		t.Fatalf("unavailable summary = %d: %s", rec.Code, rec.Body)
 	}
 }
-

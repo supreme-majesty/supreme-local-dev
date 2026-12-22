@@ -146,4 +146,3 @@ apps:
 		t.Fatalf("expected debug_mode: profile in config:\n%s", raw)
 	}
 }
-

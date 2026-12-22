@@ -20,31 +20,31 @@ import (
 )
 
 const (
-	maxUploadFileSize   = 25 << 20 // 25 MiB per uploaded file
-	maxUploadRequest    = 32 << 20 // 32 MiB multipart request cap
-	maxRawPreviewSize   = 50 << 20 // 50 MiB raw/download streaming cap
-	maxSearchFileSize   = 1 << 20  // 1 MiB per file when searching file contents
-	maxNameSearchHits   = 120
-	maxContentHits      = 200
-	maxContentHitFiles  = 50
-	maxSearchWalkFiles  = 25000
+	maxUploadFileSize  = 25 << 20 // 25 MiB per uploaded file
+	maxUploadRequest   = 32 << 20 // 32 MiB multipart request cap
+	maxRawPreviewSize  = 50 << 20 // 50 MiB raw/download streaming cap
+	maxSearchFileSize  = 1 << 20  // 1 MiB per file when searching file contents
+	maxNameSearchHits  = 120
+	maxContentHits     = 200
+	maxContentHitFiles = 50
+	maxSearchWalkFiles = 25000
 )
 
 var searchSkipDirs = map[string]bool{
-	".git":        true,
+	".git":         true,
 	"node_modules": true,
-	"vendor":      true,
-	".next":       true,
-	".nuxt":       true,
-	"dist":        true,
-	"build":       true,
-	"coverage":    true,
-	"__pycache__": true,
-	".venv":       true,
-	"venv":        true,
-	".cache":      true,
-	".idea":       true,
-	".vscode":     true,
+	"vendor":       true,
+	".next":        true,
+	".nuxt":        true,
+	"dist":         true,
+	"build":        true,
+	"coverage":     true,
+	"__pycache__":  true,
+	".venv":        true,
+	"venv":         true,
+	".cache":       true,
+	".idea":        true,
+	".vscode":      true,
 }
 
 func isGitProtectedPath(rel string) bool {
@@ -875,4 +875,3 @@ func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 		"is_new":   false,
 	})
 }
-

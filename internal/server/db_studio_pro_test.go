@@ -15,10 +15,10 @@ import (
 func TestBuildStagedTransactionSQL(t *testing.T) {
 	ops := []stagedEditOp{
 		{
-			Op:     "update",
-			Table:  "users",
-			Set:    map[string]any{"name": "O'Brien", "active": true},
-			Where:  map[string]any{"id": 42},
+			Op:    "update",
+			Table: "users",
+			Set:   map[string]any{"name": "O'Brien", "active": true},
+			Where: map[string]any{"id": 42},
 		},
 		{
 			Op:     "insert",
@@ -223,4 +223,3 @@ func TestSavedQueriesAndSQLiteListing(t *testing.T) {
 		t.Fatalf("DELETE saved query = %d: %s", delRec.Code, delRec.Body)
 	}
 }
-

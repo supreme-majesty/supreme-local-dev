@@ -416,4 +416,3 @@ func (s *Server) handleCompareEnv(w http.ResponseWriter, r *http.Request) {
 		"rows":    rows,
 	})
 }
-

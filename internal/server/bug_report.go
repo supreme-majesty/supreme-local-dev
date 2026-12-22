@@ -436,4 +436,3 @@ func renderBugReportHTML(report BugReportBundle) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
-
