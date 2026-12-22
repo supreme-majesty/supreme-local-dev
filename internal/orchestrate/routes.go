@@ -315,6 +315,14 @@ func (o *Orchestrator) phpPerfMounts(debugActive bool) ([]reconcile.Mount, error
 	if err != nil {
 		return nil, err
 	}
+	// Docker Engine on Linux rejects single-file Subpath mounts inside named
+	// volumes ("open .../safe-mount...: not a directory"). SLD's PHP images
+	// already bake 90-sld-opcache.ini, zz-sld-pool.conf, and dynamic Xdebug
+	// toggling controlled via the OPCACHE_*, PHP_FPM_PM_*, and XDEBUG_MODE env
+	// vars, so skip individual file mounts when DataDir is a named volume.
+	if opcacheMount.Type == reconcile.MountTypeVolume {
+		return nil, nil
+	}
 	fpmMount, err := o.env.MountFor(fpmPath, "/usr/local/etc/php-fpm.d/zz-sld-pool.conf", true)
 	if err != nil {
 		return nil, err

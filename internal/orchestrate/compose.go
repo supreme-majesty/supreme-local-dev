@@ -134,10 +134,14 @@ func (o *Orchestrator) upComposeStack(ctx context.Context, spec *ProjectSpec, st
 		return fmt.Errorf("failed to write compose override: %w", err)
 	}
 
+	// Create containers first without starting them, attach routed services to
+	// GlobalNetwork (with no service-name aliases), and then start them so
+	// Traefik's container-start watcher immediately sees the GlobalNetwork IP
+	// instead of caching an unreachable private bridge IP.
 	errOut.Reset()
-	if err := o.runCompose(ctx, spec, stack, name, []string{"up", "-d"}, out, io.MultiWriter(out, &errOut)); err != nil {
+	if err := o.runCompose(ctx, spec, stack, name, []string{"up", "--no-start"}, out, io.MultiWriter(out, &errOut)); err != nil {
 		if !isMissingNetwork(errors.New(errOut.String())) {
-			return fmt.Errorf("docker compose up failed for %s: %w\n%s", stack.Dir, err, tail(errOut.String()))
+			return fmt.Errorf("docker compose up --no-start failed for %s: %w\n%s", stack.Dir, err, tail(errOut.String()))
 		}
 		// Containers that still point at a removed network (e.g. after
 		// `docker network prune` while the stack was stopped) cannot start,
@@ -145,9 +149,16 @@ func (o *Orchestrator) upComposeStack(ctx context.Context, spec *ProjectSpec, st
 		// named and anonymous volumes.
 		fmt.Fprintln(out, "[SLD] Some containers point at a network that no longer exists; recreating them...")
 		errOut.Reset()
-		if err := o.runCompose(ctx, spec, stack, name, []string{"up", "-d", "--force-recreate"}, out, io.MultiWriter(out, &errOut)); err != nil {
-			return fmt.Errorf("docker compose up failed for %s: %w\n%s", stack.Dir, err, tail(errOut.String()))
+		if err := o.runCompose(ctx, spec, stack, name, []string{"up", "--no-start", "--force-recreate"}, out, io.MultiWriter(out, &errOut)); err != nil {
+			return fmt.Errorf("docker compose up --no-start failed for %s: %w\n%s", stack.Dir, err, tail(errOut.String()))
 		}
+	}
+	if err := o.connectComposeRoutes(ctx, spec, stack, resolved.Name); err != nil {
+		return err
+	}
+	errOut.Reset()
+	if err := o.runCompose(ctx, spec, stack, name, []string{"up", "-d", "--no-recreate"}, out, io.MultiWriter(out, &errOut)); err != nil {
+		return fmt.Errorf("docker compose up failed for %s: %w\n%s", stack.Dir, err, tail(errOut.String()))
 	}
 	return o.connectComposeRoutes(ctx, spec, stack, resolved.Name)
 }

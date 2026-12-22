@@ -54,7 +54,7 @@ cleanup() {
   docker volume rm -f "$DATA" >/dev/null 2>&1 || true
   docker volume rm -f e2e-compose-backend_default >/dev/null 2>&1 || true
   docker network rm zz-e2e-alias-a e2e-alias-b_default >/dev/null 2>&1 || true
-  [ -n "${WORKSPACE:-}" ] && rm -rf "$WORKSPACE"
+  [ -n "${WORKSPACE:-}" ] && rm -rf "$WORKSPACE" 2>/dev/null || true
 }
 trap cleanup EXIT
 
