@@ -343,6 +343,16 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 			http.Error(w, "host not allowed (set SLD_ALLOWED_HOSTS to add it)", http.StatusForbidden)
 			return
 		}
+		if r.URL.Path == "/api/health" {
+			if origin := r.Header.Get("Origin"); origin == "http://tauri.localhost" || origin == "https://tauri.localhost" || origin == "tauri://localhost" {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+		}
 		if publicPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
