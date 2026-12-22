@@ -73,10 +73,12 @@ export function Sidebar() {
         )}
       >
         {!sidebarCollapsed && (
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center flex-shrink-0">
-              <span className="text-white font-bold text-sm">S</span>
-            </div>
+          <div className="flex items-center gap-2.5">
+            <img
+              src="/sld-logo.png"
+              alt="Supreme Local Dev"
+              className="w-8 h-8 rounded-lg flex-shrink-0 select-none shadow-sm"
+            />
             <span className="font-semibold text-sm truncate animate-fade-in">
               Supreme Local Dev
             </span>

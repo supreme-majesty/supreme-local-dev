@@ -115,9 +115,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
     <div className="min-h-screen bg-[var(--background)] flex items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-sm">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center">
-            <span className="text-white font-bold">S</span>
-          </div>
+          <img
+            src="/sld-logo.png"
+            alt="Supreme Local Dev"
+            className="w-10 h-10 rounded-xl flex-shrink-0 select-none shadow-md"
+          />
           <div>
             <h1 className="text-lg font-semibold text-[var(--foreground)]">Supreme Local Dev</h1>
             <p className="text-xs text-[var(--muted-foreground)]">Sign in to manage your projects</p>

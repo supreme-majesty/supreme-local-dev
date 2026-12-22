@@ -1,4 +1,8 @@
-# Supreme Local Dev (SLD) 🚀
+<p align="center">
+  <img src="docs/assets/sld-logo.png" alt="Supreme Local Dev Logo" width="128" height="128" />
+</p>
+
+<h1 align="center">Supreme Local Dev (SLD)</h1>
 
 **A local development control plane that runs as one Docker container.** Point it at your projects folder and manage every project from a dashboard: each one gets a `*.localhost` domain, the right runtime, its databases, logs and HTTPS — on Windows, macOS and Linux, with nothing installed on your machine except Docker.
 
