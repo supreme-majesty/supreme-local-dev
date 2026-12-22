@@ -104,6 +104,9 @@ log "Preparing workspace"
 WORKSPACE="$(mktemp -d)"
 cp -r "$ROOT/test/e2e/fixtures/." "$WORKSPACE/"
 for dir in "$WORKSPACE"/*/; do mkdir -p "$dir.git" && echo "ref: refs/heads/main" >"$dir.git/HEAD"; done
+# mktemp -d creates 0700 owned by the host user, while the SLD container runs
+# as non-root UID 10001; make the temporary fixture workspace traversable/writable.
+chmod -R a+rwX "$WORKSPACE"
 # name|domain|marker|seconds to wait for the first response (default 60)
 CASES=(
   "e2e-static|e2e-static.localhost|E2E-STATIC-OK"
