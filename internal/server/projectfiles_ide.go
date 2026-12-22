@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
@@ -369,12 +370,73 @@ func runContainerFormatter(ctx context.Context, execer docker.Executor, containe
 
 // ---- Git Stage / Unstage / Discard / Commit ----
 
-func runFilesGit(ctx context.Context, root string, args ...string) ([]byte, error) {
+var (
+	filesGitLocksMu sync.Mutex
+	filesGitLocks   = map[string]*sync.Mutex{}
+)
+
+func filesGitRepoMutex(root string) *sync.Mutex {
+	key := filepath.Clean(root)
+	filesGitLocksMu.Lock()
+	defer filesGitLocksMu.Unlock()
+	mu, ok := filesGitLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		filesGitLocks[key] = mu
+	}
+	return mu
+}
+
+func isGitIndexLockContention(out []byte) bool {
+	s := strings.ToLower(string(out))
+	return strings.Contains(s, ".lock") &&
+		(strings.Contains(s, "file exists") || strings.Contains(s, "unable to create"))
+}
+
+// runFilesGitReadOnly runs read-only git commands without acquiring optional
+// index locks (so polling status/diff never blocks stage/unstage/commit).
+func runFilesGitReadOnly(ctx context.Context, root string, args ...string) ([]byte, error) {
 	gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	fullArgs := append([]string{"-c", "safe.directory=*", "-C", root}, args...)
+	fullArgs := append([]string{"--no-optional-locks", "-c", "safe.directory=*", "-C", root}, args...)
 	cmd := exec.CommandContext(gctx, "git", fullArgs...)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	return cmd.CombinedOutput()
+}
+
+// runFilesGit serializes mutating git commands per repository and retries
+// briefly if a host editor or background process momentarily holds .git/index.lock.
+func runFilesGit(ctx context.Context, root string, args ...string) ([]byte, error) {
+	mu := filesGitRepoMutex(root)
+	mu.Lock()
+	defer mu.Unlock()
+
+	backoffs := []time.Duration{
+		120 * time.Millisecond,
+		200 * time.Millisecond,
+		300 * time.Millisecond,
+		450 * time.Millisecond,
+		600 * time.Millisecond,
+	}
+
+	var out []byte
+	var err error
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		gctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		fullArgs := append([]string{"-c", "safe.directory=*", "-C", root}, args...)
+		cmd := exec.CommandContext(gctx, "git", fullArgs...)
+		out, err = cmd.CombinedOutput()
+		cancel()
+		if err == nil || !isGitIndexLockContention(out) || attempt == len(backoffs) {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-time.After(backoffs[attempt]):
+		}
+	}
+	return out, err
 }
 
 func validateGitPaths(root string, rawPaths []string) ([]string, error) {
@@ -489,7 +551,7 @@ func (s *Server) handleFilesGitDiscard(w http.ResponseWriter, r *http.Request) {
 	rel := paths[0]
 
 	// Check whether file is tracked in git; if untracked, remove it directly.
-	if _, err := runFilesGit(r.Context(), root, "ls-files", "--error-unmatch", "--", rel); err != nil {
+	if _, err := runFilesGitReadOnly(r.Context(), root, "ls-files", "--error-unmatch", "--", rel); err != nil {
 		abs, rerr := resolveInProject(root, rel, true)
 		if rerr != nil {
 			writeError(w, http.StatusNotFound, "file not found")
@@ -546,7 +608,7 @@ func (s *Server) handleFilesGitCommit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, strings.TrimSpace(string(out)))
 		return
 	}
-	hashOut, _ := runFilesGit(r.Context(), root, "rev-parse", "--short", "HEAD")
+	hashOut, _ := runFilesGitReadOnly(r.Context(), root, "rev-parse", "--short", "HEAD")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"committed": true,
 		"hash":      strings.TrimSpace(string(hashOut)),
@@ -580,7 +642,7 @@ func (s *Server) handleFilesGitGenerateCommitMessage(w http.ResponseWriter, r *h
 		return
 	}
 
-	statusRaw, err := runFilesGit(r.Context(), root, "status", "--porcelain=v1", "-uall", "-z")
+	statusRaw, err := runFilesGitReadOnly(r.Context(), root, "status", "--porcelain=v1", "-uall", "-z")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, strings.TrimSpace(string(statusRaw)))
 		return
@@ -631,7 +693,7 @@ func (s *Server) handleFilesGitGenerateCommitMessage(w http.ResponseWriter, r *h
 	} else {
 		diffArgs = []string{"diff", "-U0", "--no-color"}
 	}
-	diffOut, _ := runFilesGit(r.Context(), root, diffArgs...)
+	diffOut, _ := runFilesGitReadOnly(r.Context(), root, diffArgs...)
 	if len(diffOut) > 65536 {
 		diffOut = diffOut[:65536]
 	}

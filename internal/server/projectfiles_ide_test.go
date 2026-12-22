@@ -147,8 +147,18 @@ func TestProjectFilesGitActions(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"message":`) || !strings.Contains(rec.Body.String(), `index.html`) {
 		t.Fatalf("generate commit message: %d %s", rec.Code, rec.Body)
 	}
+	// Simulate a transient .git/index.lock held briefly by an external process;
+	// commit must retry and succeed once the lock clears.
+	lockPath := filepath.Join(projDir, ".git", "index.lock")
+	if err := os.WriteFile(lockPath, []byte("locked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = os.Remove(lockPath)
+	}()
 	if rec = call("POST", base+"/files/git/commit", `{"message":"update heading","stage_all":true}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"committed":true`) {
-		t.Fatalf("commit: %d %s", rec.Code, rec.Body)
+		t.Fatalf("commit after transient index.lock: %d %s", rec.Code, rec.Body)
 	}
 }
 

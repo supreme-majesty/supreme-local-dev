@@ -121,6 +121,8 @@ export default function Database() {
   const [isSearching, setIsSearching] = useState(false);
   const [triggers, setTriggers] = useState<Record<string, unknown>[]>([]);
   const [loadingTriggers, setLoadingTriggers] = useState(false);
+  const [triggersError, setTriggersError] = useState<string | null>(null);
+  const triggersReqRef = useRef(0);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [navHistory, setNavHistory] = useState<string[]>([]);
 
@@ -993,13 +995,17 @@ export default function Database() {
     setIsCloneModalOpen(true);
   };
 
-  // Load triggers for the current database/table
+  // Load triggers for the current database/table (read-only query; never use
+  // executeQueryMutation here since mutations trigger toasts, invalidate dbKeys,
+  // and change reference identity on every status transition).
   const loadTriggers = useCallback(async () => {
     if (!selectedDB) return;
 
+    const reqId = ++triggersReqRef.current;
     setLoadingTriggers(true);
+    setTriggersError(null);
     try {
-      // If table is selected, filter by table, otherwise show all for DB
+      // If table is selected, filter by table, otherwise show all for DB.
       // PostgreSQL has no SHOW TRIGGERS; read information_schema with the
       // same column names so the list renders the same way.
       const query =
@@ -1011,19 +1017,26 @@ export default function Database() {
             ? `SHOW TRIGGERS FROM ${qi(selectedDB)} WHERE \`Table\` = ${quoteLiteral(selectedTable)}`
             : `SHOW TRIGGERS FROM ${qi(selectedDB)}`;
 
-      const result = await executeQueryMutation.mutateAsync({
-        database: selectedDB,
-        query,
-      });
+      const result = await api.executeQuery(selectedDB, query);
+      if (reqId !== triggersReqRef.current) return;
 
-      setTriggers((result.rows as Record<string, unknown>[]) || []);
+      if (result.error) {
+        setTriggersError(result.error);
+        setTriggers([]);
+      } else {
+        setTriggers((result.rows as Record<string, unknown>[]) || []);
+      }
     } catch (err) {
+      if (reqId !== triggersReqRef.current) return;
       console.error("Failed to load triggers:", err);
+      setTriggersError(err instanceof Error ? err.message : "Failed to load triggers");
       setTriggers([]);
     } finally {
-      setLoadingTriggers(false);
+      if (reqId === triggersReqRef.current) {
+        setLoadingTriggers(false);
+      }
     }
-  }, [selectedDB, selectedTable, executeQueryMutation, activeDriver, qi]);
+  }, [selectedDB, selectedTable, activeDriver, qi]);
 
   // Drop a trigger
   const handleDropTrigger = async (triggerName: string) => {
@@ -1088,18 +1101,27 @@ export default function Database() {
     return q;
   }, [selectedDB, selectedTable, sortCol, sortOrder, perPage, showAll, qi]);
 
-  // Handle Explain SQL
+  // Handle Explain SQL (read-only query; avoid mutation toast/cache invalidation)
   const handleExplainSQL = async () => {
     if (!selectedDB || !selectedTable) return;
     const query = `EXPLAIN SELECT * FROM ${qi(selectedTable)}${
       sortCol ? ` ORDER BY ${qi(sortCol)} ${sortOrder}` : ""
     }`;
-    const result = await executeQueryMutation.mutateAsync({
-      database: selectedDB,
-      query,
-    });
-    setExplainData(result);
-    setShowExplainModal(true);
+    try {
+      const result = await api.executeQuery(selectedDB, query);
+      if (result.error) {
+        addToast({ type: "error", title: "Explain failed", description: result.error });
+        return;
+      }
+      setExplainData(result);
+      setShowExplainModal(true);
+    } catch (err) {
+      addToast({
+        type: "error",
+        title: "Explain failed",
+        description: err instanceof Error ? err.message : "Could not run EXPLAIN",
+      });
+    }
   };
 
   // Generate PHP code
@@ -3498,6 +3520,10 @@ $mysqli->close();
                   {loadingTriggers ? (
                     <div className="flex justify-center py-10">
                       <RefreshCw className="animate-spin text-[var(--muted-foreground)]" />
+                    </div>
+                  ) : triggersError ? (
+                    <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-500 dark:text-red-400">
+                      {triggersError}
                     </div>
                   ) : triggers.length === 0 ? (
                     <div className="text-center py-12 text-[var(--muted-foreground)]">

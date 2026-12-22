@@ -742,7 +742,8 @@ func (s *Server) handleFilesGitStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", root, "status", "--porcelain=v1", "-uall", "-z")
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "-c", "safe.directory=*", "-C", root, "status", "--porcelain=v1", "-uall", "-z")
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -828,7 +829,8 @@ func (s *Server) handleFileDiff(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", root, "show", "HEAD:"+rel)
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "-c", "safe.directory=*", "-C", root, "show", "HEAD:"+rel)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	out, err := cmd.Output()
 	if err != nil {
 		// Untracked or newly added file (not in HEAD yet)

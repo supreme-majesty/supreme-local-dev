@@ -173,7 +173,7 @@ func (s *Server) gitBranches(ctx context.Context, root string) (*GitBranchesView
 	sort.Strings(view.Local)
 	sort.Strings(view.Remote)
 
-	status, err := s.git(ctx, root, "status", "--porcelain", "--untracked-files=no")
+	status, err := s.git(ctx, root, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return nil, err
 	}
