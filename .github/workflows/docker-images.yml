@@ -130,7 +130,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
 
       - name: Scan sld image with Trivy
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/sld:latest
           format: "table"
@@ -176,7 +176,7 @@ jobs:
             ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/sld-router:latest
 
       - name: Scan sld-router image with Trivy
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/sld-router:2
           format: "table"
@@ -222,7 +222,7 @@ jobs:
             ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/sld-nginx:latest
 
       - name: Scan sld-nginx image with Trivy
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/sld-nginx:1
           format: "table"
@@ -273,7 +273,7 @@ jobs:
             ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/sld-php:${{ matrix.php_version }}
 
       - name: Scan sld-php (${{ matrix.php_version }}) image with Trivy
-        uses: aquasecurity/trivy-action@0.30.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ env.REGISTRY }}/${{ steps.meta.outputs.owner }}/sld-php:${{ matrix.php_version }}
           format: "table"
