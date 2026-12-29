@@ -263,6 +263,7 @@ func (s *Server) handleWatchFiles(w http.ResponseWriter, r *http.Request) {
 	// transparently to the lightweight delta ticker if unavailable or silent.
 	var watcher *fsnotify.Watcher
 	var fsEvents <-chan fsnotify.Event
+	var fsErrors <-chan error
 	if wch, err := fsnotify.NewWatcher(); err == nil {
 		watcher = wch
 		defer watcher.Close()
@@ -278,6 +279,7 @@ func (s *Server) handleWatchFiles(w http.ResponseWriter, r *http.Request) {
 			_ = watcher.Add(gitDir)
 		}
 		fsEvents = watcher.Events
+		fsErrors = watcher.Errors
 	}
 
 	prev := captureWatchSnapshot(root, dirs, files)
@@ -343,6 +345,15 @@ func (s *Server) handleWatchFiles(w http.ResponseWriter, r *http.Request) {
 				debounceCh = debounceTimer.C
 			} else {
 				debounceTimer.Reset(120 * time.Millisecond)
+			}
+
+		case _, ok := <-fsErrors:
+			if !ok {
+				fsErrors = nil
+				continue
+			}
+			if !flushDelta() {
+				return
 			}
 
 		case <-debounceCh:

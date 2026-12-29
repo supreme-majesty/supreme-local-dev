@@ -19,7 +19,7 @@ interface DesktopDockerStatus {
 
 const DEFAULT_CONTROL_PLANE_URL = "http://127.0.0.1:2025";
 const CONTROL_PLANE_URL_KEY = "sld_control_plane_url";
-export const MANUAL_SIGNOUT_KEY = "sld_manual_signout";
+const MANUAL_SIGNOUT_KEY = "sld_manual_signout";
 
 function isTauriBundledOrigin(): boolean {
   const { hostname, protocol } = window.location;
@@ -53,17 +53,34 @@ async function pingHealth(baseUrl: string, timeoutMs = 3000): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    // no-cors resolves whenever the local control plane accepts TCP+HTTP
-    // (works with both current and older SLD containers), and rejects on
-    // connection refused / timeout when the container is stopped.
-    await fetch(`${baseUrl}/api/health`, {
-      mode: "no-cors",
+    // Prefer CORS-verified /api/health so we confirm this is genuinely SLD
+    // rather than an unrelated server listening on the port.
+    const res = await fetch(`${baseUrl}/api/health`, {
+      mode: "cors",
       cache: "no-store",
       signal: controller.signal,
     });
-    return true;
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { status?: string } | null;
+    return data?.status === "ok";
   } catch {
-    return false;
+    // Fallback for older SLD containers that predate Tauri CORS headers on /api/health.
+    try {
+      const fbController = new AbortController();
+      const fbTimer = window.setTimeout(() => fbController.abort(), 1500);
+      try {
+        await fetch(`${baseUrl}/api/health`, {
+          mode: "no-cors",
+          cache: "no-store",
+          signal: fbController.signal,
+        });
+        return true;
+      } finally {
+        window.clearTimeout(fbTimer);
+      }
+    } catch {
+      return false;
+    }
   } finally {
     window.clearTimeout(timer);
   }
@@ -214,8 +231,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
         }
         setState("signed-out");
       })
-      .catch(() => setState("unreachable"));
-  }, [desktopIpc, signInWithDesktopDocker]);
+      .catch(() => {
+        if (desktopIpc) void refreshDockerStatus();
+        setState("unreachable");
+      });
+  }, [desktopIpc, signInWithDesktopDocker, refreshDockerStatus]);
 
   const handleRetry = () => {
     if (tauriOrigin) {
@@ -276,7 +296,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         )}
         {state === "unreachable" && (
           <div className="space-y-4 text-sm">
-            {tauriOrigin && desktopIpc && dockerStatus ? (
+            {desktopIpc && dockerStatus ? (
               !dockerStatus.docker_installed ? (
                 <div className="space-y-2">
                   <p className="font-medium text-[var(--foreground)]">Docker is required</p>
@@ -289,6 +309,22 @@ export function AuthGate({ children }: { children: ReactNode }) {
                   <p className="font-medium text-amber-400">Docker isn&apos;t running yet</p>
                   <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
                     Start Docker Desktop on your machine, then click Retry.
+                  </p>
+                  {dockerStatus.error && (
+                    <p className="text-[11px] font-mono text-[var(--muted-foreground)] break-words">
+                      {dockerStatus.error}
+                    </p>
+                  )}
+                </div>
+              ) : dockerStatus.container_name && dockerStatus.container_running ? (
+                <div className="space-y-2">
+                  <p className="font-medium text-[var(--foreground)]">
+                    SLD container is starting…
+                  </p>
+                  <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                    <code className="text-[var(--foreground)]">{dockerStatus.container_name}</code> is running,
+                    but <code className="text-[var(--foreground)]">{serverUrl}</code> isn&apos;t answering yet.
+                    Wait a moment and click Retry, or verify the port below.
                   </p>
                 </div>
               ) : dockerStatus.container_name && !dockerStatus.container_running ? (

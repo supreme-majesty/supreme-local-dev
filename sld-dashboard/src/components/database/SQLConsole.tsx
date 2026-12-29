@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from "react";
 import { useSqlDriver, quoteIdent } from "@/lib/sql";
 import { useMutation } from "@tanstack/react-query";
 import { useTables, useSnippets, useSaveSnippetMutation } from "@/hooks/use-database";
@@ -27,7 +27,10 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { useTheme } from "@/hooks/useTheme";
 import { QueryBuilder } from "./QueryBuilder";
-import { ChartBuilder } from "./ChartBuilder";
+
+const ChartBuilder = lazy(() =>
+  import("./ChartBuilder").then((m) => ({ default: m.ChartBuilder })),
+);
 
 interface SQLConsoleProps {
   database: string | null;
@@ -1317,7 +1320,9 @@ export function SQLConsole({ database, sourceId }: SQLConsoleProps) {
 
               {viewMode === 'chart' && displayRows.length > 0 ? (
                 <div className="p-4 border-t border-[var(--border)] min-h-[400px]">
-                  <ChartBuilder data={displayRows} columns={displayCols} />
+                  <Suspense fallback={<div className="py-12 text-center text-xs text-[var(--muted-foreground)]">Loading chart builder…</div>}>
+                    <ChartBuilder data={displayRows} columns={displayCols} />
+                  </Suspense>
                 </div>
               ) : (
                 <div className="overflow-x-auto">

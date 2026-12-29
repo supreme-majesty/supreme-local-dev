@@ -64,13 +64,23 @@ func RejectSystemDatabase(name string) error {
 }
 
 // GuardCatalogSQL blocks CREATE/DROP/ALTER DATABASE (and ALTER DATABASE ... RENAME TO)
-// against reserved system catalogs across multi-statement scripts and comments,
-// without false-positiving on string literals or ALTER TABLE ... RENAME TO.
+// against reserved system catalogs using the default MySQL dialect.
 func GuardCatalogSQL(query string) error {
+	return GuardCatalogSQLFor(query, "mysql")
+}
+
+// GuardCatalogSQLFor blocks CREATE/DROP/ALTER DATABASE (and ALTER DATABASE ... RENAME TO)
+// against reserved system catalogs across multi-statement scripts and comments,
+// using the dialect-specific SQL lexer ("mysql" or "postgres") so Postgres operators
+// like #> / #>> cannot be abused to hide DDL behind a MySQL # comment.
+func GuardCatalogSQLFor(query, dialect string) error {
 	if strings.TrimSpace(query) == "" {
 		return nil
 	}
-	stmts, err := splitSQLStatementsFor(strings.NewReader(query), "mysql")
+	if dialect == "" {
+		dialect = "mysql"
+	}
+	stmts, err := splitSQLStatementsFor(strings.NewReader(query), dialect)
 	if err != nil {
 		stmts = []string{query}
 	}

@@ -49,7 +49,44 @@ var searchSkipDirs = map[string]bool{
 
 func isGitProtectedPath(rel string) bool {
 	rel = strings.TrimPrefix(filepath.ToSlash(rel), "/")
-	return rel == ".git" || strings.HasPrefix(rel, ".git/")
+	if rel == "" {
+		return false
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveLeafInProject validates an existing entry (including symlinks) inside
+// root WITHOUT dereferencing the leaf itself, so delete/rename/discard operate
+// on a symlink rather than destroying or moving its target directory.
+func resolveLeafInProject(root, rel string) (string, error) {
+	clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "/")
+	if clean == "" || clean == "." || strings.ContainsRune(clean, 0) {
+		return "", errOutsideProject
+	}
+	candidate := filepath.Join(root, filepath.FromSlash(clean))
+	if !within(root, candidate) || candidate == root {
+		return "", errOutsideProject
+	}
+	parentReal, err := filepath.EvalSymlinks(filepath.Dir(candidate))
+	if err != nil {
+		return "", err
+	}
+	if !within(root, parentReal) {
+		return "", errOutsideProject
+	}
+	leaf := filepath.Join(parentReal, filepath.Base(candidate))
+	if !within(root, leaf) || leaf == root {
+		return "", errOutsideProject
+	}
+	if _, err := os.Lstat(leaf); err != nil {
+		return "", err
+	}
+	return leaf, nil
 }
 
 // resolveNewPathInProject validates a target path whose intermediate parent
@@ -161,7 +198,7 @@ func (s *Server) handleRenameFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "from and to paths are required")
 		return
 	}
-	src, err := resolveInProject(root, body.From, true)
+	src, err := resolveLeafInProject(root, body.From)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -308,7 +345,7 @@ func (s *Server) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
-	target, err := resolveInProject(root, relParam, true)
+	target, err := resolveLeafInProject(root, relParam)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

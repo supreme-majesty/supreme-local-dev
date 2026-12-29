@@ -278,6 +278,10 @@ func pumpStreams(ctx context.Context, resp types.HijackedResponse, opts ExecOpti
 		}
 		return nil
 	case <-ctx.Done():
+		// Close the hijacked stream and wait for the reader goroutine to stop
+		// writing into caller-owned stdout/stderr buffers before returning.
+		resp.Close()
+		<-outDone
 		return ctx.Err()
 	}
 }

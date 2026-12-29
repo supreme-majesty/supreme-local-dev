@@ -190,7 +190,7 @@ func validateSQLIdent(name string) error {
 	return nil
 }
 
-func formatStagedLiteral(v any) string {
+func formatStagedLiteral(engine string, v any) string {
 	if v == nil {
 		return "NULL"
 	}
@@ -210,11 +210,40 @@ func formatStagedLiteral(v any) string {
 	case int64:
 		return strconv.FormatInt(x, 10)
 	case string:
-		return "'" + strings.ReplaceAll(x, "'", "''") + "'"
+		return escapeStagedString(engine, x)
 	default:
 		raw, _ := json.Marshal(x)
-		return "'" + strings.ReplaceAll(string(raw), "'", "''") + "'"
+		return escapeStagedString(engine, string(raw))
 	}
+}
+
+func escapeStagedString(engine, s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	if engine == "postgres" || engine == "sqlite" {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	// MySQL/MariaDB treat backslashes as escape characters by default.
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('\'')
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\'':
+			b.WriteString(`''`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\x1a':
+			b.WriteString(`\Z`)
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 func buildStagedTransactionSQL(engine string, ops []stagedEditOp) ([]string, string, error) {
@@ -244,7 +273,7 @@ func buildStagedTransactionSQL(engine string, ops []stagedEditOp) ([]string, str
 				if err := validateSQLIdent(k); err != nil {
 					return nil, "", fmt.Errorf("operation %d: %w", i+1, err)
 				}
-				setParts = append(setParts, fmt.Sprintf("%s = %s", quoteSQLIdent(engine, k), formatStagedLiteral(op.Set[k])))
+				setParts = append(setParts, fmt.Sprintf("%s = %s", quoteSQLIdent(engine, k), formatStagedLiteral(engine, op.Set[k])))
 			}
 			whereClause, err := buildWhereClause(engine, op.Where)
 			if err != nil {
@@ -264,7 +293,7 @@ func buildStagedTransactionSQL(engine string, ops []stagedEditOp) ([]string, str
 					return nil, "", fmt.Errorf("operation %d: %w", i+1, err)
 				}
 				qCols = append(qCols, quoteSQLIdent(engine, k))
-				vals = append(vals, formatStagedLiteral(op.Values[k]))
+				vals = append(vals, formatStagedLiteral(engine, op.Values[k]))
 			}
 			stmts = append(stmts, fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);", tbl, strings.Join(qCols, ", "), strings.Join(vals, ", ")))
 
@@ -309,7 +338,7 @@ func buildWhereClause(engine string, where map[string]any) (string, error) {
 		if v == nil {
 			parts = append(parts, fmt.Sprintf("%s IS NULL", quoteSQLIdent(engine, k)))
 		} else {
-			parts = append(parts, fmt.Sprintf("%s = %s", quoteSQLIdent(engine, k), formatStagedLiteral(v)))
+			parts = append(parts, fmt.Sprintf("%s = %s", quoteSQLIdent(engine, k), formatStagedLiteral(engine, v)))
 		}
 	}
 	return strings.Join(parts, " AND "), nil

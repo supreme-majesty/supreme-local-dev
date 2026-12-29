@@ -125,6 +125,9 @@ func (o *Orchestrator) EnsureDNS(ctx context.Context) error {
 	if _, err := o.applyPlan(ctx, plan); err != nil {
 		return fmt.Errorf("failed to start wildcard DNS (%s on port %d): %w (set SLD_DNS_PORT to another port or SLD_DNS_DISABLE=1 to skip)", DNSContainer, dnsPort, err)
 	}
+	if plan.Action == reconcile.ActionCreate || plan.Action == reconcile.ActionRecreate || plan.Action == reconcile.ActionStart {
+		dnsHeal.reset()
+	}
 	// A running container is not enough: the OS resolver talks UDP, and
 	// Docker Desktop can lose a published UDP forward while TCP keeps working.
 	if err := o.HealDNS(ctx); err != nil {
@@ -194,11 +197,16 @@ func (o *Orchestrator) waitDNS(ctx context.Context) error {
 	return err
 }
 
+var dnsHealRunMu sync.Mutex
+
 // HealDNS checks that a running sld-dns answers UDP lookups and restarts it
 // once if not, which makes Docker re-create the lost port forward. It leaves
 // a missing or stopped sld-dns alone (EnsureDNS creates it; a user may have
 // stopped it on purpose) and returns an error only if the restart did not help.
 func (o *Orchestrator) HealDNS(ctx context.Context) error {
+	dnsHealRunMu.Lock()
+	defer dnsHealRunMu.Unlock()
+
 	tld, ok := o.dnsTLD()
 	if !ok {
 		return nil

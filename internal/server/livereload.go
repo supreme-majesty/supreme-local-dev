@@ -29,6 +29,12 @@ func setLocalLiveReloadCORS(w http.ResponseWriter, r *http.Request) {
 	if origin == "" {
 		return
 	}
+	// Sandboxed /__sld/preview frames have opaque Origin: null.
+	if origin == "null" {
+		w.Header().Set("Access-Control-Allow-Origin", "null")
+		w.Header().Set("Vary", "Origin")
+		return
+	}
 	u, err := url.Parse(origin)
 	if err != nil {
 		return
@@ -231,6 +237,7 @@ func (s *Server) handleLiveReloadEvents(w http.ResponseWriter, r *http.Request) 
 	// Attach best-effort fsnotify on root + top-level source dirs for instant updates.
 	var watcher *fsnotify.Watcher
 	var fsEvents <-chan fsnotify.Event
+	var fsErrors <-chan error
 	if wch, err := fsnotify.NewWatcher(); err == nil {
 		watcher = wch
 		defer watcher.Close()
@@ -242,6 +249,7 @@ func (s *Server) handleLiveReloadEvents(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		fsEvents = watcher.Events
+		fsErrors = watcher.Errors
 	}
 
 	prev := snapshotLiveReloadTree(root)
@@ -293,6 +301,14 @@ func (s *Server) handleLiveReloadEvents(w http.ResponseWriter, r *http.Request) 
 				debounceCh = debounce.C
 			} else {
 				debounce.Reset(150 * time.Millisecond)
+			}
+		case _, ok := <-fsErrors:
+			if !ok {
+				fsErrors = nil
+				continue
+			}
+			if !flush() {
+				return
 			}
 		case <-debounceCh:
 			debounce = nil
@@ -417,6 +433,10 @@ func (s *Server) handleLivePreview(w http.ResponseWriter, r *http.Request) {
 		} else {
 			body = append(body, inject...)
 		}
+		// Isolate previewed project HTML from SLD's control-plane origin so
+		// untrusted scripts inside a preview cannot read sld_session cookies
+		// or invoke /api/v2/* endpoints.
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-popups allow-modals")
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)

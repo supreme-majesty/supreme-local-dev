@@ -631,7 +631,7 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 			env["SLD_DEPS_HASH"] = base.Environment["SLD_DEPS_HASH"] // compared with the app's marker only
 		}
 		// Workers don't need Xdebug slowing down queue processing unless explicitly set.
-		if targetApp.Runtime == config.RuntimePHP && !targetApp.Xdebug {
+		if targetApp.Runtime == config.RuntimePHP && targetApp.EffectiveDebugMode() == "" {
 			env["XDEBUG_MODE"] = "off"
 		}
 
@@ -644,12 +644,16 @@ func (o *Orchestrator) buildWorkers(spec *ProjectSpec, appContainers []*reconcil
 		if waitForDeps {
 			prelude = workerDepsWait
 		}
+		nodeShims := ""
+		if targetApp.Runtime == config.RuntimeNode {
+			nodeShims = `mkdir -p /tmp/sld-home/.local/bin && { [ -x /tmp/sld-home/.local/bin/pnpm ] || corepack enable --install-directory /tmp/sld-home/.local/bin pnpm yarn 2>/dev/null || true; }; `
+		}
 		if base.User == "0:0" {
 			env["SLD_WORKER_CMD"] = wk.Command
-			cmd = []string{"sh", "-c", prelude + `set -e; if [ -n "$HOME" ]; then mkdir -p "$HOME"; if [ "$SLD_UID" != "" ] && [ "$SLD_UID" != "0" ]; then chown "$SLD_UID:$SLD_GID" "$HOME" 2>/dev/null || true; fi; fi; if [ -n "$SLD_UID" ] && [ "$SLD_UID" != "0" ] && command -v setpriv >/dev/null 2>&1; then exec setpriv --reuid="$SLD_UID" --regid="$SLD_GID" --clear-groups -- sh -c "$SLD_WORKER_CMD"; fi; exec sh -c "$SLD_WORKER_CMD"`}
-		} else if waitForDeps {
+			cmd = []string{"sh", "-c", prelude + `set -e; if [ -n "$HOME" ]; then mkdir -p "$HOME"; if [ "$SLD_UID" != "" ] && [ "$SLD_UID" != "0" ]; then chown "$SLD_UID:$SLD_GID" "$HOME" 2>/dev/null || true; fi; fi; if [ -n "$SLD_UID" ] && [ "$SLD_UID" != "0" ] && command -v setpriv >/dev/null 2>&1; then exec setpriv --reuid="$SLD_UID" --regid="$SLD_GID" --clear-groups -- sh -c '` + nodeShims + `exec sh -c "$SLD_WORKER_CMD"'; fi; ` + nodeShims + `exec sh -c "$SLD_WORKER_CMD"`}
+		} else if waitForDeps || nodeShims != "" {
 			env["SLD_WORKER_CMD"] = wk.Command
-			cmd = []string{"sh", "-c", prelude + `exec sh -c "$SLD_WORKER_CMD"`}
+			cmd = []string{"sh", "-c", prelude + nodeShims + `exec sh -c "$SLD_WORKER_CMD"`}
 		}
 
 		var nets []string

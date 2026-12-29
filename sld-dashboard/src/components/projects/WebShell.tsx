@@ -373,6 +373,11 @@ const TerminalSession = forwardRef<
     [fitAndResize, sendBytes],
   );
 
+  const fontSizeRef = useRef(fontSize);
+  useEffect(() => {
+    fontSizeRef.current = fontSize;
+  }, [fontSize]);
+
   // Live font-size updates without restarting the PTY.
   useEffect(() => {
     const term = termRef.current;
@@ -399,7 +404,7 @@ const TerminalSession = forwardRef<
     const term = new XTerm({
       cursorBlink: true,
       cursorStyle: "bar",
-      fontSize,
+      fontSize: fontSizeRef.current,
       lineHeight: 1.25,
       fontFamily: '"JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       scrollback: 10000,
@@ -569,6 +574,7 @@ const TerminalSession = forwardRef<
 
       if (ev.ctrlKey && ev.shiftKey && key === "f") {
         ev.preventDefault();
+        ev.stopPropagation();
         callbacksRef.current.onOpenSearch();
         return false;
       }

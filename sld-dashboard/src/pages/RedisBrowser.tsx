@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, KeyRound, Layers, RefreshCw, Search, Trash2, AlertTriangle } from "lucide-react";
 import { v2, type RedisKeySummary } from "@/api/v2";
@@ -59,10 +59,12 @@ export default function RedisBrowser() {
     queryFn: v2.redisInstances,
     refetchInterval: 15000,
   });
-  const instances = instancesQuery.data?.instances ?? [];
+  const instances = useMemo(() => instancesQuery.data?.instances ?? [], [instancesQuery.data?.instances]);
 
   useEffect(() => {
-    if (!instance && instances.length > 0) {
+    if (instances.length === 0) return;
+    const stillExists = instance && instances.some((i) => i.id === instance);
+    if (!stillExists) {
       const running = instances.find((i) => i.state === "running") ?? instances[0];
       setInstance(running.id);
     }

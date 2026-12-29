@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, AlertCircle, AlertTriangle, Info, CheckCheck, Trash2, ExternalLink } from "lucide-react";
@@ -45,7 +45,7 @@ export function AlertCenter() {
     refetchInterval: 10000,
   });
 
-  const alerts = data?.alerts ?? [];
+  const alerts = useMemo(() => data?.alerts ?? [], [data?.alerts]);
   const unread = data?.unread ?? 0;
 
   // Fire optional native Browser Notification when a new error/warning arrives.

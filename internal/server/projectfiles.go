@@ -344,7 +344,7 @@ func (s *Server) handleWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if rel := relTo(root, p); rel == ".git" || strings.HasPrefix(rel, ".git/") {
+	if rel := relTo(root, p); isGitProtectedPath(rel) {
 		writeError(w, http.StatusForbidden, "files inside .git cannot be edited here")
 		return
 	}

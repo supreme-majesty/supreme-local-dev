@@ -241,6 +241,8 @@ func execInService(projectRoot, target string, command []string) error {
 	if langServices[c.Service] {
 		uid, gid := runner.orch.ProjectOwner(projectRoot)
 		user = uid + ":" + gid
+	} else if c.Service == docker.ServicePHP {
+		user = "www-data"
 	}
 
 	// Isolate Laravel/PHPUnit/Pest test runs from container-injected primary DB

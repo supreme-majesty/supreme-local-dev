@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
@@ -37,9 +38,19 @@ func (o *Orchestrator) WaitForRoutes(ctx context.Context, hosts []string, timeou
 	pending := append([]string(nil), hosts...)
 	deadline := time.Now().Add(timeout)
 	for len(pending) > 0 {
+		results := make([]bool, len(pending))
+		var wg sync.WaitGroup
+		for i, host := range pending {
+			wg.Add(1)
+			go func(idx int, h string) {
+				defer wg.Done()
+				results[idx] = o.routed(ctx, client, h)
+			}(i, host)
+		}
+		wg.Wait()
 		var still []string
-		for _, host := range pending {
-			if !o.routed(ctx, client, host) {
+		for i, host := range pending {
+			if !results[i] {
 				still = append(still, host)
 			}
 		}

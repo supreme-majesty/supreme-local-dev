@@ -673,12 +673,15 @@ func (s *Server) handleDBPullExecute(w http.ResponseWriter, r *http.Request) {
 		excluded[strings.TrimSpace(t)] = true
 	}
 
-	job, err := s.jobs.Start("db-pull", id, func(ctx context.Context, job *Job) error {
+	job, err := s.jobs.Start("db-pull", id+"#db", func(ctx context.Context, job *Job) error {
 		fmt.Fprintf(job, "[SLD] Starting anonymized DB pull: %s (%s/%s) -> local %s (%s)\n",
 			parsed.Engine, parsed.Host, parsed.Database, srv.Container, targetDB)
 
 		// 1. Ensure local target database exists and take a safety checkpoint if it already existed.
-		targetExists, _ := s.dbExists(ctx, srv, targetDB)
+		targetExists, existsErr := s.dbExists(ctx, srv, targetDB)
+		if existsErr != nil {
+			return fmt.Errorf("check local target database %s: %w", targetDB, existsErr)
+		}
 		if !targetExists {
 			if cErr := s.createDatabase(ctx, srv, targetDB, ""); cErr != nil {
 				return fmt.Errorf("create local target database %s: %w", targetDB, cErr)
@@ -687,10 +690,9 @@ func (s *Server) handleDBPullExecute(w http.ResponseWriter, r *http.Request) {
 		} else if takeCP {
 			cp, cpErr := s.takeCheckpoint(ctx, job, id, srv, targetDB, "before staging pull", true)
 			if cpErr != nil {
-				fmt.Fprintf(job, "[SLD] ⚠️  Safety checkpoint skipped: %v\n", cpErr)
-			} else {
-				fmt.Fprintf(job, "[SLD] ✅ Safety checkpoint created: %s\n", cp.ID)
+				return fmt.Errorf("safety checkpoint failed (aborting destructive pull): %w", cpErr)
 			}
+			fmt.Fprintf(job, "[SLD] ✅ Safety checkpoint created: %s\n", cp.ID)
 		}
 
 		// 2. Connect read-only to staging DB.
@@ -921,15 +923,41 @@ func streamAnonymizedSQL(
 	return nil
 }
 
+func validateCLIArgValue(label, val string) error {
+	if strings.HasPrefix(val, "-") || strings.ContainsAny(val, "\x00\r\n") {
+		return fmt.Errorf("invalid %s in staging DSN", label)
+	}
+	return nil
+}
+
 func fetchPostgresSchemaDDL(ctx context.Context, dsn *parsedStagingDSN, truncateFirst bool) ([]byte, error) {
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		return nil, err
 	}
+	if err := validateCLIArgValue("host", dsn.Hostname); err != nil {
+		return nil, err
+	}
+	if err := validateCLIArgValue("database", dsn.Database); err != nil {
+		return nil, err
+	}
+	if dsn.User != "" {
+		if err := validateCLIArgValue("user", dsn.User); err != nil {
+			return nil, err
+		}
+	}
+	if portNum, err := strconv.Atoi(dsn.Port); err != nil || portNum < 1 || portNum > 65535 {
+		return nil, fmt.Errorf("invalid port %q in staging DSN", dsn.Port)
+	}
 	pctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	args := []string{"--schema-only", "--no-owner", "--no-acl", "-h", dsn.Hostname, "-p", dsn.Port, "-d", dsn.Database}
+	args := []string{
+		"--schema-only", "--no-owner", "--no-acl",
+		"--host=" + dsn.Hostname,
+		"--port=" + dsn.Port,
+		"--dbname=" + dsn.Database,
+	}
 	if dsn.User != "" {
-		args = append(args, "-U", dsn.User)
+		args = append(args, "--username="+dsn.User)
 	}
 	if truncateFirst {
 		args = append(args, "--clean", "--if-exists")

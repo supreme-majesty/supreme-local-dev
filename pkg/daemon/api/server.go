@@ -2176,10 +2176,17 @@ func (s *Server) handleDBMigrations(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDBMigrationsInit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonResponse(w, ErrorResponse{Error: "POST required"}, http.StatusMethodNotAllowed)
+		return
+	}
 	var req struct {
 		Database string `json:"database"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		jsonResponse(w, ErrorResponse{Error: err.Error()}, http.StatusBadRequest)
+		return
+	}
 	d, _ := daemon.GetClient()
 	if err := d.DatabaseService.InitializeMigrations(req.Database); err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 500)
@@ -2189,11 +2196,18 @@ func (s *Server) handleDBMigrationsInit(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDBMigrationsCreate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonResponse(w, ErrorResponse{Error: "POST required"}, http.StatusMethodNotAllowed)
+		return
+	}
 	var req struct {
 		Database string `json:"database"`
 		Name     string `json:"name"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		jsonResponse(w, ErrorResponse{Error: err.Error()}, http.StatusBadRequest)
+		return
+	}
 	d, _ := daemon.GetClient()
 	filename, err := d.DatabaseService.CreateMigration(req.Database, req.Name)
 	if err != nil {
@@ -2204,11 +2218,18 @@ func (s *Server) handleDBMigrationsCreate(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleDBMigrationsRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonResponse(w, ErrorResponse{Error: "POST required"}, http.StatusMethodNotAllowed)
+		return
+	}
 	var req struct {
 		Database string `json:"database"`
 		Filename string `json:"filename"`
 	}
-	json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		jsonResponse(w, ErrorResponse{Error: err.Error()}, http.StatusBadRequest)
+		return
+	}
 	d, _ := daemon.GetClient()
 	if err := d.DatabaseService.RunMigration(req.Database, req.Filename); err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 500)
@@ -2257,8 +2278,12 @@ func (s *Server) handleDBPIIScan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDBPIIMask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonResponse(w, ErrorResponse{Error: "POST required"}, http.StatusMethodNotAllowed)
+		return
+	}
 	var config services.MaskingConfig
-	if err := json.NewDecoder(r.Body).Decode(&config); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&config); err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 400)
 		return
 	}
@@ -2271,11 +2296,15 @@ func (s *Server) handleDBPIIMask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDBQueryAnalyze(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonResponse(w, ErrorResponse{Error: "POST required"}, http.StatusMethodNotAllowed)
+		return
+	}
 	var req struct {
 		Database string `json:"database"`
 		Query    string `json:"query"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 400)
 		return
 	}
@@ -2363,10 +2392,14 @@ func (s *Server) handleDBMaintenanceSchedule(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleDBSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		jsonResponse(w, ErrorResponse{Error: "POST required"}, http.StatusMethodNotAllowed)
+		return
+	}
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		jsonResponse(w, ErrorResponse{Error: err.Error()}, 400)
 		return
 	}

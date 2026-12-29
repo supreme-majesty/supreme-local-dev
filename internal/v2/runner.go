@@ -264,7 +264,12 @@ func (r *Runner) Stop(ctx context.Context, projectRoot string) error {
 
 	containers, _ := r.orch.ProjectStatus(ctx, identity.ID)
 	if len(containers) == 0 {
-		fmt.Fprintln(r.w(), "[SLD] No running containers found for this project.")
+		// Proxy-only projects have no containers, only Traefik file routes;
+		// still invoke StopProject so route-<id>.yml is cleaned up.
+		if err := r.orch.StopProject(ctx, identity.ID); err != nil {
+			return fmt.Errorf("failed to stop project: %w", err)
+		}
+		fmt.Fprintln(r.w(), "[SLD] No running containers found for this project (routes cleaned up).")
 		return nil
 	}
 

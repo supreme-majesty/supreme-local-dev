@@ -22,23 +22,45 @@ jobs:
         id: date
         run: echo "version=nightly-$(date +'%Y%m%d')" >> $GITHUB_OUTPUT
 
+  build-frontend:
+    name: Build Embedded Dashboard UI
+    needs: [validate]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sld-dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "lts/*"
+          cache: "npm"
+          cache-dependency-path: sld-dashboard/package-lock.json
+      - run: |
+          npm ci --no-audit --no-fund
+          npx vite build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-dashboard-dist
+          path: sld-dashboard/dist
+
   build-daemon:
-    name: Build Daemon (${{ matrix.os }})
-    needs: [validate, version-gen]
-    runs-on: ${{ matrix.os }}
+    name: Build Daemon (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: [validate, build-frontend, version-gen]
+    runs-on: ubuntu-latest
     strategy:
       matrix:
         include:
-          - os: ubuntu-latest
-            goos: linux
+          - goos: linux
             goarch: amd64
             output_name: sld-linux-amd64
-          - os: macos-latest
-            goos: darwin
+          - goos: darwin
             goarch: amd64
             output_name: sld-darwin-amd64
-          - os: windows-latest
-            goos: windows
+          - goos: darwin
+            goarch: arm64
+            output_name: sld-darwin-arm64
+          - goos: windows
             goarch: amd64
             output_name: sld-windows-amd64.exe
     steps:
@@ -47,12 +69,19 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.22"
+          go-version-file: go.mod
+
+      - name: Embed Built Dashboard
+        run: rm -rf pkg/assets/gui/*
+      - uses: actions/download-artifact@v4
+        with:
+          name: nightly-dashboard-dist
+          path: pkg/assets/gui
 
       - name: Build Binary
-        working-directory: cmd/sld
         run: |
-          go build -ldflags "-X main.Version=${{ needs.version-gen.outputs.version }}" -o ../../bin/${{ matrix.output_name }} .
+          mkdir -p bin
+          go build -trimpath -ldflags "-s -w -X main.Version=${{ needs.version-gen.outputs.version }}" -o bin/${{ matrix.output_name }} ./cmd/sld
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -61,7 +90,7 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: daemon-${{ matrix.goos }}
+          name: daemon-${{ matrix.goos }}-${{ matrix.goarch }}
           path: bin/${{ matrix.output_name }}
 
   # ... (Similar pack steps as release, simplified for brevity in this artifact, reusing core logic is ideally done via composite actions but full duplication is robust for single file usage)

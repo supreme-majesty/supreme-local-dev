@@ -267,29 +267,26 @@ func (d *PostgresDriver) ListDatabases() ([]string, error) {
 }
 
 func (d *PostgresDriver) TableCounts() (map[string]int, error) {
-	if d.db == nil {
-		return nil, nil
-	}
-	rows, err := d.db.Query(`
-		SELECT table_catalog, COUNT(*)
-		FROM information_schema.tables
-		WHERE table_type = 'BASE TABLE'
-		  AND table_schema NOT IN ('pg_catalog', 'information_schema')
-		GROUP BY table_catalog
-	`)
+	dbs, err := d.ListDatabases()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	counts := make(map[string]int)
-	for rows.Next() {
-		var schema string
-		var count int
-		if err := rows.Scan(&schema, &count); err != nil {
+	counts := make(map[string]int, len(dbs))
+	for _, dbName := range dbs {
+		targetDB, err := d.dbFor(dbName)
+		if err != nil {
 			continue
 		}
-		counts[schema] = count
+		var n int
+		if err := targetDB.QueryRow(`
+			SELECT COUNT(*)
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE c.relkind IN ('r', 'p')
+			  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+		`).Scan(&n); err == nil {
+			counts[dbName] = n
+		}
 	}
 	return counts, nil
 }
@@ -581,7 +578,14 @@ func (d *PostgresDriver) ExecuteQuery(database, query string, txId string) (*Que
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
+	defer func() {
+		// Reset session-local state (SET search_path, temp tables, timeouts)
+		// before returning the connection to the shared perDB pool.
+		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = conn.ExecContext(dctx, "DISCARD ALL")
+		dcancel()
+		_ = conn.Close()
+	}()
 
 	return executeSQLScriptFor(ctx, conn, query, "postgres", true)
 }
@@ -1041,7 +1045,7 @@ func (d *PostgresDriver) RestoreSnapshot(database, filepath string) error {
 		return err
 	}
 	defer tempDB.Close()
-	return execSQLFileFallback(tempDB, filepath)
+	return execSQLFileFallbackFor(tempDB, filepath, "postgres")
 }
 func (d *PostgresDriver) GetTableIndexes(database, table string) ([]IndexInfo, error) {
 	targetDSN := replacePostgresDB(d.dsn, database)
@@ -1272,7 +1276,7 @@ func (d *PostgresDriver) GetDatabaseSettings(database string) (*DatabaseSettings
 }
 
 func (d *PostgresDriver) ExplainQuery(database, query string) (*QueryExplanation, error) {
-	if err := GuardCatalogSQL(query); err != nil {
+	if err := GuardCatalogSQLFor(query, "postgres"); err != nil {
 		return nil, err
 	}
 	stmts, err := splitSQLStatementsFor(strings.NewReader(query), "postgres")

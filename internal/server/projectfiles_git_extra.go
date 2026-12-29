@@ -240,7 +240,7 @@ func detectGitRemoteHost(ctx context.Context, root, errText string) string {
 }
 
 func (s *Server) writeGitNetworkError(w http.ResponseWriter, r *http.Request, root string, out []byte) {
-	msg := strings.TrimSpace(string(out))
+	msg := redactSecretsInText(strings.TrimSpace(string(out)))
 	if msg == "" {
 		msg = "git remote operation failed"
 	}
@@ -256,9 +256,13 @@ func (s *Server) writeGitNetworkError(w http.ResponseWriter, r *http.Request, ro
 	writeError(w, http.StatusBadRequest, msg)
 }
 
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // runFilesGitNetwork runs network-bound git operations (fetch/pull/push) with
 // non-interactive prompts disabled, SLD's stored HTTPS credentials & SSH key (if configured),
-// and a longer timeout.
+// index.lock retry, and a longer timeout.
 func (s *Server) runFilesGitNetwork(ctx context.Context, root string, args ...string) ([]byte, error) {
 	mu := filesGitRepoMutex(root)
 	mu.Lock()
@@ -270,18 +274,33 @@ func (s *Server) runFilesGitNetwork(ctx context.Context, root string, args ...st
 	prefix := []string{"-c", "safe.directory=*"}
 	if credPath := s.gitCredentialsPath(); credPath != "" {
 		if _, err := os.Stat(credPath); err == nil {
-			prefix = append(prefix, "-c", "credential.helper=", "-c", "credential.helper=store --file="+credPath)
+			quoted := shellSingleQuote(filepath.ToSlash(credPath))
+			prefix = append(prefix, "-c", "credential.helper=", "-c", "credential.helper=store --file="+quoted)
 		}
 	}
 	prefix = append(prefix, "-C", root)
 	fullArgs := append(prefix, args...)
-	cmd := exec.CommandContext(gctx, "git", fullArgs...)
 	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GCM_INTERACTIVE=never")
 	if sshCmd := s.gitSSHCommand(); sshCmd != "" {
 		env = append(env, "GIT_SSH_COMMAND="+sshCmd)
 	}
-	cmd.Env = env
-	return cmd.CombinedOutput()
+
+	var out []byte
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		cmd := exec.CommandContext(gctx, "git", fullArgs...)
+		cmd.Env = env
+		out, err = cmd.CombinedOutput()
+		if err == nil || !isGitIndexLockContention(out) || attempt == 3 {
+			return out, err
+		}
+		select {
+		case <-gctx.Done():
+			return out, gctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
+		}
+	}
+	return out, err
 }
 
 // POST /api/v2/projects/{id}/files/git/fetch
@@ -301,7 +320,7 @@ func (s *Server) handleFilesGitFetch(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"fetched": true,
-		"output":  strings.TrimSpace(string(out)),
+		"output":  redactSecretsInText(strings.TrimSpace(string(out))),
 	})
 }
 
@@ -332,7 +351,7 @@ func (s *Server) handleFilesGitPull(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pulled": true,
-		"output": strings.TrimSpace(string(out)),
+		"output": redactSecretsInText(strings.TrimSpace(string(out))),
 	})
 }
 
@@ -356,7 +375,7 @@ func (s *Server) handleFilesGitPush(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, map[string]any{
 					"pushed":       true,
 					"set_upstream": true,
-					"output":       strings.TrimSpace(string(out2)),
+					"output":       redactSecretsInText(strings.TrimSpace(string(out2))),
 				})
 				return
 			}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
+	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 )
 
 func buildSearchMatcher(query string, caseSensitive, useRegex, wholeWord bool) (*regexp.Regexp, error) {
@@ -288,7 +289,7 @@ func (s *Server) handleFormatFile(w http.ResponseWriter, r *http.Request) {
 			containers, _ := s.opts.Engine.ListProjectContainers(r.Context(), id.ID)
 			target, _ := pickShellContainer(containers, "")
 			if target != nil && target.State == "running" {
-				if formatted, toolName, ok := runContainerFormatter(r.Context(), executor, target.ID, body.Path, body.Content); ok {
+				if formatted, toolName, ok := runContainerFormatter(r.Context(), executor, target, root, body.Path, body.Content); ok {
 					writeJSON(w, http.StatusOK, map[string]any{
 						"formatted": formatted,
 						"formatter": toolName,
@@ -313,55 +314,64 @@ func (s *Server) handleFormatFile(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func runContainerFormatter(ctx context.Context, execer docker.Executor, containerID, relPath, content string) (string, string, bool) {
+func runContainerFormatter(ctx context.Context, execer docker.Executor, target *reconcile.ActualContainer, root, relPath, content string) (string, string, bool) {
 	lower := strings.ToLower(relPath)
 	ext := strings.ToLower(filepath.Ext(lower))
+	safeArg := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(relPath)), "/")
+	if safeArg != "" && !strings.HasPrefix(safeArg, "./") {
+		safeArg = "./" + safeArg
+	}
 
 	fctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
+	makeOpts := func(cmd []string, out, errBuf *limitedBuffer) docker.ExecOptions {
+		opts := docker.ExecOptions{
+			Cmd:    cmd,
+			Stdin:  strings.NewReader(content),
+			Stdout: out,
+			Stderr: errBuf,
+		}
+		if runsAsOwner(target) {
+			opts.User = projectOwner(root)
+			opts.Env = []string{"HOME=/tmp"}
+		}
+		return opts
+	}
+
 	// Prettier for JS/TS/CSS/HTML/Vue/Svelte/Markdown/YAML
 	switch ext {
 	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".css", ".scss", ".less", ".html", ".vue", ".svelte", ".md", ".yaml", ".yml":
-		var out, errBuf bytes.Buffer
-		code, err := execer.Exec(fctx, containerID, docker.ExecOptions{
-			Cmd:    []string{"sh", "-c", `if [ -x ./node_modules/.bin/prettier ]; then ./node_modules/.bin/prettier --stdin-filepath "$1"; elif command -v prettier >/dev/null 2>&1; then prettier --stdin-filepath "$1"; else exit 127; fi`, "sh", relPath},
-			Stdin:  strings.NewReader(content),
-			Stdout: &out,
-			Stderr: &errBuf,
-		})
-		if err == nil && code == 0 && out.Len() > 0 {
-			return out.String(), "prettier", true
+		out := &limitedBuffer{max: maxEditableFile}
+		errBuf := &limitedBuffer{max: 64 << 10}
+		code, err := execer.Exec(fctx, target.ID, makeOpts(
+			[]string{"sh", "-c", `if [ -x ./node_modules/.bin/prettier ]; then ./node_modules/.bin/prettier --stdin-filepath "$1"; elif command -v prettier >/dev/null 2>&1; then prettier --stdin-filepath "$1"; else exit 127; fi`, "sh", safeArg},
+			out, errBuf,
+		))
+		if err == nil && code == 0 && out.buf.Len() > 0 && !out.truncated {
+			return out.buf.String(), "prettier", true
 		}
 	}
 
 	// Laravel Pint for PHP (non-blade)
 	if ext == ".php" && !strings.HasSuffix(lower, ".blade.php") {
-		var out, errBuf bytes.Buffer
-		script := `if [ -x ./vendor/bin/pint ]; then tmp=$(mktemp /tmp/sld-fmt-XXXXXX.php); cat > "$tmp"; ./vendor/bin/pint --quiet "$tmp" >/dev/null 2>&1 && cat "$tmp"; rc=$?; rm -f "$tmp"; exit $rc; else exit 127; fi`
-		code, err := execer.Exec(fctx, containerID, docker.ExecOptions{
-			Cmd:    []string{"sh", "-c", script},
-			Stdin:  strings.NewReader(content),
-			Stdout: &out,
-			Stderr: &errBuf,
-		})
-		if err == nil && code == 0 && out.Len() > 0 {
-			return out.String(), "pint", true
+		out := &limitedBuffer{max: maxEditableFile}
+		errBuf := &limitedBuffer{max: 64 << 10}
+		script := `if [ -x ./vendor/bin/pint ]; then tmp=$(mktemp /tmp/sld-fmt-XXXXXX.php); trap 'rm -f "$tmp"' EXIT; cat > "$tmp"; ./vendor/bin/pint --quiet "$tmp" >/dev/null 2>&1 && cat "$tmp"; else exit 127; fi`
+		code, err := execer.Exec(fctx, target.ID, makeOpts([]string{"sh", "-c", script}, out, errBuf))
+		if err == nil && code == 0 && out.buf.Len() > 0 && !out.truncated {
+			return out.buf.String(), "pint", true
 		}
 	}
 
 	// RuboCop for Ruby
 	if ext == ".rb" {
-		var out, errBuf bytes.Buffer
+		out := &limitedBuffer{max: maxEditableFile}
+		errBuf := &limitedBuffer{max: 64 << 10}
 		script := `if command -v rubocop >/dev/null 2>&1; then rubocop --stdin "$1" -a --stderr --format quiet 2>/dev/null; elif [ -x ./bin/rubocop ]; then ./bin/rubocop --stdin "$1" -a --stderr --format quiet 2>/dev/null; else exit 127; fi`
-		code, err := execer.Exec(fctx, containerID, docker.ExecOptions{
-			Cmd:    []string{"sh", "-c", script, "sh", relPath},
-			Stdin:  strings.NewReader(content),
-			Stdout: &out,
-			Stderr: &errBuf,
-		})
-		if err == nil && code == 0 && out.Len() > 0 {
-			return out.String(), "rubocop", true
+		code, err := execer.Exec(fctx, target.ID, makeOpts([]string{"sh", "-c", script, "sh", safeArg}, out, errBuf))
+		if err == nil && code == 0 && out.buf.Len() > 0 && !out.truncated {
+			return out.buf.String(), "rubocop", true
 		}
 	}
 
@@ -410,7 +420,10 @@ func runFilesGit(ctx context.Context, root string, args ...string) ([]byte, erro
 	mu := filesGitRepoMutex(root)
 	mu.Lock()
 	defer mu.Unlock()
+	return runFilesGitUnlocked(ctx, root, args...)
+}
 
+func runFilesGitUnlocked(ctx context.Context, root string, args ...string) ([]byte, error) {
 	backoffs := []time.Duration{
 		120 * time.Millisecond,
 		200 * time.Millisecond,
@@ -514,11 +527,17 @@ func (s *Server) handleFilesGitUnstage(w http.ResponseWriter, r *http.Request) {
 		}
 		args = append([]string{"reset", "HEAD", "--"}, paths...)
 	}
+	// Unborn HEAD (brand-new repo with no commits yet) -> git rm --cached
 	if out, err := runFilesGit(r.Context(), root, args...); err != nil {
-		// Unborn HEAD (brand-new repo with no commits yet) -> git rm --cached
-		if strings.Contains(string(out), "HEAD") && !body.All {
-			paths, _ := validateGitPaths(root, body.Paths)
-			if out2, err2 := runFilesGit(r.Context(), root, append([]string{"rm", "--cached", "--"}, paths...)...); err2 != nil {
+		if strings.Contains(string(out), "HEAD") {
+			var rmArgs []string
+			if body.All {
+				rmArgs = []string{"rm", "--cached", "-r", "--", "."}
+			} else {
+				paths, _ := validateGitPaths(root, body.Paths)
+				rmArgs = append([]string{"rm", "--cached", "--"}, paths...)
+			}
+			if out2, err2 := runFilesGit(r.Context(), root, rmArgs...); err2 != nil {
 				writeError(w, http.StatusBadRequest, strings.TrimSpace(string(out2)))
 				return
 			}
@@ -550,9 +569,15 @@ func (s *Server) handleFilesGitDiscard(w http.ResponseWriter, r *http.Request) {
 	}
 	rel := paths[0]
 
-	// Check whether file is tracked in git; if untracked, remove it directly.
-	if _, err := runFilesGitReadOnly(r.Context(), root, "ls-files", "--error-unmatch", "--", rel); err != nil {
-		abs, rerr := resolveInProject(root, rel, true)
+	// Explicitly verify untracked status via git status rather than treating
+	// any ls-files error (e.g. index.lock contention or timeout) as untracked.
+	statusOut, statusErr := runFilesGitReadOnly(r.Context(), root, "status", "--porcelain=v1", "-z", "-uall", "--", rel)
+	if statusErr != nil {
+		writeError(w, http.StatusBadRequest, strings.TrimSpace(string(statusOut)))
+		return
+	}
+	if strings.HasPrefix(string(statusOut), "?? ") {
+		abs, rerr := resolveLeafInProject(root, rel)
 		if rerr != nil {
 			writeError(w, http.StatusNotFound, "file not found")
 			return
@@ -590,18 +615,24 @@ func (s *Server) handleFilesGitCommit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "commit message is required")
 		return
 	}
+	// Hold the repo lock across stage_all + commit so concurrent stage/stash
+	// calls cannot interleave between `git add -A` and `git commit`.
+	mu := filesGitRepoMutex(root)
+	mu.Lock()
+	defer mu.Unlock()
+
 	if body.StageAll {
-		if out, err := runFilesGit(r.Context(), root, "add", "-A"); err != nil {
+		if out, err := runFilesGitUnlocked(r.Context(), root, "add", "-A"); err != nil {
 			writeError(w, http.StatusBadRequest, strings.TrimSpace(string(out)))
 			return
 		}
 	}
 	// Provide fallback identity only if the repo/container has none configured.
-	out, err := runFilesGit(r.Context(), root, "commit", "-m", msg)
+	out, err := runFilesGitUnlocked(r.Context(), root, "commit", "-m", msg)
 	if err != nil {
 		text := strings.TrimSpace(string(out))
 		if strings.Contains(text, "Please tell me who you are") || strings.Contains(text, "user.name") {
-			out, err = runFilesGit(r.Context(), root, "-c", "user.name=SLD Developer", "-c", "user.email=dev@sld.local", "commit", "-m", msg)
+			out, err = runFilesGitUnlocked(r.Context(), root, "-c", "user.name=SLD Developer", "-c", "user.email=dev@sld.local", "commit", "-m", msg)
 		}
 	}
 	if err != nil {

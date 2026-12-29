@@ -878,14 +878,22 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
     [projectId, success, toastError, gitStatusQuery, onConfigSaved],
   );
 
+  const activeTabPath = activeTab?.path;
+  const activeTabKind = activeTab?.kind;
+  const activeTabLoading = activeTab?.loading;
+  const activeTabContent = activeTab?.content;
+  const activeTabOriginalContent = activeTab?.originalContent;
+  const activeTabConflict = activeTab?.conflict;
+  const activeTabDeletedOnDisk = activeTab?.deletedOnDisk;
+
   // Debounced Auto Save (900ms after last edit). Automatically pauses on conflicted or deleted tabs.
   useEffect(() => {
-    if (!autoSave || !activeTab || activeTab.kind !== "text") return;
-    if (activeTab.loading || activeTab.conflict || activeTab.deletedOnDisk) return;
-    if (activeTab.content === activeTab.originalContent) return;
-    if (savingPath === activeTab.path) return;
+    if (!autoSave || !activeTabPath || activeTabKind !== "text") return;
+    if (activeTabLoading || activeTabConflict || activeTabDeletedOnDisk) return;
+    if (activeTabContent === activeTabOriginalContent) return;
+    if (savingPath === activeTabPath) return;
 
-    const targetPath = activeTab.path;
+    const targetPath = activeTabPath;
     const timer = window.setTimeout(() => {
       const latest = tabsRef.current.find((t) => t.path === targetPath);
       if (
@@ -902,13 +910,13 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
     return () => window.clearTimeout(timer);
   }, [
     autoSave,
-    activeTab?.path,
-    activeTab?.kind,
-    activeTab?.loading,
-    activeTab?.content,
-    activeTab?.originalContent,
-    activeTab?.conflict,
-    activeTab?.deletedOnDisk,
+    activeTabPath,
+    activeTabKind,
+    activeTabLoading,
+    activeTabContent,
+    activeTabOriginalContent,
+    activeTabConflict,
+    activeTabDeletedOnDisk,
     savingPath,
     saveTab,
   ]);
@@ -1590,19 +1598,27 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
     editor.focus();
   }, []);
 
+  const activeTabModTime = activeTab?.modTime;
+  const activeTabDiffMode = activeTab?.diffMode;
+
   // Debounced syntax diagnostics -> Monaco editor markers
   useEffect(() => {
     if (diagTimerRef.current !== null) {
       window.clearTimeout(diagTimerRef.current);
       diagTimerRef.current = null;
     }
-    if (!activeTab || activeTab.kind !== "text" || activeTab.loading) {
+    if (!activeTabPath || activeTabKind !== "text" || activeTabLoading) {
       setDiagnostics([]);
       setDiagnosticsChecker("");
+      const monaco = monacoRef.current;
+      const model = editorRef.current?.getModel();
+      if (monaco && model) {
+        monaco.editor.setModelMarkers(model, "sld-diagnostics", []);
+      }
       return;
     }
-    const targetPath = activeTab.path;
-    const targetContent = activeTab.content;
+    const targetPath = activeTabPath;
+    const targetContent = activeTabContent ?? "";
     let cancelled = false;
     diagTimerRef.current = window.setTimeout(async () => {
       try {
@@ -1642,7 +1658,7 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
         diagTimerRef.current = null;
       }
     };
-  }, [projectId, activeTab?.path, activeTab?.content, activeTab?.loading, activeTab?.kind]);
+  }, [projectId, activeTabPath, activeTabContent, activeTabLoading, activeTabKind]);
 
   const toggleBlame = useCallback(() => {
     setBlameEnabled((prev) => {
@@ -1658,12 +1674,12 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
 
   // Fetch Git Blame for active tracked file
   useEffect(() => {
-    if (!blameEnabled || !isGitRepo || !activeTab || activeTab.kind !== "text" || activeTab.loading) {
+    if (!blameEnabled || !isGitRepo || !activeTabPath || activeTabKind !== "text" || activeTabLoading) {
       setBlameLines(new Map());
       return;
     }
     let cancelled = false;
-    v2.fileBlame(projectId, activeTab.path)
+    v2.fileBlame(projectId, activeTabPath)
       .then((res) => {
         if (cancelled) return;
         const map = new Map<number, FileBlameLine>();
@@ -1680,7 +1696,7 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
     return () => {
       cancelled = true;
     };
-  }, [projectId, blameEnabled, isGitRepo, activeTab?.path, activeTab?.modTime, activeTab?.loading, activeTab?.kind]);
+  }, [projectId, blameEnabled, isGitRepo, activeTabPath, activeTabModTime, activeTabLoading, activeTabKind]);
 
   const activeBlameLine = blameLines.get(cursorPos.line) ?? null;
 
@@ -1689,7 +1705,7 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
     const editor = editorRef.current;
     const monaco = monacoRef.current;
     if (!editor || !monaco) return;
-    if (!blameEnabled || !activeBlameLine || !activeTab || activeTab.diffMode || activeTab.kind !== "text") {
+    if (!blameEnabled || !activeBlameLine || !activeTabPath || activeTabDiffMode || activeTabKind !== "text") {
       if (blameDecoRef.current.length > 0) {
         blameDecoRef.current = editor.deltaDecorations(blameDecoRef.current, []);
       }
@@ -1722,7 +1738,7 @@ export function ProjectFiles({ projectId, projectName, project, openTarget, onCo
         },
       },
     ]);
-  }, [blameEnabled, activeBlameLine, cursorPos.line, activeTab?.path, activeTab?.diffMode, activeTab?.kind]);
+  }, [blameEnabled, activeBlameLine, cursorPos.line, activeTabPath, activeTabDiffMode, activeTabKind]);
 
   const openBlameCommit = useCallback(
     async (hash: string) => {

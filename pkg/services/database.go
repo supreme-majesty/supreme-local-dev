@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -401,14 +402,31 @@ func ListDatabaseSummariesWithDriver(drv DatabaseDriver) ([]DatabaseSummary, err
 
 // ensureConnected reconnects if needed
 func (d *DatabaseService) ensureConnected() error {
+	_, err := d.connectedDriver()
+	return err
+}
+
+// connectedDriver ensures the active driver is connected and returns a safe
+// snapshot of the driver reference under d.mu so callers never race with
+// concurrent SetTarget/SetDriver swaps.
+func (d *DatabaseService) connectedDriver() (DatabaseDriver, error) {
 	d.mu.RLock()
 	drv := d.Driver
 	d.mu.RUnlock()
 
 	if drv != nil && drv.IsConnected() {
-		return nil
+		return drv, nil
 	}
-	return d.Connect()
+	if err := d.Connect(); err != nil {
+		return nil, err
+	}
+	d.mu.RLock()
+	drv = d.Driver
+	d.mu.RUnlock()
+	if drv == nil {
+		return nil, fmt.Errorf("database driver is not initialized")
+	}
+	return drv, nil
 }
 
 // GetCollations safely returns available server collations after ensuring a connection.
@@ -644,13 +662,14 @@ func (d *DatabaseService) GetTableDataEx(database, table string, page, perPage i
 
 // ExecuteQuery executes a SQL query
 func (d *DatabaseService) ExecuteQuery(database, query string, txId string) (*QueryResult, error) {
-	if err := GuardCatalogSQL(query); err != nil {
+	drv, err := d.connectedDriver()
+	if err != nil {
 		return nil, err
 	}
-	if err := d.ensureConnected(); err != nil {
+	if err := GuardCatalogSQLFor(query, d.DriverName()); err != nil {
 		return nil, err
 	}
-	return d.Driver.ExecuteQuery(database, query, txId)
+	return drv.ExecuteQuery(database, query, txId)
 }
 
 func (d *DatabaseService) BeginTransaction(database string) (string, error) {
@@ -743,7 +762,8 @@ func (d *DatabaseService) GetStats(database string) (map[string]interface{}, err
 }
 
 func (d *DatabaseService) InitializeMigrations(database string) error {
-	if err := d.ensureConnected(); err != nil {
+	drv, err := d.connectedDriver()
+	if err != nil {
 		return err
 	}
 
@@ -755,19 +775,47 @@ func (d *DatabaseService) InitializeMigrations(database string) error {
 			applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		) ENGINE=InnoDB;
 	`
-	// Adjust for Postgres if needed, but for now we'll stick to MySQL compatible or use Driver specific logic
-	// In a real multi-db app, we'd put this in the driver.
+	if d.DriverName() == "postgres" {
+		query = `
+			CREATE TABLE IF NOT EXISTS _sld_migrations (
+				id SERIAL PRIMARY KEY,
+				version VARCHAR(255) NOT NULL UNIQUE,
+				name VARCHAR(255) NOT NULL,
+				applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+			);
+		`
+	}
 
-	_, err := d.Query(database, query, nil)
+	_, err = drv.Query(database, query, nil)
 	return err
 }
 
+func toIntValue(v interface{}) int {
+	switch x := v.(type) {
+	case int64:
+		return int(x)
+	case int:
+		return x
+	case float64:
+		return int(x)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(x))
+		return n
+	case []byte:
+		n, _ := strconv.Atoi(strings.TrimSpace(string(x)))
+		return n
+	default:
+		return 0
+	}
+}
+
 func (d *DatabaseService) GetAppliedMigrations(database string) ([]Migration, error) {
-	if err := d.ensureConnected(); err != nil {
+	drv, err := d.connectedDriver()
+	if err != nil {
 		return nil, err
 	}
 
-	rows, err := d.Query(database, "SELECT id, version, name, applied_at FROM _sld_migrations ORDER BY version DESC", nil)
+	rows, err := drv.Query(database, "SELECT id, version, name, applied_at FROM _sld_migrations ORDER BY version DESC", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -775,9 +823,9 @@ func (d *DatabaseService) GetAppliedMigrations(database string) ([]Migration, er
 	var migrations []Migration
 	for _, row := range rows {
 		m := Migration{
-			ID:      int(row["id"].(int64)),
-			Version: row["version"].(string),
-			Name:    row["name"].(string),
+			ID:      toIntValue(row["id"]),
+			Version: fmt.Sprint(row["version"]),
+			Name:    fmt.Sprint(row["name"]),
 		}
 		if t, ok := row["applied_at"].(time.Time); ok {
 			m.AppliedAt = t
@@ -828,13 +876,30 @@ func (d *DatabaseService) GetPendingMigrations(database string) ([]Migration, er
 	return pending, nil
 }
 
+func safeSinglePathName(label, name string) error {
+	if name == "" || name == "." || name == ".." ||
+		strings.ContainsAny(name, `/\:`+"\x00") ||
+		filepath.Base(name) != name {
+		return fmt.Errorf("invalid %s: %q", label, name)
+	}
+	return nil
+}
+
 func (d *DatabaseService) CreateMigration(database, name string) (string, error) {
+	if err := safeSinglePathName("database", database); err != nil {
+		return "", err
+	}
+	if err := safeSinglePathName("migration name", name); err != nil {
+		return "", err
+	}
 	version := time.Now().Format("20060102150405")
 	filename := fmt.Sprintf("%s_%s.sql", version, name)
 
 	// Create migrations dir if not exists
 	dir := filepath.Join("migrations", database)
-	os.MkdirAll(dir, 0755)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
 
 	path := filepath.Join(dir, filename)
 	content := "-- UP\n\n\n-- DOWN\n\n"
@@ -847,6 +912,12 @@ func (d *DatabaseService) CreateMigration(database, name string) (string, error)
 }
 
 func (d *DatabaseService) RunMigration(database, filename string) error {
+	if err := safeSinglePathName("database", database); err != nil {
+		return err
+	}
+	if err := safeSinglePathName("migration filename", filename); err != nil {
+		return err
+	}
 	dir := filepath.Join("migrations", database)
 	path := filepath.Join(dir, filename)
 
@@ -1136,7 +1207,17 @@ func (d *DatabaseService) AnonymizeTable(config MaskingConfig) error {
 	return d.CommitTransaction(txId)
 }
 func (d *DatabaseService) AnalyzeQueryPlan(database, query string) (*QueryResult, error) {
-	explainQuery := "EXPLAIN " + query
+	if err := d.ensureConnected(); err != nil {
+		return nil, err
+	}
+	stmts, err := splitSQLStatementsFor(strings.NewReader(query), d.DriverName())
+	if err != nil {
+		return nil, err
+	}
+	if len(stmts) != 1 {
+		return nil, fmt.Errorf("EXPLAIN requires a single SQL statement (got %d)", len(stmts))
+	}
+	explainQuery := "EXPLAIN " + strings.TrimSpace(stmts[0])
 	return d.ExecuteQuery(database, explainQuery, "")
 }
 
@@ -1303,6 +1384,9 @@ func (d *DatabaseService) ListSnapshots() ([]Snapshot, error) {
 
 // RestoreSnapshot restores a database from a snapshot
 func (d *DatabaseService) RestoreSnapshot(filename string) error {
+	if err := safeSinglePathName("snapshot filename", filename); err != nil {
+		return err
+	}
 	snapPath := filepath.Join(d.SnapDir, filename)
 
 	if _, err := os.Stat(snapPath); os.IsNotExist(err) {
@@ -1316,20 +1400,24 @@ func (d *DatabaseService) RestoreSnapshot(filename string) error {
 	if err := RejectSystemDatabase(dbName); err != nil {
 		return err
 	}
-	if err := d.ensureConnected(); err != nil {
+	drv, err := d.connectedDriver()
+	if err != nil {
 		return err
 	}
 
 	if t := d.tool(toolClient, d.restoreClientArgs(dbName)...); t.InContainer() {
 		return t.restoreFromFile(snapPath)
 	}
-	return d.Driver.RestoreSnapshot(dbName, snapPath)
+	return drv.RestoreSnapshot(dbName, snapPath)
 }
 
 // DeleteSnapshot deletes a snapshot file
 func (d *DatabaseService) DeleteSnapshot(filename string) error {
-	filepath := filepath.Join(d.SnapDir, filename)
-	return os.Remove(filepath)
+	if err := safeSinglePathName("snapshot filename", filename); err != nil {
+		return err
+	}
+	target := filepath.Join(d.SnapDir, filename)
+	return os.Remove(target)
 }
 
 // RewindDatabase is a "Time-Travel" restore that first creates a safety backup

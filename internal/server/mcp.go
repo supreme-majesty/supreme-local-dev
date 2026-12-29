@@ -495,6 +495,11 @@ func validateReadOnlySQL(raw string) (string, error) {
 	}
 	// Trim trailing single semicolon.
 	q = strings.TrimSpace(strings.TrimRight(q, "; \t\r\n"))
+	// Reject PostgreSQL dollar-quoting ($$...$$ / $tag$...$tag$) and MySQL # line
+	// comments which can confuse string-literal stripping across dialects.
+	if strings.Contains(q, "$") && (strings.Contains(q, "$$") || regexp.MustCompile(`\$[A-Za-z_][A-Za-z0-9_]*\$`).MatchString(q)) {
+		return "", errors.New("dollar-quoted SQL literals are not allowed in read-only queries")
+	}
 	stripped := strings.TrimSpace(mcpSQLCommentRe.ReplaceAllString(q, " "))
 	if stripped == "" {
 		return "", errors.New("sql query is empty")
@@ -502,13 +507,16 @@ func validateReadOnlySQL(raw string) (string, error) {
 	// Strip string literals before scanning for statement-chaining semicolons.
 	noStrings := sqlSingleStrRe.ReplaceAllString(stripped, "''")
 	noStrings = sqlDoubleStrRe.ReplaceAllString(noStrings, `""`)
-	if strings.Contains(noStrings, ";") {
-		return "", errors.New("multiple SQL statements are not allowed")
+	if strings.Contains(noStrings, ";") || strings.Contains(noStrings, "#") {
+		return "", errors.New("multiple SQL statements or # comments are not allowed")
 	}
 	if !mcpSQLReadOnlyRe.MatchString(stripped) {
 		return "", errors.New("only read-only SELECT, SHOW, DESCRIBE, or EXPLAIN queries are permitted via MCP")
 	}
 	lower := strings.ToLower(noStrings)
+	if strings.HasPrefix(lower, "explain") && regexp.MustCompile(`\banalyze\b`).MatchString(lower) {
+		return "", errors.New("EXPLAIN ANALYZE is not allowed in read-only queries")
+	}
 	if strings.Contains(lower, "into outfile") || strings.Contains(lower, "into dumpfile") {
 		return "", errors.New("file export clauses are not allowed")
 	}
@@ -761,7 +769,13 @@ func (s *Server) callMCPTool(ctx context.Context, name string, args map[string]a
 		if err != nil {
 			return nil, err
 		}
-		out, err := s.dbQueryInDB(ctx, srv, dbName, sqlStr)
+		roSQL := sqlStr
+		if srv.Engine == "postgres" {
+			roSQL = "BEGIN TRANSACTION READ ONLY; " + sqlStr + "; ROLLBACK;"
+		} else if srv.Engine == "mysql" || srv.Engine == "mariadb" {
+			roSQL = "SET SESSION TRANSACTION READ ONLY; " + sqlStr + ";"
+		}
+		out, err := s.dbQueryInDB(ctx, srv, dbName, roSQL)
 		if err != nil {
 			return nil, err
 		}

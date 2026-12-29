@@ -7,6 +7,13 @@ on:
     branches: ["main"]
   workflow_call:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate-daemon:
     name: Validate Daemon (Go)
@@ -35,7 +42,7 @@ jobs:
 
       # Security Scan (Go)
       - name: Run Trivy vulnerability scanner (Repo)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@0.30.0
         with:
           scan-type: "fs"
           ignore-unfixed: true
@@ -107,9 +114,8 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      # If there's a type-check script (tsk), run it. Assuming standard vite setup often has `tsc -b` in build `build`.
       - name: Type Check
-        run: npx tsc --noEmit
+        run: npx tsc -b --noEmit
 
       - name: Production Build & Bundle Integrity Check
         run: |

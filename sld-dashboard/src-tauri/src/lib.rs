@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Serialize)]
 pub struct DesktopDockerStatus {
@@ -18,10 +19,11 @@ fn ensure_trusted_origin(window: &tauri::WebviewWindow) -> Result<(), String> {
     .map_err(|e| format!("unable to verify window URL: {e}"))?;
   let scheme = url.scheme();
   let host = url.host_str().unwrap_or("");
+  let port = url.port();
+  let is_local_host = host == "127.0.0.1" || host == "localhost" || host == "[::1]";
   let trusted = scheme == "tauri"
     || host == "tauri.localhost"
-    || ((scheme == "http" || scheme == "https")
-      && (host == "127.0.0.1" || host == "localhost" || host == "[::1]"));
+    || ((scheme == "http" || scheme == "https") && is_local_host && port == Some(2025));
   if !trusted {
     return Err(format!("desktop command blocked on untrusted origin: {url}"));
   }
@@ -60,8 +62,10 @@ fn docker_candidates() -> Vec<String> {
       PathBuf::from("/opt/homebrew/bin/docker"),
       PathBuf::from("/Applications/Docker.app/Contents/Resources/bin/docker"),
       PathBuf::from("/usr/bin/docker"),
+      PathBuf::from("/snap/bin/docker"),
     ];
     if let Ok(home) = std::env::var("HOME") {
+      paths.push(PathBuf::from(&home).join(".docker/bin/docker"));
       paths.push(PathBuf::from(&home).join(".orbstack/bin/docker"));
       paths.push(PathBuf::from(&home).join(".rd/bin/docker"));
     }
@@ -78,11 +82,15 @@ fn docker_candidates() -> Vec<String> {
   list
 }
 
-fn run_docker(args: &[&str]) -> Result<Output, std::io::Error> {
+fn run_docker_timeout(args: &[&str], timeout: Duration) -> Result<Output, std::io::Error> {
   let mut last_err: Option<std::io::Error> = None;
   for bin in docker_candidates() {
     let mut cmd = Command::new(&bin);
-    cmd.args(args);
+    cmd
+      .args(args)
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped());
 
     #[cfg(target_os = "windows")]
     {
@@ -91,8 +99,27 @@ fn run_docker(args: &[&str]) -> Result<Output, std::io::Error> {
       cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    match cmd.output() {
-      Ok(output) => return Ok(output),
+    match cmd.spawn() {
+      Ok(mut child) => {
+        let deadline = Instant::now() + timeout;
+        loop {
+          match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output(),
+            Ok(None) => {
+              if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(std::io::Error::new(
+                  std::io::ErrorKind::TimedOut,
+                  format!("docker {} timed out after {}s", args.first().copied().unwrap_or(""), timeout.as_secs()),
+                ));
+              }
+              std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => return Err(err),
+          }
+        }
+      }
       Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
         last_err = Some(err);
         continue;
@@ -103,6 +130,10 @@ fn run_docker(args: &[&str]) -> Result<Output, std::io::Error> {
   Err(last_err.unwrap_or_else(|| {
     std::io::Error::new(std::io::ErrorKind::NotFound, "docker CLI not found")
   }))
+}
+
+fn run_docker(args: &[&str]) -> Result<Output, std::io::Error> {
+  run_docker_timeout(args, Duration::from_secs(20))
 }
 
 fn is_valid_container_name(name: &str) -> bool {
@@ -119,7 +150,7 @@ fn is_sld_control_plane(name: &str, image: &str, ports: &str) -> bool {
   if name_lc == "sld" || name_lc == "sld-app-1" || name_lc.ends_with("-sld-1") {
     return true;
   }
-  if ports.contains("2025->2025") {
+  if ports.contains("->2025/tcp") {
     return true;
   }
   let img_no_tag = image
@@ -132,6 +163,24 @@ fn is_sld_control_plane(name: &str, image: &str, ports: &str) -> bool {
     .to_ascii_lowercase();
   let repo_tail = img_no_tag.rsplit('/').next().unwrap_or(&img_no_tag);
   repo_tail == "sld" || repo_tail == "sld-app"
+}
+
+fn verify_is_sld_container(name: &str) -> Result<bool, String> {
+  let out = run_docker(&[
+    "inspect",
+    "--format",
+    "{{.Name}}\t{{.Config.Image}}",
+    name,
+  ])
+  .map_err(|e| format!("failed to inspect Docker container '{name}': {e}"))?;
+  if !out.status.success() {
+    return Ok(false);
+  }
+  let line = String::from_utf8_lossy(&out.stdout);
+  let mut parts = line.trim().split('\t');
+  let cname = parts.next().unwrap_or("").trim_start_matches('/');
+  let image = parts.next().unwrap_or("");
+  Ok(is_sld_control_plane(cname, image, ""))
 }
 
 fn find_sld_container() -> Result<Option<(String, bool)>, String> {
@@ -311,7 +360,16 @@ async fn desktop_fetch_token(
 
   tauri::async_runtime::spawn_blocking(move || {
     let target = match requested {
-      Some(name) => name,
+      Some(name) => {
+        if verify_is_sld_container(&name)? {
+          name
+        } else {
+          match find_sld_container()? {
+            Some((detected, true)) => detected,
+            _ => return Err(format!("Container '{name}' is not a running SLD control plane.")),
+          }
+        }
+      }
       None => match find_sld_container()? {
         Some((name, true)) => name,
         Some((name, false)) => {
@@ -323,10 +381,28 @@ async fn desktop_fetch_token(
       },
     };
 
+    // 1. Prefer a non-rotating one-time desktop login ticket so CLI/MCP bearer
+    //    tokens in auth.json are never invalidated on desktop sign-in.
+    if let Ok(out) = run_docker(&["exec", &target, "sld", "desktop-ticket"]) {
+      if out.status.success() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+          if let Some(rest) = line.trim().strip_prefix("Desktop ticket:") {
+            let ticket = rest.trim();
+            if !ticket.is_empty() {
+              return Ok(ticket.to_string());
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Fall back to SLD_ADMIN_TOKEN env var if configured.
     if let Some(env_token) = extract_admin_token_env(&target) {
       return Ok(env_token);
     }
 
+    // 3. Backwards-compatible fallback for older SLD containers without desktop-ticket.
     let out = run_docker(&["exec", &target, "sld", "token"])
       .map_err(|e| format!("failed to run docker exec: {e}"))?;
     if !out.status.success() {
@@ -405,10 +481,14 @@ async fn desktop_start_sld(
     let args = vec![
       "run",
       "-d",
+      "--init",
       "--name",
       "sld",
       "--restart",
       "unless-stopped",
+      "--security-opt",
+      "no-new-privileges:true",
+      "--add-host=host.docker.internal:host-gateway",
       "-p",
       "127.0.0.1:2025:2025",
       "-v",
@@ -422,8 +502,8 @@ async fn desktop_start_sld(
       "insightifytech/sld:latest",
     ];
 
-    let out =
-      run_docker(&args).map_err(|e| format!("failed to launch SLD container: {e}"))?;
+    let out = run_docker_timeout(&args, Duration::from_secs(180))
+      .map_err(|e| format!("failed to launch SLD container: {e}"))?;
     if !out.status.success() {
       let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
       return Err(if stderr.is_empty() {

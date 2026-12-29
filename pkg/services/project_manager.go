@@ -481,17 +481,16 @@ func (pm *ProjectManager) OpenInEditor(path string, editorID string) error {
 			envVars = append(envVars, fmt.Sprintf("%s=%s", k, v))
 		}
 
-		// Wrap command to run in background with nohup style detachment
+		// Wrap command to run in background with nohup style detachment.
+		// Pass bin, path, and log as positional arguments to prevent shell injection
+		// and preserve spaces in paths.
 		debugLog := fmt.Sprintf("/tmp/sld-editor-%s.log", targetUser)
-		// Use setsid to fully detach the process from the controlling terminal
-		wrappedCmd := fmt.Sprintf("nohup %s %s > %s 2>&1 &", bin, path, debugLog)
-
 		cmdArgs := []string{
 			"-u", targetUser,
 			"env",
 		}
 		cmdArgs = append(cmdArgs, envVars...)
-		cmdArgs = append(cmdArgs, "/bin/sh", "-c", wrappedCmd)
+		cmdArgs = append(cmdArgs, "/bin/sh", "-c", `nohup "$1" "$2" > "$3" 2>&1 &`, "sh", bin, path, debugLog)
 
 		fmt.Printf("[DEBUG] Executing: sudo %v\n", cmdArgs)
 		cmd = exec.Command("sudo", cmdArgs...)

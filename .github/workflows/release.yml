@@ -15,6 +15,7 @@ jobs:
 
   sync-version:
     name: Sync Repository Version
+    needs: validate
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,6 +67,9 @@ jobs:
 
       - name: Install & Build Dashboard
         run: |
+          VERSION="${{ github.ref_name }}"
+          export VERSION_CLEAN="${VERSION#v}"
+          node -e "const fs=require('fs'); const p=JSON.parse(fs.readFileSync('package.json')); p.version=process.env.VERSION_CLEAN; fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n')"
           npm ci --no-audit --no-fund
           npx vite build
 
@@ -184,6 +188,11 @@ jobs:
         with:
           # Those targets are typically added automatically by tauri-action but explicit is safe
           targets: ${{ startsWith(matrix.platform, 'macos-') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sld-dashboard/src-tauri -> target
 
       - name: Install dependencies (Ubuntu only)
         if: matrix.platform == 'ubuntu-22.04'

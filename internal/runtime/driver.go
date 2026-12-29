@@ -4,8 +4,10 @@
 package runtime
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/supreme-majesty/supreme-local-dev/internal/hostenv"
 	"github.com/supreme-majesty/supreme-local-dev/internal/project"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
+	"github.com/supreme-majesty/supreme-local-dev/internal/workspace"
 )
 
 // Context is everything a driver needs to plan one project.
@@ -210,10 +213,13 @@ func publicURLEnv(ctx *Context, app *config.App) map[string]string {
 		return nil
 	}
 	var hosts []string
+	// Count ports across ALL apps (including app itself) so two apps sharing a
+	// default port (e.g. Next.js 3000 + NestJS 3000) never rewrite self URLs
+	// into a sibling's domain.
 	portCounts := map[int]int{}
 	for _, a := range ctx.Config.Apps {
 		hosts = append(hosts, a.Domain)
-		if a.Name != app.Name && a.Port > 0 && a.Domain != "" {
+		if a.Port > 0 && a.Domain != "" {
 			portCounts[a.Port]++
 		}
 	}
@@ -225,7 +231,7 @@ func publicURLEnv(ctx *Context, app *config.App) map[string]string {
 	}
 
 	fileEnv := ReadEnvFiles(AppRoot(ctx, app))
-	if wsSubdir := workspaceFilterDir(app.Command); wsSubdir != "" && app.Path == "" {
+	if wsSubdir := workspaceFilterDir(ctx.ProjectRoot, app.Command); wsSubdir != "" && app.Path == "" {
 		maps.Copy(fileEnv, ReadEnvFiles(filepath.Join(ctx.ProjectRoot, filepath.FromSlash(wsSubdir))))
 	}
 
@@ -240,14 +246,46 @@ func publicURLEnv(ctx *Context, app *config.App) map[string]string {
 }
 
 // workspaceFilterDir extracts the relative package folder from a workspace
-// command such as "corepack pnpm --filter ./apps/web run dev" or
-// "npm run dev -w apps/web".
-func workspaceFilterDir(cmd string) string {
+// command such as "corepack pnpm --filter ./apps/web run dev",
+// "npm run dev -w apps/web", "--filter=./web", or
+// "corepack yarn workspace @scope/web run dev".
+func workspaceFilterDir(projectRoot, cmd string) string {
 	fields := strings.Fields(cmd)
-	for i := 0; i+1 < len(fields); i++ {
-		if fields[i] == "--filter" || fields[i] == "-w" || fields[i] == "--workspace" {
-			dir := strings.TrimPrefix(fields[i+1], "./")
-			if dir != "" && !strings.HasPrefix(dir, "-") && !strings.Contains(dir, "..") && strings.Contains(dir, "/") {
+	var candidate string
+	var pkgName string
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		switch {
+		case (f == "--filter" || f == "-w" || f == "--workspace") && i+1 < len(fields):
+			candidate = fields[i+1]
+		case strings.HasPrefix(f, "--filter="):
+			candidate = strings.TrimPrefix(f, "--filter=")
+		case strings.HasPrefix(f, "--workspace="):
+			candidate = strings.TrimPrefix(f, "--workspace=")
+		case f == "workspace" && i+1 < len(fields):
+			pkgName = fields[i+1]
+		}
+	}
+	if candidate != "" {
+		dir := strings.TrimPrefix(candidate, "./")
+		if dir != "" && !strings.HasPrefix(dir, "-") && !strings.Contains(dir, "..") {
+			if info, err := os.Stat(filepath.Join(projectRoot, filepath.FromSlash(dir))); err == nil && info.IsDir() {
+				return dir
+			}
+			// Fallback when candidate is a package name rather than a path.
+			pkgName = candidate
+		}
+	}
+	if pkgName != "" && projectRoot != "" {
+		for _, dir := range workspace.Packages(projectRoot) {
+			raw, err := os.ReadFile(filepath.Join(projectRoot, filepath.FromSlash(dir), "package.json"))
+			if err != nil {
+				continue
+			}
+			var meta struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(raw, &meta) == nil && meta.Name == pkgName {
 				return dir
 			}
 		}

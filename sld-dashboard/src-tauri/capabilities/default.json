@@ -1,15 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "enables the default permissions for bundled UI and local SLD control plane",
+  "description": "enables default permissions for bundled UI and SLD local control plane on port 2025",
   "windows": [
     "main"
   ],
   "local": true,
   "remote": {
     "urls": [
-      "http://127.0.0.1:*/*",
-      "http://localhost:*/*"
+      "http://127.0.0.1:2025/*",
+      "http://localhost:2025/*",
+      "https://127.0.0.1:2025/*",
+      "https://localhost:2025/*",
+      "http://[::1]:2025/*"
     ]
   },
   "permissions": [

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -244,16 +243,25 @@ func (s *Server) runContainerLint(ctx context.Context, root string, cmd []string
 	if target == nil || target.State != "running" {
 		return "", false
 	}
-	var stdout, stderr bytes.Buffer
-	_, _ = executor.Exec(lctx, target.ID, docker.ExecOptions{
+	stdout := &limitedBuffer{max: 256 << 10}
+	stderr := &limitedBuffer{max: 256 << 10}
+	execOpts := docker.ExecOptions{
 		Cmd:    cmd,
 		Stdin:  strings.NewReader(content),
-		Stdout: &stdout,
-		Stderr: &stderr,
-	})
-	combined := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+		Stdout: stdout,
+		Stderr: stderr,
+	}
+	if runsAsOwner(target) {
+		execOpts.User = projectOwner(root)
+		execOpts.Env = []string{"HOME=/tmp"}
+	}
+	code, err := executor.Exec(lctx, target.ID, execOpts)
+	combined := strings.TrimSpace(stdout.buf.String() + "\n" + stderr.buf.String())
 	if strings.Contains(combined, "executable file not found") || strings.Contains(combined, "not found in $PATH") {
 		return "", false
+	}
+	if err == nil && code == 0 {
+		return "", true
 	}
 	return combined, true
 }

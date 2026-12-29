@@ -460,18 +460,20 @@ export function useRealtimeUpdates() {
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     const host = window.location.host;
     const url = `${protocol}//${host}/api/ws`;
-    const isMounted = true;
+    let isMounted = true;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       if (!isMounted) return;
 
-      ws.current = new WebSocket(url);
+      const socket = new WebSocket(url);
+      ws.current = socket;
 
-      ws.current.onopen = () => {
+      socket.onopen = () => {
         // console.log("SLD: Connected to detailed updates channel");
       };
 
-      ws.current.onmessage = (event) => {
+      socket.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === "sites:updated") {
@@ -483,22 +485,27 @@ export function useRealtimeUpdates() {
         }
       };
 
-      ws.current.onclose = () => {
+      socket.onclose = () => {
         if (isMounted) {
-          setTimeout(connect, 3000);
+          reconnectTimer = setTimeout(connect, 3000);
         }
       };
 
-      ws.current.onerror = () => {
-        // console.error("SLD: WS error", err);
-        ws.current?.close();
+      socket.onerror = () => {
+        socket.close();
       };
     };
 
     connect();
 
     return () => {
+      isMounted = false;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       ws.current?.close();
+      ws.current = null;
     };
   }, [queryClient]);
 }

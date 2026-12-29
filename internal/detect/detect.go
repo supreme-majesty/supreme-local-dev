@@ -403,29 +403,35 @@ func nodeRun(p *proj) (fw nodeFramework, ok bool) {
 	}
 	// Honour an explicit port already declared in the package's script
 	// (e.g. "next dev -p 3001" or "vite --port 4000") instead of clobbering
-	// it with the framework's default port.
-	if scriptPort := parseScriptPort(p.pkg.Scripts[fw.script]); scriptPort > 0 {
+	// it with the framework's default port. Only strip -p/--port from fw.args
+	// when the script itself passes a flag (not PORT=4000, which Vite/Astro ignore).
+	if scriptPort, hasFlag := parseScriptPort(p.pkg.Scripts[fw.script]); scriptPort > 0 {
 		fw.port = scriptPort
-		fw.args = stripPortArg(fw.args)
+		if hasFlag {
+			fw.args = stripPortArg(fw.args)
+		}
 	}
 	return fw, true
 }
 
 var (
-	scriptPortFlagRe = regexp.MustCompile(`(?:^|\s)(?:-p|--port)(?:\s+|=)(\d{2,5})(?:\s|$)`)
-	scriptPortEnvRe  = regexp.MustCompile(`(?:^|\s)PORT=(\d{2,5})(?:\s|$)`)
+	scriptPortFlagRe = regexp.MustCompile(`(?:^|\s)(?:-p|--port)(?:\s+|=)(\d{2,5})(?:\s|$|[;&|])`)
+	scriptPortEnvRe  = regexp.MustCompile(`(?:^|\s)PORT=(\d{2,5})(?:\s|$|[;&|])`)
 	argPortTokenRe   = regexp.MustCompile(`\s*(?:-p|--port)\s+\{port\}`)
 )
 
-func parseScriptPort(script string) int {
-	for _, re := range []*regexp.Regexp{scriptPortFlagRe, scriptPortEnvRe} {
-		if m := re.FindStringSubmatch(script); len(m) == 2 {
-			if port, err := strconv.Atoi(m[1]); err == nil && port >= 1 && port <= 65535 {
-				return port
-			}
+func parseScriptPort(script string) (int, bool) {
+	if m := scriptPortFlagRe.FindStringSubmatch(script); len(m) == 2 {
+		if port, err := strconv.Atoi(m[1]); err == nil && port >= 1 && port <= 65535 {
+			return port, true
 		}
 	}
-	return 0
+	if m := scriptPortEnvRe.FindStringSubmatch(script); len(m) == 2 {
+		if port, err := strconv.Atoi(m[1]); err == nil && port >= 1 && port <= 65535 {
+			return port, false
+		}
+	}
+	return 0, false
 }
 
 func stripPortArg(args string) string {
@@ -470,6 +476,7 @@ func detectWorkspace(p *proj, cfg *config.Config) []config.App {
 		// turned into apps.
 		for _, detector := range []func(*proj, *config.Config) []config.App{
 			detectCompose, detectPHP, detectPython, detectRuby, detectGo,
+			func(sp *proj, _ *config.Config) []config.App { return detectDockerfile(sp) },
 		} {
 			if found := detector(sub, cfg); len(found) > 0 {
 				if !isCompose(found) {
@@ -501,10 +508,12 @@ func detectWorkspace(p *proj, cfg *config.Config) []config.App {
 		}
 		sub := &proj{root: filepath.Join(p.root, filepath.FromSlash(dir)), notes: p.notes, prefix: dir + "/: "}
 		sub.pkg = readPackageJSON(sub.root)
-		// A directory inside apps/* that has composer.json / compose.yaml (e.g.
-		// a Laravel backend with a Vite package.json) belongs to its native runtime,
-		// not the JS workspace runner.
-		if sub.exists("composer.json") || sub.exists("compose.yaml") || sub.exists("compose.yml") || sub.exists("docker-compose.yml") || sub.exists("docker-compose.yaml") {
+		// A directory inside apps/* that has native non-JS backend markers
+		// (composer.json, compose.yaml, Gemfile, pyproject.toml, requirements.txt,
+		// go.mod) belongs to its native runtime, not the JS workspace runner.
+		if sub.exists("composer.json") || sub.exists("compose.yaml") || sub.exists("compose.yml") ||
+			sub.exists("docker-compose.yml") || sub.exists("docker-compose.yaml") ||
+			sub.exists("Gemfile") || sub.exists("pyproject.toml") || sub.exists("requirements.txt") || sub.exists("go.mod") {
 			if addNonJS(dir, sub) {
 				continue
 			}
@@ -536,6 +545,7 @@ func detectWorkspace(p *proj, cfg *config.Config) []config.App {
 		}
 		noteNodeApp(sub, fw, version, pm)
 		detectNodeServices(sub, cfg)
+		detectServicesFromEnv(sub, cfg)
 		apps = append(apps, app)
 	}
 

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/supreme-majesty/supreme-local-dev/pkg/daemon"
@@ -51,20 +52,32 @@ func normaliseHostPort(hostport, scheme string) string {
 	return net.JoinHostPort(h, port)
 }
 
+type wsClient struct {
+	conn *websocket.Conn
+	send chan interface{}
+}
+
 type Hub struct {
-	clients    map[*websocket.Conn]bool
+	clients    map[*wsClient]bool
 	broadcast  chan interface{}
-	register   chan *websocket.Conn
-	unregister chan *websocket.Conn
+	register   chan *wsClient
+	unregister chan *wsClient
 	mutex      sync.Mutex
 }
 
 func NewHub() *Hub {
 	return &Hub{
-		clients:    make(map[*websocket.Conn]bool),
-		broadcast:  make(chan interface{}),
-		register:   make(chan *websocket.Conn),
-		unregister: make(chan *websocket.Conn),
+		clients:    make(map[*wsClient]bool),
+		broadcast:  make(chan interface{}, 256),
+		register:   make(chan *wsClient, 16),
+		unregister: make(chan *wsClient, 16),
+	}
+}
+
+func (h *Hub) Publish(msg interface{}) {
+	select {
+	case h.broadcast <- msg:
+	default:
 	}
 }
 
@@ -81,7 +94,8 @@ func (h *Hub) Run() {
 			h.mutex.Lock()
 			if _, ok := h.clients[client]; ok {
 				delete(h.clients, client)
-				client.Close()
+				close(client.send)
+				_ = client.conn.Close()
 			}
 			h.mutex.Unlock()
 			fmt.Println("WS: Client disconnected")
@@ -89,11 +103,12 @@ func (h *Hub) Run() {
 		case message := <-h.broadcast:
 			h.mutex.Lock()
 			for client := range h.clients {
-				err := client.WriteJSON(message)
-				if err != nil {
-					fmt.Printf("WS: Write error: %v\n", err)
-					client.Close()
+				select {
+				case client.send <- message:
+				default:
 					delete(h.clients, client)
+					close(client.send)
+					_ = client.conn.Close()
 				}
 			}
 			h.mutex.Unlock()
@@ -109,12 +124,24 @@ func (s *Server) handleWebSocket(hub *Hub) http.HandlerFunc {
 			return
 		}
 
-		hub.register <- conn
+		client := &wsClient{conn: conn, send: make(chan interface{}, 64)}
+		hub.register <- client
+
+		go func() {
+			defer func() { _ = conn.Close() }()
+			for msg := range client.send {
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if err := conn.WriteJSON(msg); err != nil {
+					fmt.Printf("WS: Write error: %v\n", err)
+					return
+				}
+			}
+		}()
 
 		// Listen for close
 		go func() {
 			defer func() {
-				hub.unregister <- conn
+				hub.unregister <- client
 			}()
 			for {
 				_, _, err := conn.ReadMessage()
@@ -136,49 +163,49 @@ func SetupEventBridge(hub *Hub) {
 
 	// Subscribe to X-Ray logs
 	d.Events.Subscribe(events.XRayLog, func(e events.Event) {
-		hub.broadcast <- map[string]interface{}{
+		hub.Publish(map[string]interface{}{
 			"type": "xray:log",
 			"data": e.Payload,
-		}
+		})
 	})
 
 	// Subscribe to Database Queries
 	d.Events.Subscribe(events.DatabaseQuery, func(e events.Event) {
-		hub.broadcast <- map[string]interface{}{
+		hub.Publish(map[string]interface{}{
 			"type": "database:query",
 			"data": e.Payload,
-		}
+		})
 	})
 
 	// Subscribe to Sites updates
 	d.Events.Subscribe(events.SitesUpdated, func(e events.Event) {
-		hub.broadcast <- map[string]interface{}{
+		hub.Publish(map[string]interface{}{
 			"type": "sites:updated",
 			"data": e.Payload,
-		}
+		})
 	})
 
 	// Subscribe to Log entries
 	d.Events.Subscribe(events.LogEntry, func(e events.Event) {
-		hub.broadcast <- map[string]interface{}{
+		hub.Publish(map[string]interface{}{
 			"type": "log:entry",
 			"data": e.Payload,
-		}
+		})
 	})
 
 	// Subscribe to Artisan output
 	d.Events.Subscribe(events.ArtisanOutput, func(e events.Event) {
-		hub.broadcast <- map[string]interface{}{
+		hub.Publish(map[string]interface{}{
 			"type": "artisan:output",
 			"data": e.Payload,
-		}
+		})
 	})
 
 	// Subscribe to Artisan command completion
 	d.Events.Subscribe(events.ArtisanDone, func(e events.Event) {
-		hub.broadcast <- map[string]interface{}{
+		hub.Publish(map[string]interface{}{
 			"type": "artisan:done",
 			"data": e.Payload,
-		}
+		})
 	})
 }

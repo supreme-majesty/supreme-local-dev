@@ -1268,12 +1268,15 @@ $mysqli->close();
     if (!editingCell || !selectedDB || !selectedTable || !pkCol) return;
 
     const pkValue = getValue(editingCell.originalRow, pkCol);
-    const newValue =
-      editingCell.value === ""
-        ? "NULL"
-        : `'${editingCell.value.replace(/'/g, "''")}'`;
+    if (pkValue === undefined || pkValue === null) return;
+    const esc = (raw: string) =>
+      activeDriver === "postgres"
+        ? `'${raw.replace(/'/g, "''")}'`
+        : `'${raw.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
 
-    const query = `UPDATE ${qi(selectedTable)} SET ${qi(editingCell.colName)} = ${newValue} WHERE ${qi(pkCol)} = '${pkValue}'`;
+    const newValue = editingCell.value === "" ? "NULL" : esc(editingCell.value);
+    const pkLiteral = esc(String(pkValue));
+    const query = `UPDATE ${qi(selectedTable)} SET ${qi(editingCell.colName)} = ${newValue} WHERE ${qi(pkCol)} = ${pkLiteral}`;
 
     try {
       await executeQueryMutation.mutateAsync({
@@ -2832,6 +2835,7 @@ $mysqli->close();
                     <Label>Copy table to (database.table):</Label>
                     <div className="flex gap-2">
                       <Input
+                        key={selectedTable}
                         placeholder={`${selectedTable}_copy`}
                         id="copy-table-input"
                       />
@@ -2842,15 +2846,21 @@ $mysqli->close();
                             document.getElementById(
                               "copy-table-input",
                             ) as HTMLInputElement
-                          ).value;
+                          ).value.trim();
                           if (newName) {
+                            const targetExpr = newName.includes(".")
+                              ? newName
+                                  .split(".")
+                                  .map((part) => qi(part.trim()))
+                                  .join(".")
+                              : qi(newName);
                             executeQueryMutation.mutate(
                               {
                                 database: selectedDB!,
                                 query:
                                   activeDriver === "postgres"
-                                    ? `CREATE TABLE ${qi(newName)} (LIKE ${qi(selectedTable!)} INCLUDING ALL); INSERT INTO ${qi(newName)} SELECT * FROM ${qi(selectedTable!)};`
-                                    : `CREATE TABLE ${qi(newName)} LIKE ${qi(selectedTable!)}; INSERT INTO ${qi(newName)} SELECT * FROM ${qi(selectedTable!)};`,
+                                    ? `CREATE TABLE ${targetExpr} (LIKE ${qi(selectedTable!)} INCLUDING ALL); INSERT INTO ${targetExpr} SELECT * FROM ${qi(selectedTable!)};`
+                                    : `CREATE TABLE ${targetExpr} LIKE ${qi(selectedTable!)}; INSERT INTO ${targetExpr} SELECT * FROM ${qi(selectedTable!)};`,
                               },
                               {
                                 onSuccess: () => alert("Table copied!"),

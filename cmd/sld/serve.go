@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -119,12 +120,15 @@ the SLD image, or the current folder on a host).`,
 			Addr:              listen,
 			Handler:           auth.Middleware(mux),
 			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			BaseContext:       func(net.Listener) context.Context { return rootCtx },
 		}
 
 		go func() {
 			sig := make(chan os.Signal, 1)
 			signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 			<-sig
+			signal.Stop(sig)
 			stopRoot()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -201,9 +205,25 @@ The dashboard's sign-in page shows the exact command for your container.`,
 	},
 }
 
+var desktopTicketCmd = &cobra.Command{
+	Use:    "desktop-ticket",
+	Short:  "Print a short-lived one-time login ticket for the SLD desktop app",
+	Hidden: true,
+	Args:   cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		ticket, err := server.IssueDesktopTicket(hostenv.DefaultDataDir())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Desktop ticket: %s\n", ticket)
+		return nil
+	},
+}
+
 func init() {
 	serveCmd.Flags().StringVar(&serveListen, "listen", "", "Address to listen on (default :2025, or SLD_LISTEN)")
 	serveCmd.Flags().BoolVar(&serveResetToken, "reset-token", false, "Issue a new admin token, invalidating the old one")
 	rootCmd.AddCommand(serveCmd)
 	rootCmd.AddCommand(tokenCmd)
+	rootCmd.AddCommand(desktopTicketCmd)
 }

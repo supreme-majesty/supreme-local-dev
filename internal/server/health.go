@@ -54,10 +54,11 @@ type ProjectUsage struct {
 // usageCache keeps the latest stats sample per container for a few seconds:
 // taking one costs the Engine about a second per container.
 type usageCache struct {
-	mu      sync.Mutex
-	sampled time.Time
-	byID    map[string]docker.Usage
-	running chan struct{} // closed when the sampling in progress finishes
+	mu         sync.Mutex
+	sampled    time.Time
+	byID       map[string]docker.Usage
+	sampledIDs map[string]struct{}
+	running    chan struct{} // closed when the sampling in progress finishes
 }
 
 const usageTTL = 5 * time.Second
@@ -67,7 +68,7 @@ const usageTTL = 5 * time.Second
 // sampling round.
 func (uc *usageCache) sample(ctx context.Context, reader docker.UsageReader, ids []string) map[string]docker.Usage {
 	uc.mu.Lock()
-	fresh := time.Since(uc.sampled) < usageTTL && containsAll(uc.byID, ids)
+	fresh := time.Since(uc.sampled) < usageTTL && containsAllSet(uc.sampledIDs, ids)
 	if fresh {
 		out := uc.byID
 		uc.mu.Unlock()
@@ -90,34 +91,36 @@ func (uc *usageCache) sample(ctx context.Context, reader docker.UsageReader, ids
 	uc.mu.Unlock()
 
 	results := make(map[string]docker.Usage, len(ids))
+	seen := make(map[string]struct{}, len(ids))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, id := range ids {
+		seen[id] = struct{}{}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func() {
+		go func(cid string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if u, err := reader.ContainerUsage(sctx, id); err == nil {
+			if u, err := reader.ContainerUsage(sctx, cid); err == nil {
 				mu.Lock()
-				results[id] = u
+				results[cid] = u
 				mu.Unlock()
 			}
-		}()
+		}(id)
 	}
 	wg.Wait()
 
 	uc.mu.Lock()
-	uc.byID, uc.sampled, uc.running = results, time.Now(), nil
+	uc.byID, uc.sampledIDs, uc.sampled, uc.running = results, seen, time.Now(), nil
 	uc.mu.Unlock()
 	close(done)
 	return results
 }
 
-func containsAll(m map[string]docker.Usage, ids []string) bool {
+func containsAllSet(m map[string]struct{}, ids []string) bool {
 	for _, id := range ids {
 		if _, ok := m[id]; !ok {
 			return false

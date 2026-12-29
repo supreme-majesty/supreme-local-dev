@@ -116,9 +116,9 @@ func New(opts Options) *Server {
 
 // Register adds the /api/v2 routes to mux.
 func (s *Server) Register(mux *http.ServeMux) {
-	mux.HandleFunc("/api/v2/auth/login", s.opts.Auth.handleLogin)
-	mux.HandleFunc("/api/v2/auth/logout", s.opts.Auth.handleLogout)
-	mux.HandleFunc("/api/v2/auth/status", s.opts.Auth.handleStatus)
+	mux.HandleFunc("POST /api/v2/auth/login", s.opts.Auth.handleLogin)
+	mux.HandleFunc("POST /api/v2/auth/logout", s.opts.Auth.handleLogout)
+	mux.HandleFunc("GET /api/v2/auth/status", s.opts.Auth.handleStatus)
 
 	mux.HandleFunc("GET /api/v2/system", s.handleSystem)
 	mux.HandleFunc("POST /api/v2/system/init", s.handleSystemInit)

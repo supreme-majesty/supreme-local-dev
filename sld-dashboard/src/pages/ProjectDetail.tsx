@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Editor from "@monaco-editor/react";
@@ -671,16 +671,23 @@ function EnvEditor({ projectId, onRestart }: { projectId: string; onRestart?: ()
 
   const current = files.find((f) => f.name === name);
   const original = useMemo(() => current?.variables ?? [], [current]);
-  const dirty = JSON.stringify(rows.map(({ key, value }) => ({ key, value }))) !== JSON.stringify(original);
+  const originalJson = useMemo(() => JSON.stringify(original), [original]);
+  const dirty = JSON.stringify(rows.map(({ key, value }) => ({ key, value }))) !== originalJson;
+  const lastLoadedRef = useRef<{ name: string; json: string }>({ name: "", json: "" });
 
-  // Pick the first file once loaded, and reload rows when the file changes on the server.
+  // Pick the first file once loaded, and reload rows only when switching files
+  // or when the server copy changes while there are no unsaved local edits.
   useEffect(() => {
     if (!name && files.length > 0) setName(files[0].name);
   }, [files, name]);
   useEffect(() => {
+    const fileChanged = lastLoadedRef.current.name !== name;
+    const serverChanged = lastLoadedRef.current.json !== originalJson;
+    if (!fileChanged && (!serverChanged || dirty)) return;
+    lastLoadedRef.current = { name, json: originalJson };
     setRows(toRows(original));
     setRevealed(new Set());
-  }, [original]);
+  }, [name, original, originalJson, dirty]);
 
   const missing = known.filter((k) => !files.some((f) => f.name === k));
   const example = files.find((f) => f.name === ".env.example");

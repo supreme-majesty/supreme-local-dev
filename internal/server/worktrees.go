@@ -378,7 +378,7 @@ func (s *Server) handleCreateWorktree(w http.ResponseWriter, r *http.Request) {
 
 	var jobView *JobView
 	if startNow && projID != "" {
-		if job, err := s.jobs.Start(projID, "worktree-start", func(ctx context.Context, job *Job) error {
+		if job, err := s.jobs.Start("worktree-start", projID, func(ctx context.Context, job *Job) error {
 			fmt.Fprintf(job, "[SLD] Starting worktree preview %s (%s) at %s…\n", branch, slug, previewDomain)
 			if err := s.newRunner(job).Start(ctx, dest); err != nil {
 				return err
@@ -448,7 +448,7 @@ func (s *Server) handleDeleteWorktree(w http.ResponseWriter, r *http.Request) {
 	if wtID != nil {
 		jobKey = wtID.ID
 	}
-	job, err := s.jobs.Start(jobKey, "worktree-destroy", func(ctx context.Context, job *Job) error {
+	job, err := s.jobs.Start("worktree-destroy", jobKey, func(ctx context.Context, job *Job) error {
 		fmt.Fprintf(job, "[SLD] Stopping & removing containers for preview %s…\n", meta.Branch)
 		_ = s.newRunner(job).Destroy(ctx, realDest, true, true)
 		fmt.Fprintf(job, "[SLD] Removing Git worktree %s…\n", realDest)

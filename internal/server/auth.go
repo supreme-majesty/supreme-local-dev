@@ -24,12 +24,16 @@ import (
 )
 
 const (
-	sessionCookie  = "sld_session"
-	sessionTTL     = 7 * 24 * time.Hour
-	csrfHeader     = "X-SLD-Request" // must be sent with cookie-authenticated writes
-	authFileName   = "auth.json"
-	envAdminToken  = "SLD_ADMIN_TOKEN"
-	envAllowedHost = "SLD_ALLOWED_HOSTS"
+	sessionCookie          = "sld_session"
+	sessionTTL             = 7 * 24 * time.Hour
+	maxSessions            = 256
+	csrfHeader             = "X-SLD-Request" // must be sent with cookie-authenticated writes
+	authFileName           = "auth.json"
+	desktopTicketsFileName = "desktop-tickets.json"
+	desktopTicketPrefix    = "sld_dt_"
+	desktopTicketTTL       = 60 * time.Second
+	envAdminToken          = "SLD_ADMIN_TOKEN"
+	envAllowedHost         = "SLD_ALLOWED_HOSTS"
 )
 
 // Auth protects the API with an admin token. The token is shown once when it
@@ -43,9 +47,11 @@ type Auth struct {
 	sessions  map[string]time.Time // session id -> expiry
 
 	// path is the stored hash. When `sld token` replaces it, the running
-	// server notices the new modification time and accepts the new token.
-	path    string
-	modTime time.Time
+	// server notices the new file/modification time and accepts the new token.
+	dataDir  string
+	path     string
+	modTime  time.Time
+	fileInfo os.FileInfo
 
 	// tokenCommand is how to get a new token in this setup, e.g.
 	// "docker exec sld-app-1 sld token"; the sign-in page shows it.
@@ -121,7 +127,7 @@ var ErrTokenFromEnv = errors.New("the admin token is set by SLD_ADMIN_TOKEN; cha
 // LoadAuth reads the token hash from dataDir, or creates a new token (from
 // SLD_ADMIN_TOKEN, or random) and prints it to out. reset discards the old one.
 func LoadAuth(dataDir string, reset bool, out io.Writer) (*Auth, error) {
-	a := &Auth{sessions: map[string]time.Time{}}
+	a := &Auth{sessions: map[string]time.Time{}, dataDir: dataDir}
 	for _, h := range strings.Split(os.Getenv(envAllowedHost), ",") {
 		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
 			a.allowedHosts = append(a.allowedHosts, h)
@@ -180,14 +186,126 @@ func IssueToken(dataDir string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dataDir, authFileName)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return "", fmt.Errorf("failed to store admin token: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := writePrivateFileAtomic(dataDir, path, data); err != nil {
 		return "", fmt.Errorf("failed to store admin token: %w", err)
 	}
 	return token, nil
+}
+
+type desktopTicketEntry struct {
+	Hash      string    `json:"hash"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func writePrivateFileAtomic(dir, target string, data []byte) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, filepath.Base(target)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	cleanup := func() { _ = os.Remove(tmpName) }
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		cleanup()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+// IssueDesktopTicket creates a short-lived one-time sign-in ticket for the
+// native desktop app without rotating the admin token in auth.json, so CLI
+// scripts and MCP servers using SLD_TOKEN stay authenticated.
+func IssueDesktopTicket(dataDir string) (string, error) {
+	raw, err := randomString(24)
+	if err != nil {
+		return "", err
+	}
+	ticket := desktopTicketPrefix + raw
+	hash := sha256.Sum256([]byte(ticket))
+	now := time.Now().UTC()
+
+	path := filepath.Join(dataDir, desktopTicketsFileName)
+	var entries []desktopTicketEntry
+	if existing, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(existing, &entries)
+	}
+	kept := entries[:0]
+	for _, e := range entries {
+		if now.Before(e.ExpiresAt) {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) >= 16 {
+		kept = kept[len(kept)-15:]
+	}
+	kept = append(kept, desktopTicketEntry{
+		Hash:      hex.EncodeToString(hash[:]),
+		ExpiresAt: now.Add(desktopTicketTTL),
+	})
+	data, _ := json.MarshalIndent(kept, "", "  ")
+	if err := writePrivateFileAtomic(dataDir, path, data); err != nil {
+		return "", fmt.Errorf("failed to store desktop ticket: %w", err)
+	}
+	return ticket, nil
+}
+
+func (a *Auth) consumeDesktopTicket(token string) bool {
+	if !strings.HasPrefix(token, desktopTicketPrefix) || a.dataDir == "" {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	path := filepath.Join(a.dataDir, desktopTicketsFileName)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var entries []desktopTicketEntry
+	if json.Unmarshal(raw, &entries) != nil {
+		return false
+	}
+	sum := sha256.Sum256([]byte(token))
+	wantHex := hex.EncodeToString(sum[:])
+	now := time.Now().UTC()
+	matched := false
+	remaining := make([]desktopTicketEntry, 0, len(entries))
+	for _, e := range entries {
+		if !now.Before(e.ExpiresAt) {
+			continue
+		}
+		if !matched && subtle.ConstantTimeCompare([]byte(e.Hash), []byte(wantHex)) == 1 {
+			matched = true
+			continue
+		}
+		remaining = append(remaining, e)
+	}
+	if matched || len(remaining) != len(entries) {
+		data, _ := json.MarshalIndent(remaining, "", "  ")
+		_ = writePrivateFileAtomic(a.dataDir, path, data)
+	}
+	return matched
 }
 
 // reload reads the stored hash if the file changed since it was last read.
@@ -197,7 +315,7 @@ func (a *Auth) reload() error {
 		return err
 	}
 	a.mu.Lock()
-	unchanged := info.ModTime().Equal(a.modTime)
+	unchanged := a.fileInfo != nil && os.SameFile(a.fileInfo, info) && info.ModTime().Equal(a.modTime)
 	a.mu.Unlock()
 	if unchanged {
 		return nil
@@ -217,6 +335,7 @@ func (a *Auth) reload() error {
 	a.mu.Lock()
 	copy(a.tokenHash[:], raw)
 	a.modTime = info.ModTime()
+	a.fileInfo = info
 	a.mu.Unlock()
 	return nil
 }
@@ -255,6 +374,19 @@ func (a *Auth) newSession() (string, error) {
 		if now.After(exp) {
 			delete(a.sessions, sid)
 		}
+	}
+	for len(a.sessions) >= maxSessions {
+		var oldestID string
+		var oldestExp time.Time
+		for sid, exp := range a.sessions {
+			if oldestID == "" || exp.Before(oldestExp) {
+				oldestID, oldestExp = sid, exp
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(a.sessions, oldestID)
 	}
 	a.sessions[id] = now.Add(sessionTTL)
 	return id, nil
@@ -298,8 +430,12 @@ func (a *Auth) hostAllowed(hostport string) bool {
 }
 
 // publicPath lists what works without signing in: the dashboard's static
-// files (so the sign-in page loads), health checks and the auth endpoints.
+// files (so the sign-in page loads), health checks, livereload assets, and the
+// auth endpoints. /__sld/preview/* is intentionally NOT public.
 func publicPath(path string) bool {
+	if strings.HasPrefix(path, "/__sld/preview/") || path == "/__sld/preview" {
+		return false
+	}
 	if !strings.HasPrefix(path, "/api/") {
 		return true
 	}
@@ -307,7 +443,7 @@ func publicPath(path string) bool {
 	case "/api/health", "/api/v2/auth/login", "/api/v2/auth/status", "/api/dumps", "/api/ray", "/api/otel/v1/traces", "/v1/traces":
 		return true
 	}
-	if strings.HasPrefix(path, "/api/ray/locks/") || strings.HasPrefix(path, "/__sld/livereload/") {
+	if strings.HasPrefix(path, "/api/ray/locks/") {
 		return true
 	}
 	return false
@@ -344,9 +480,14 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		if r.URL.Path == "/api/health" {
+			w.Header().Add("Vary", "Origin")
 			if origin := r.Header.Get("Origin"); origin == "http://tauri.localhost" || origin == "https://tauri.localhost" || origin == "tauri://localhost" {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Cache-Control")
+				if strings.EqualFold(r.Header.Get("Access-Control-Request-Private-Network"), "true") {
+					w.Header().Set("Access-Control-Allow-Private-Network", "true")
+				}
 				if r.Method == http.MethodOptions {
 					w.WriteHeader(http.StatusNoContent)
 					return
@@ -400,10 +541,20 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if origin := r.Header.Get("Origin"); origin != "" && !api.SameOrigin(origin, r.Host) {
+		writeError(w, http.StatusForbidden, "cross-origin login refused")
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || !a.checkToken(strings.TrimSpace(req.Token)) {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		time.Sleep(500 * time.Millisecond)
+		writeError(w, http.StatusUnauthorized, "invalid token")
+		return
+	}
+	tok := strings.TrimSpace(req.Token)
+	if !a.checkToken(tok) && !a.consumeDesktopTicket(tok) {
 		time.Sleep(500 * time.Millisecond) // slow down guessing
 		writeError(w, http.StatusUnauthorized, "invalid token")
 		return
@@ -422,6 +573,10 @@ func (a *Auth) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Auth) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		a.endSession(c.Value)
 	}

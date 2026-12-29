@@ -24,10 +24,11 @@ import (
 // before exec'ing interactive bash (or falling back cleanly to POSIX sh).
 const interactiveShellBootstrap = `
 _sld_uid="$(id -u 2>/dev/null || echo 0)"
-_sld_inputrc="/tmp/.sld-inputrc-${_sld_uid}"
-_sld_bashrc="/tmp/.sld-bashrc-${_sld_uid}"
+_sld_inputrc="/tmp/.sld-inputrc-${_sld_uid}-$$"
+_sld_bashrc="/tmp/.sld-bashrc-${_sld_uid}-$$"
 export HISTFILE="/tmp/.sld-shell-history-${_sld_uid}"
 export INPUTRC="${_sld_inputrc}"
+trap 'rm -f "${_sld_inputrc}" "${_sld_bashrc}"' EXIT
 
 cat > "${_sld_inputrc}" <<'SLD_INPUTRC'
 set completion-ignore-case on

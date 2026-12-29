@@ -100,7 +100,7 @@ export function DatabaseStructure({
       <div className="flex-1 overflow-auto p-4">
         <div className="border border-[var(--border)] rounded-sm bg-[var(--card)]">
           <table className="w-full text-sm text-left">
-            <thead className="bg-[var(--muted)]/50 text-xs font-medium text-[var(--muted-foreground uppercase">
+            <thead className="bg-[var(--muted)]/50 text-xs font-medium text-[var(--muted-foreground)] uppercase">
               <tr className="border-b border-[var(--border)]">
                 <th className="w-8 p-2 text-center">
                   <Checkbox

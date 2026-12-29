@@ -48,7 +48,7 @@ export function FailedJobsPanel({ project }: Props) {
   });
 
   const sources = data?.sources ?? [];
-  const allJobs = data?.jobs ?? [];
+  const allJobs = useMemo(() => data?.jobs ?? [], [data?.jobs]);
 
   const filteredJobs = useMemo(() => {
     const q = search.trim().toLowerCase();

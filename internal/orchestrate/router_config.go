@@ -62,8 +62,9 @@ accessLog:
 
 // RouterDynamicMiddlewares is written to /etc/traefik/dynamic/sld-middlewares.yml
 // so every HTTPS (websecure) route automatically passes reverse-proxy TLS
-// signals (X-Forwarded-Ssl, Front-End-Https) and upgrades any mixed-content
-// http:// asset URLs emitted by backends that have not configured TrustProxies.
+// signals (X-Forwarded-Ssl, Front-End-Https). We intentionally do NOT overwrite
+// Content-Security-Policy globally so apps keep their own CSP headers and
+// Vite HTTP HMR is not forced onto https://.
 const RouterDynamicMiddlewares = `# Managed by SLD. Do not edit.
 http:
   middlewares:
@@ -72,5 +73,4 @@ http:
         customRequestHeaders:
           X-Forwarded-Ssl: "on"
           Front-End-Https: "on"
-        contentSecurityPolicy: "upgrade-insecure-requests"
 `

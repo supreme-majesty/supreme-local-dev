@@ -267,11 +267,17 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 						}
 					case "input":
 						if ctrl.Data != "" {
-							_, _ = session.Write([]byte(ctrl.Data))
+							if _, err := session.Write([]byte(ctrl.Data)); err != nil {
+								cancel()
+								return
+							}
 						}
 					}
 				} else if len(payload) > 0 {
-					_, _ = session.Write(payload)
+					if _, err := session.Write(payload); err != nil {
+						cancel()
+						return
+					}
 				}
 			}
 		}
@@ -281,6 +287,14 @@ func (s *Server) handleShell(w http.ResponseWriter, r *http.Request) {
 	case <-ptyDone:
 		_ = writeWS(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "shell exited"))
 	case <-wsDone:
+		// Signal EOF + exit so interactive shells don't linger after tab close.
+		_, _ = session.Write([]byte{0x03, 0x04})
 	case <-ctx.Done():
+		_, _ = session.Write([]byte{0x03, 0x04})
 	}
+	cancel()
+	_ = conn.Close()
+	_ = session.Close()
+	<-ptyDone
+	<-wsDone
 }
