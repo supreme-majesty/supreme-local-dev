@@ -5,7 +5,9 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 )
 
@@ -70,5 +72,33 @@ func TestIsMissingNetwork(t *testing.T) {
 		if got := isMissingNetwork(errors.New(msg)); got != want {
 			t.Errorf("isMissingNetwork(%q) = %v, want %v", msg, got, want)
 		}
+	}
+}
+
+func TestWaitForProjectRoutes_ExitsEarlyOnDeadContainer(t *testing.T) {
+	engine := newMockEngine()
+	engine.containers["sld-demo-dashboard"] = &reconcile.ActualContainer{
+		ID:     "cid-dead",
+		Name:   "sld-demo-dashboard",
+		State:  "exited",
+		Labels: map[string]string{docker.LabelProject: "demo", docker.LabelApp: "dashboard"},
+	}
+	orch := NewOrchestrator(engine)
+	start := time.Now()
+	unrouted, exited := orch.WaitForProjectRoutes(
+		context.Background(),
+		"demo",
+		map[string]string{"dashboard.demo.test": "dashboard"},
+		[]string{"dashboard.demo.test"},
+		30*time.Second,
+	)
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("expected early exit on dead container, took %v", elapsed)
+	}
+	if len(unrouted) != 0 {
+		t.Fatalf("expected no remaining unrouted hosts, got %v", unrouted)
+	}
+	if len(exited) != 1 || exited[0].Host != "dashboard.demo.test" || exited[0].App != "dashboard" {
+		t.Fatalf("expected exited dashboard route, got %+v", exited)
 	}
 }

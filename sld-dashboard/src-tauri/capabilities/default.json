@@ -11,8 +11,7 @@
       "http://127.0.0.1:2025/*",
       "http://localhost:2025/*",
       "https://127.0.0.1:2025/*",
-      "https://localhost:2025/*",
-      "http://[::1]:2025/*"
+      "https://localhost:2025/*"
     ]
   },
   "permissions": [

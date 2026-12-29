@@ -206,14 +206,20 @@ func (r *Runner) Start(ctx context.Context, projectRoot string) error {
 
 	// Wait until the router serves the project, so "running" means reachable.
 	var hosts []string
+	hostToApp := make(map[string]string, len(cfg.Apps))
 	for _, app := range cfg.Apps {
 		if app.Domain != "" {
 			hosts = append(hosts, app.Domain)
+			hostToApp[app.Domain] = app.Name
 		}
 	}
 	if len(hosts) > 0 {
 		fmt.Fprintln(r.w(), "[SLD] Waiting for the router to serve the project...")
-		if unrouted := r.orch.WaitForRoutes(ctx, hosts, 90*time.Second); len(unrouted) > 0 {
+		unrouted, exited := r.orch.WaitForProjectRoutes(ctx, identity.ID, hostToApp, hosts, 90*time.Second)
+		for _, ex := range exited {
+			fmt.Fprintf(r.w(), "[SLD] ❌ Container exited before %s became reachable — inspect logs with: sld logs %s\n", ex.Host, ex.App)
+		}
+		if len(unrouted) > 0 {
 			fmt.Fprintf(r.w(), "[SLD] ⚠️  Not reachable yet: %s (the app may still be starting; check its logs)\n", strings.Join(unrouted, ", "))
 		}
 	}

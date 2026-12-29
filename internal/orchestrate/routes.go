@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/supreme-majesty/supreme-local-dev/internal/docker"
 	"github.com/supreme-majesty/supreme-local-dev/internal/reconcile"
 )
 
@@ -29,6 +31,23 @@ func (o *Orchestrator) RouterURL() string {
 // answers 502 until the app is up; waiting here means "started" also means
 // "reachable". Hosts still not served after timeout are returned.
 func (o *Orchestrator) WaitForRoutes(ctx context.Context, hosts []string, timeout time.Duration) []string {
+	unrouted, _ := o.WaitForProjectRoutes(ctx, "", nil, hosts, timeout)
+	return unrouted
+}
+
+// ExitedRoute describes a route whose backing app container exited before
+// answering HTTP requests.
+type ExitedRoute struct {
+	Host string
+	App  string
+}
+
+// WaitForProjectRoutes is like WaitForRoutes, but when projectID and
+// hostToApp are supplied it stops waiting early for any host whose backing app
+// container has already exited or died, returning those separately so the CLI
+// can surface an immediate, actionable error instead of waiting out the full
+// route timeout.
+func (o *Orchestrator) WaitForProjectRoutes(ctx context.Context, projectID string, hostToApp map[string]string, hosts []string, timeout time.Duration) ([]string, []ExitedRoute) {
 	client := &http.Client{
 		Timeout: 3 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -36,6 +55,7 @@ func (o *Orchestrator) WaitForRoutes(ctx context.Context, hosts []string, timeou
 		},
 	}
 	pending := append([]string(nil), hosts...)
+	var exited []ExitedRoute
 	deadline := time.Now().Add(timeout)
 	for len(pending) > 0 {
 		results := make([]bool, len(pending))
@@ -48,23 +68,52 @@ func (o *Orchestrator) WaitForRoutes(ctx context.Context, hosts []string, timeou
 			}(i, host)
 		}
 		wg.Wait()
+
 		var still []string
 		for i, host := range pending {
 			if !results[i] {
 				still = append(still, host)
 			}
 		}
+
+		// Bail early on routes whose container already exited/died instead of
+		// polling a dead container until the timeout expires.
+		if len(still) > 0 && projectID != "" && len(hostToApp) > 0 && o.engine != nil {
+			if containers, err := o.engine.ListProjectContainers(ctx, projectID); err == nil {
+				exitedApps := make(map[string]bool)
+				for _, c := range containers {
+					if c.State == "exited" || c.State == "dead" {
+						if appName := c.Labels[docker.LabelApp]; appName != "" {
+							exitedApps[appName] = true
+						}
+					}
+				}
+				if len(exitedApps) > 0 {
+					var alive []string
+					for _, host := range still {
+						if appName := hostToApp[host]; appName != "" && exitedApps[appName] {
+							exited = append(exited, ExitedRoute{Host: host, App: appName})
+							continue
+						}
+						alive = append(alive, host)
+					}
+					still = alive
+				}
+			}
+		}
+
 		pending = still
 		if len(pending) == 0 || time.Now().After(deadline) {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return pending
+			return pending, exited
 		case <-time.After(time.Second):
 		}
 	}
-	return pending
+	sort.Slice(exited, func(i, j int) bool { return exited[i].Host < exited[j].Host })
+	return pending, exited
 }
 
 // routed reports whether the router has a route for host. Traefik's own 404
