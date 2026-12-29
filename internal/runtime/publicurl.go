@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -109,6 +110,78 @@ func PublicURLOverrides(env map[string]string, appURL string, ownHosts []string)
 			}
 			out["TRUSTED_PROXIES"] = "127.0.0.1,REMOTE_ADDR"
 		}
+	}
+	return out
+}
+
+var browserPublicPrefixes = []string{
+	"NEXT_PUBLIC_",
+	"VITE_",
+	"NUXT_PUBLIC_",
+	"PUBLIC_",
+	"REACT_APP_",
+}
+
+func isBrowserPublicURLKey(key string) bool {
+	if publicURLKeys[key] {
+		return false
+	}
+	if !strings.HasSuffix(key, "_URL") && !strings.HasSuffix(key, "_ORIGIN") && !strings.HasSuffix(key, "_ENDPOINT") {
+		return false
+	}
+	for _, prefix := range browserPublicPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// SiblingPublicURLOverrides rewrites browser-exposed env vars (NEXT_PUBLIC_*_URL,
+// VITE_*_URL, etc.) that still point at a sibling app's local port
+// (e.g. http://localhost:3001 or http://localhost:8000/api/v1) to that sibling
+// app's SLD URL, preserving any path and query string. Server-only variables
+// (like API_URL) and non-local/production URLs are never touched.
+func SiblingPublicURLOverrides(env map[string]string, siblingPortToURL map[int]string) map[string]string {
+	if len(env) == 0 || len(siblingPortToURL) == 0 {
+		return nil
+	}
+	var out map[string]string
+	for key, value := range env {
+		if !isBrowserPublicURLKey(key) || value == "" || strings.Contains(value, "${") {
+			continue
+		}
+		got, err := url.Parse(value)
+		if err != nil || got.Host == "" || (got.Scheme != "http" && got.Scheme != "https") {
+			continue
+		}
+		if !localHosts[strings.ToLower(got.Hostname())] {
+			continue
+		}
+		portStr := got.Port()
+		if portStr == "" {
+			continue
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil {
+			continue
+		}
+		targetRaw, ok := siblingPortToURL[port]
+		if !ok || targetRaw == "" {
+			continue
+		}
+		target, err := url.Parse(targetRaw)
+		if err != nil || target.Host == "" || origin(got) == origin(target) {
+			continue
+		}
+		rewritten := target.Scheme + "://" + target.Host + strings.TrimRight(got.EscapedPath(), "/")
+		if got.RawQuery != "" {
+			rewritten += "?" + got.RawQuery
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[key] = rewritten
 	}
 	return out
 }

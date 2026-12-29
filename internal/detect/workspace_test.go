@@ -122,3 +122,46 @@ func TestPackageManagerWithoutLockfile(t *testing.T) {
 		t.Errorf("pnpm-workspace.yaml: %+v %v", res, err)
 	}
 }
+
+func TestProject_PolyglotWorkspaceWithCustomPorts(t *testing.T) {
+	t.Setenv("SLD_TLD", "")
+	root := fixture(t, "tapweft", map[string]string{
+		"package.json":                   `{"name":"tapweft","private":true,"packageManager":"pnpm@10.11.0","scripts":{"dev":"turbo run dev"}}`,
+		"pnpm-lock.yaml":                 "lockfileVersion: '9.0'\n",
+		"pnpm-workspace.yaml":            "packages:\n  - apps/web\n  - apps/dashboard\n  - apps/public-pages\n  - packages/*\n",
+		"apps/web/package.json":          `{"name":"@tw/web","scripts":{"dev":"next dev -p 3000"},"dependencies":{"next":"15"}}`,
+		"apps/dashboard/package.json":    `{"name":"@tw/dashboard","scripts":{"dev":"next dev -p 3001"},"dependencies":{"next":"15"}}`,
+		"apps/public-pages/package.json": `{"name":"@tw/public-pages","scripts":{"dev":"next dev -p 3002"},"dependencies":{"next":"15"}}`,
+		"apps/api/composer.json":         `{"require":{"php":"^8.3","laravel/framework":"^12.0"}}`,
+		"apps/api/artisan":               "#!/usr/bin/env php\n",
+		"packages/ui/package.json":       `{"name":"@tw/ui"}`,
+	})
+	res, err := Project(root, Options{})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	out, _ := config.Marshal(res.Config)
+	cfg, err := config.LoadFromBytes(out, "tapweft")
+	if err != nil {
+		t.Fatalf("polyglot config does not validate: %v\n%s", err, out)
+	}
+	if len(cfg.Apps) != 4 {
+		t.Fatalf("want 4 apps (web, dashboard, public-pages, api), got %d:\n%s", len(cfg.Apps), out)
+	}
+	byName := map[string]config.App{}
+	for _, a := range cfg.Apps {
+		byName[a.Name] = a
+	}
+	if web := byName["web"]; web.Port != 3000 || web.Command != "corepack pnpm --filter ./apps/web run dev -H 0.0.0.0" {
+		t.Errorf("web = %+v", web)
+	}
+	if dash := byName["dashboard"]; dash.Port != 3001 || dash.Command != "corepack pnpm --filter ./apps/dashboard run dev -H 0.0.0.0" {
+		t.Errorf("dashboard = %+v", dash)
+	}
+	if pub := byName["public-pages"]; pub.Port != 3002 || pub.Command != "corepack pnpm --filter ./apps/public-pages run dev -H 0.0.0.0" {
+		t.Errorf("public-pages = %+v", pub)
+	}
+	if api := byName["api"]; api.Runtime != config.RuntimePHP || api.Path != "apps/api" {
+		t.Errorf("api = %+v", api)
+	}
+}

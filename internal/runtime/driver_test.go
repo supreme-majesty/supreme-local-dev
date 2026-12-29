@@ -181,6 +181,9 @@ func TestNodeDriver_PackageManagers(t *testing.T) {
 		if !strings.HasPrefix(env["PATH"], "/tmp/sld-home/.local/bin:") || !strings.Contains(env["SLD_PRELUDE"], "corepack enable") {
 			t.Errorf("package_manager %q: corepack shim PATH/prelude missing: path=%q prelude=%q", pm, env["PATH"], env["SLD_PRELUDE"])
 		}
+		if pm == "pnpm" && (env["npm_config_child_concurrency"] != "1" || env["npm_config_network_concurrency"] != "4") {
+			t.Errorf("pnpm should throttle concurrency: child=%q network=%q", env["npm_config_child_concurrency"], env["npm_config_network_concurrency"])
+		}
 	}
 	ctx := testContext(t, "version: 2\napps:\n  web: {runtime: node, package_manager: bun}\n", files)
 	a, _ := ctx.Config.App("web")

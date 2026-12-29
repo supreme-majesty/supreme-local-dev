@@ -210,10 +210,49 @@ func publicURLEnv(ctx *Context, app *config.App) map[string]string {
 		return nil
 	}
 	var hosts []string
+	portCounts := map[int]int{}
 	for _, a := range ctx.Config.Apps {
 		hosts = append(hosts, a.Domain)
+		if a.Name != app.Name && a.Port > 0 && a.Domain != "" {
+			portCounts[a.Port]++
+		}
 	}
-	return PublicURLOverrides(ReadEnvFiles(AppRoot(ctx, app)), ctx.Env.SiteURL(app.Domain, ctx.Config.Domain.TLS), hosts)
+	siblingPorts := map[int]string{}
+	for _, a := range ctx.Config.Apps {
+		if a.Name != app.Name && a.Port > 0 && a.Domain != "" && portCounts[a.Port] == 1 {
+			siblingPorts[a.Port] = ctx.Env.SiteURL(a.Domain, ctx.Config.Domain.TLS)
+		}
+	}
+
+	fileEnv := ReadEnvFiles(AppRoot(ctx, app))
+	if wsSubdir := workspaceFilterDir(app.Command); wsSubdir != "" && app.Path == "" {
+		maps.Copy(fileEnv, ReadEnvFiles(filepath.Join(ctx.ProjectRoot, filepath.FromSlash(wsSubdir))))
+	}
+
+	out := PublicURLOverrides(fileEnv, ctx.Env.SiteURL(app.Domain, ctx.Config.Domain.TLS), hosts)
+	if sib := SiblingPublicURLOverrides(fileEnv, siblingPorts); len(sib) > 0 {
+		if out == nil {
+			out = map[string]string{}
+		}
+		maps.Copy(out, sib)
+	}
+	return out
+}
+
+// workspaceFilterDir extracts the relative package folder from a workspace
+// command such as "corepack pnpm --filter ./apps/web run dev" or
+// "npm run dev -w apps/web".
+func workspaceFilterDir(cmd string) string {
+	fields := strings.Fields(cmd)
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "--filter" || fields[i] == "-w" || fields[i] == "--workspace" {
+			dir := strings.TrimPrefix(fields[i+1], "./")
+			if dir != "" && !strings.HasPrefix(dir, "-") && !strings.Contains(dir, "..") && strings.Contains(dir, "/") {
+				return dir
+			}
+		}
+	}
+	return ""
 }
 
 // AppRoot is the local directory of an app: the project root joined with app.Path.

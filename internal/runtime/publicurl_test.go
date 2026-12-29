@@ -123,3 +123,64 @@ func TestPublicURLOverrides_HTTPSAssetsAndProxies(t *testing.T) {
 		t.Errorf("https symfony overrides: got %v", got)
 	}
 }
+
+func TestSiblingPublicURLOverrides(t *testing.T) {
+	siblings := map[int]string{
+		3001: "http://dashboard.tapweft.test",
+		8000: "http://api.tapweft.test",
+	}
+	env := map[string]string{
+		"NEXT_PUBLIC_DASHBOARD_URL": "http://localhost:3001",
+		"NEXT_PUBLIC_API_URL":       "http://localhost:8000/api/v1",
+		"VITE_API_ENDPOINT":         "http://127.0.0.1:8000/graphql?v=1",
+		"API_URL":                   "http://localhost:8000/api/v1", // server-only: untouched
+		"NEXT_PUBLIC_PROD_URL":      "https://prod.example.com:3001",
+		"NEXT_PUBLIC_UNKNOWN_URL":   "http://localhost:9999",
+		"NEXT_PUBLIC_APP_URL":       "http://localhost:3001", // own-app key: handled by PublicURLOverrides
+	}
+	got := SiblingPublicURLOverrides(env, siblings)
+	want := map[string]string{
+		"NEXT_PUBLIC_DASHBOARD_URL": "http://dashboard.tapweft.test",
+		"NEXT_PUBLIC_API_URL":       "http://api.tapweft.test/api/v1",
+		"VITE_API_ENDPOINT":         "http://api.tapweft.test/graphql?v=1",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
+func TestPublicURLEnv_SiblingWorkspaceInContainer(t *testing.T) {
+	files := map[string]string{
+		"package.json":        `{"name":"root"}`,
+		"apps/web/.env.local": "NEXT_PUBLIC_DASHBOARD_URL=http://localhost:3001\nNEXT_PUBLIC_API_URL=http://localhost:8000/api/v1\n",
+	}
+	yaml := `version: 2
+apps:
+  web:
+    runtime: node
+    package_manager: pnpm
+    command: corepack pnpm --filter ./apps/web run dev -H 0.0.0.0
+    port: 3000
+  dashboard:
+    runtime: node
+    package_manager: pnpm
+    command: corepack pnpm --filter ./apps/dashboard run dev -H 0.0.0.0
+    port: 3001
+  api:
+    runtime: proxy
+    port: 8000
+`
+	ctx := testContext(t, yaml, files)
+	env := plan(t, ctx, "web").Containers[0].Environment
+	if env["NEXT_PUBLIC_DASHBOARD_URL"] != "http://dashboard.shop.localhost" {
+		t.Errorf("NEXT_PUBLIC_DASHBOARD_URL = %q", env["NEXT_PUBLIC_DASHBOARD_URL"])
+	}
+	if env["NEXT_PUBLIC_API_URL"] != "http://api.shop.localhost/api/v1" {
+		t.Errorf("NEXT_PUBLIC_API_URL = %q", env["NEXT_PUBLIC_API_URL"])
+	}
+}

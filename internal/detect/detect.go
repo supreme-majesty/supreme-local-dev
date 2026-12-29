@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/supreme-majesty/supreme-local-dev/internal/config"
@@ -400,7 +401,35 @@ func nodeRun(p *proj) (fw nodeFramework, ok bool) {
 			p.note("⚠️  package.json has no dev or start script; set apps.web.command")
 		}
 	}
+	// Honour an explicit port already declared in the package's script
+	// (e.g. "next dev -p 3001" or "vite --port 4000") instead of clobbering
+	// it with the framework's default port.
+	if scriptPort := parseScriptPort(p.pkg.Scripts[fw.script]); scriptPort > 0 {
+		fw.port = scriptPort
+		fw.args = stripPortArg(fw.args)
+	}
 	return fw, true
+}
+
+var (
+	scriptPortFlagRe = regexp.MustCompile(`(?:^|\s)(?:-p|--port)(?:\s+|=)(\d{2,5})(?:\s|$)`)
+	scriptPortEnvRe  = regexp.MustCompile(`(?:^|\s)PORT=(\d{2,5})(?:\s|$)`)
+	argPortTokenRe   = regexp.MustCompile(`\s*(?:-p|--port)\s+\{port\}`)
+)
+
+func parseScriptPort(script string) int {
+	for _, re := range []*regexp.Regexp{scriptPortFlagRe, scriptPortEnvRe} {
+		if m := re.FindStringSubmatch(script); len(m) == 2 {
+			if port, err := strconv.Atoi(m[1]); err == nil && port >= 1 && port <= 65535 {
+				return port
+			}
+		}
+	}
+	return 0
+}
+
+func stripPortArg(args string) string {
+	return strings.TrimSpace(argPortTokenRe.ReplaceAllString(args, ""))
 }
 
 // --- JavaScript workspaces (pnpm, npm, yarn; Turborepo and Nx use them too) ---
@@ -426,12 +455,60 @@ func detectWorkspace(p *proj, cfg *config.Config) []config.App {
 	})
 	var apps []config.App
 	used := map[string]bool{}
+	pkgSet := map[string]bool{}
+	parentDirs := map[string]bool{}
+	for _, dir := range pkgs {
+		pkgSet[dir] = true
+		if parent := path.Dir(dir); parent != "." && parent != "" {
+			parentDirs[parent] = true
+		}
+	}
+
+	addNonJS := func(dir string, sub *proj) bool {
+		// Detect non-JS apps (Compose, PHP/Laravel, Python, Ruby, Go, Dockerfile),
+		// intentionally skipping the static fallback so plain asset folders aren't
+		// turned into apps.
+		for _, detector := range []func(*proj, *config.Config) []config.App{
+			detectCompose, detectPHP, detectPython, detectRuby, detectGo,
+		} {
+			if found := detector(sub, cfg); len(found) > 0 {
+				if !isCompose(found) {
+					detectServicesFromEnv(sub, cfg)
+				}
+				base := appName(path.Base(dir))
+				for _, app := range found {
+					name := base
+					if app.Name != "web" {
+						name = truncateName(base + "-" + app.Name)
+					}
+					for i := 2; used[name]; i++ {
+						name = truncateName(fmt.Sprintf("%s%d", base, i))
+					}
+					used[name] = true
+					app.Name = name
+					app.Path = dir
+					apps = append(apps, app)
+				}
+				return true
+			}
+		}
+		return false
+	}
+
 	for _, dir := range pkgs {
 		if skipDirs[strings.ToLower(path.Base(dir))] {
 			continue
 		}
 		sub := &proj{root: filepath.Join(p.root, filepath.FromSlash(dir)), notes: p.notes, prefix: dir + "/: "}
 		sub.pkg = readPackageJSON(sub.root)
+		// A directory inside apps/* that has composer.json / compose.yaml (e.g.
+		// a Laravel backend with a Vite package.json) belongs to its native runtime,
+		// not the JS workspace runner.
+		if sub.exists("composer.json") || sub.exists("compose.yaml") || sub.exists("compose.yml") || sub.exists("docker-compose.yml") || sub.exists("docker-compose.yaml") {
+			if addNonJS(dir, sub) {
+				continue
+			}
+		}
 		if sub.pkg == nil {
 			continue
 		}
@@ -461,6 +538,36 @@ func detectWorkspace(p *proj, cfg *config.Config) []config.App {
 		detectNodeServices(sub, cfg)
 		apps = append(apps, app)
 	}
+
+	// Polyglot monorepos (e.g. pnpm apps/web + apps/dashboard alongside a Laravel
+	// or Python apps/api): scan sibling folders in the same parent directories.
+	var parents []string
+	for parent := range parentDirs {
+		parents = append(parents, parent)
+	}
+	sort.Strings(parents)
+	for _, parent := range parents {
+		entries, err := os.ReadDir(filepath.Join(p.root, filepath.FromSlash(parent)))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || skipDirs[strings.ToLower(e.Name())] {
+				continue
+			}
+			dir := parent + "/" + e.Name()
+			if pkgSet[dir] {
+				continue
+			}
+			sub := &proj{root: filepath.Join(p.root, filepath.FromSlash(dir)), notes: p.notes, prefix: dir + "/: "}
+			sub.pkg = readPackageJSON(sub.root)
+			if kind := mobileKind(sub); kind != "" {
+				continue
+			}
+			addNonJS(dir, sub)
+		}
+	}
+
 	if len(apps) == 0 {
 		return nil // e.g. a workspace of libraries with a root dev script: run it as one app
 	}

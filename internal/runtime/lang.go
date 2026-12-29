@@ -200,6 +200,12 @@ func (d langDriver) Plan(ctx *Context, app *config.App) (*AppPlan, error) {
 	for k, v := range d.spec.env {
 		extra[k] = v
 	}
+	if d.runtime == config.RuntimeNode && app.PackageManager == "pnpm" {
+		// Prevent ERR_PNPM_ENOMEM on Docker Desktop bind mounts when multiple
+		// workspace containers run `pnpm install` concurrently.
+		extra["npm_config_child_concurrency"] = "1"
+		extra["npm_config_network_concurrency"] = "4"
+	}
 	env := appEnv(ctx, app, extra)
 	// Control variables come last so app environment cannot break the entrypoint.
 	env["SLD_UID"], env["SLD_GID"] = ctx.UID, ctx.GID
