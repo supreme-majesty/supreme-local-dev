@@ -32,9 +32,16 @@ func fileExists(root, name string) bool {
 
 var langSpecs = map[string]langSpec{
 	config.RuntimeNode: {
-		image:     func(v string) string { return fmt.Sprintf("node:%s-bookworm-slim", v) },
-		depsDir:   "/app/node_modules",
-		env:       map[string]string{"COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "NEXT_TELEMETRY_DISABLED": "1"},
+		image:   func(v string) string { return fmt.Sprintf("node:%s-bookworm-slim", v) },
+		depsDir: "/app/node_modules",
+		env: map[string]string{
+			"COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
+			"NEXT_TELEMETRY_DISABLED":         "1",
+			"PATH":                            "/tmp/sld-home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		},
+		// Put Corepack's pnpm/yarn shims on PATH so orchestrators like Turborepo
+		// and Nx (which spawn the packageManager binary directly) find them.
+		prelude:   `mkdir -p /tmp/sld-home/.local/bin && { [ -x /tmp/sld-home/.local/bin/pnpm ] || corepack enable --install-directory /tmp/sld-home/.local/bin pnpm yarn 2>/dev/null || true; }`,
 		lockfiles: []string{"package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"},
 		install: func(root string, app *config.App) (string, error) {
 			if !fileExists(root, "package.json") {

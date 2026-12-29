@@ -174,8 +174,12 @@ func TestNodeDriver_PackageManagers(t *testing.T) {
 	files := map[string]string{"package.json": "{}"}
 	for pm, want := range map[string]string{"pnpm": "corepack pnpm install", "yarn": "corepack yarn install", "": "npm install"} {
 		ctx := testContext(t, "version: 2\napps:\n  web: {runtime: node, package_manager: "+map[bool]string{true: "npm", false: pm}[pm == ""]+"}\n", files)
-		if got := plan(t, ctx, "web").Containers[0].Environment["SLD_INSTALL"]; !strings.Contains(got, want) {
+		env := plan(t, ctx, "web").Containers[0].Environment
+		if got := env["SLD_INSTALL"]; !strings.Contains(got, want) {
 			t.Errorf("package_manager %q: install = %q, want %q", pm, got, want)
+		}
+		if !strings.HasPrefix(env["PATH"], "/tmp/sld-home/.local/bin:") || !strings.Contains(env["SLD_PRELUDE"], "corepack enable") {
+			t.Errorf("package_manager %q: corepack shim PATH/prelude missing: path=%q prelude=%q", pm, env["PATH"], env["SLD_PRELUDE"])
 		}
 	}
 	ctx := testContext(t, "version: 2\napps:\n  web: {runtime: node, package_manager: bun}\n", files)
